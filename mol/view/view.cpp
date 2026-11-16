@@ -306,6 +306,10 @@ namespace cx {
         (void)focused;
     }
 
+    bool View::growsInFlex() const {
+        return false;
+    }
+
     bool View::canFocus() const noexcept {
         return canFocus_;
     }
