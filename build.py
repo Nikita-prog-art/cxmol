@@ -4,6 +4,8 @@ import build
 
 root = os.path.dirname(os.path.abspath(__file__))
 
+target_is_windows = "windows" in build.target or "mingw" in build.target
+
 build.cxxflags += [
     "-std=c++26",
     "-W",
@@ -12,17 +14,34 @@ build.cxxflags += [
     "-g",
     "-fno-omit-frame-pointer",
 ]
+if build.target.startswith("x86_64"):
+    build.cxxflags += ["-mcx16"]
 
-build.includes = [
-    "$(S)",
-    "$(S)/third_party/stdwin",
-]
-
-# System libraries are discovered once here, so module owners never edit this
-# file to add a dependency. Disabled interfaces contribute no flags; sources
-# guard themselves with __has_include.
-sdl3 = pkg_config("sdl3", required=False)
-freetype = pkg_config("freetype2", required=False)
+# The Windows target is cross-compiled with the nix mingw-clang toolchain (see
+# dev/win.sh). System libraries come from that toolchain, so pkg-config is only
+# consulted for the native build; optional backends guard themselves with
+# __has_include and degrade to stubs when their headers are absent.
+system_deps = []
+if target_is_windows:
+    build.cxxflags += [
+        "-D_WIN32_WINNT=0x0A00",
+        "-DWIN32_LEAN_AND_MEAN",
+        "-DNOMINMAX",
+        "-D_CRT_SECURE_NO_WARNINGS",
+    ]
+    # Static libc++/libunwind: the produced .exe must run on Windows (and WSL
+    # interop) without shipping MinGW runtime DLLs.
+    build.ldflags += [
+        "-static",
+        "-lws2_32",
+        "-liphlpapi",
+        "-ldbghelp",
+    ]
+else:
+    system_deps = [
+        pkg_config("sdl3", required=False),
+        pkg_config("freetype2", required=False),
+    ]
 
 
 def stdwin_library():
@@ -43,7 +62,9 @@ def stdwin_library():
 
 libstd = stdwin_library()
 
-mol_sources = sorted(build.glob("$(S)/mol/*/*.cpp"))
+# Recursive: a module may nest (mol/text/sdl_ttf), one flat directory per
+# module is the norm. Tests are picked up by suffix and share one binary.
+mol_sources = sorted(build.glob("$(S)/mol/**/*.cpp"))
 mol_unit_sources = [source for source in mol_sources if source.endswith("_ut.cpp")]
 mol_library_sources = [source for source in mol_sources if not source.endswith("_ut.cpp")]
 
@@ -52,7 +73,7 @@ libmol = library(
     srcs=mol_library_sources,
     output="$(B)/libmol.a",
     includes=["$(S)", "$(S)/third_party/stdwin"],
-    deps=[sdl3, freetype],
+    deps=system_deps,
 )
 
 test = program(
