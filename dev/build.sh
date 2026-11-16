@@ -20,14 +20,14 @@ die() {
     exit 1
 }
 
-cc=${CC:-clang-19}
-cxx=${CXX:-clang++-19}
-ar=${AR:-llvm-ar-19}
+cc=${CC:-clang-22}
+cxx=${CXX:-clang++-22}
+ar=${AR:-llvm-ar-22}
 for tool in "$cc" "$cxx" "$ar" python3; do
     command -v "$tool" >/dev/null 2>&1 || die "missing '$tool' in PATH"
 done
 
-stdwin_builds=".build-c19 .build-nix .build"
+stdwin_builds=".build-c22 .build-nix .build"
 
 # $1 is a worktree root; prints the first libstd.a it has, or fails.
 find_libstd() {
