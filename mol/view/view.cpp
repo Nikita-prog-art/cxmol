@@ -5,6 +5,86 @@
 using namespace stl;
 
 namespace cx {
+    namespace {
+        // Next view in depth-first preorder, or null after the last one. Used
+        // by Tab cycling; it allocates nothing and touches no state.
+        View* nextInTree(View* view) {
+            if (view->childCount() != 0) {
+                return view->child(0);
+            }
+
+            while (view) {
+                View* parent = view->parent();
+
+                if (!parent) {
+                    return nullptr;
+                }
+
+                for (size_t i = 0; i + 1 < parent->childCount(); ++i) {
+                    if (parent->child(i) == view) {
+                        return parent->child(i + 1);
+                    }
+                }
+
+                view = parent;
+            }
+
+            return nullptr;
+        }
+
+        // Next (forward) or previous focusable in tree order, wrapping around.
+        // Returns `from` when it is the only focusable, so Tab at the end is
+        // still "handled" without moving focus.
+        View* cycleFocus(View* root, View* from, bool forward) {
+            View* first = nullptr;
+            View* last = nullptr;
+            View* next = nullptr;
+            View* prev = nullptr;
+            bool seenFrom = from == nullptr;
+
+            for (View* view = root; view; view = nextInTree(view)) {
+                if (view == from) {
+                    seenFrom = true;
+                    continue;
+                }
+
+                if (!view->canFocus()) {
+                    continue;
+                }
+
+                if (!first) {
+                    first = view;
+                }
+                if (forward) {
+                    if (seenFrom && !next) {
+                        next = view;
+                    }
+                } else if (!seenFrom) {
+                    prev = view;
+                }
+                last = view;
+            }
+
+            if (forward) {
+                if (next) {
+                    return next;
+                }
+                if (first) {
+                    return first;
+                }
+                return from && from->canFocus() ? from : nullptr;
+            }
+
+            if (prev) {
+                return prev;
+            }
+            if (last && last != from) {
+                return last;
+            }
+            return from && from->canFocus() ? from : nullptr;
+        }
+    }
+
     View::View() noexcept = default;
 
     View::~View() {
@@ -68,6 +148,13 @@ namespace cx {
             }
             children_.popBack();
 
+            // The focus/hover pointers must not survive a subtree detach. The
+            // subtree still has its parent chain, so this runs before
+            // detachRoot() cuts it.
+            if (root_) {
+                root_->dropPointersUnder(child);
+            }
+
             child->parent_ = nullptr;
             child->detachRoot();
             invalidate();
@@ -91,7 +178,15 @@ namespace cx {
     }
 
     Rect View::bounds() const noexcept {
-        return bounds_;
+        // paintOffset_ is zero outside paintTree(); inside a scrolled subtree it
+        // folds the ancestor scrolls in, so every paint() that uses bounds()
+        // follows the scroll without knowing about it.
+        return Rect{
+            bounds_.x + paintOffset_.x,
+            bounds_.y + paintOffset_.y,
+            bounds_.w,
+            bounds_.h,
+        };
     }
 
     f32 View::padding() const noexcept {
@@ -108,7 +203,7 @@ namespace cx {
     }
 
     Rect View::contentBounds() const noexcept {
-        return bounds_.inset(padding_);
+        return bounds().inset(padding_);
     }
 
     bool View::arranged() const noexcept {
@@ -135,19 +230,51 @@ namespace cx {
     void View::paintTree(DrawList& out) const {
         paint(out);
 
+        if (children_.empty()) {
+            return;
+        }
+
+        // Children live in the same coordinate space as this node's stored
+        // bounds; scrolling moves them by -scroll_ relative to it.
+        const Point childOffset{
+            paintOffset_.x - scroll_.x,
+            paintOffset_.y - scroll_.y,
+        };
+        const bool clipped = clipsChildren_;
+
+        if (clipped) {
+            // bounds() already carries paintOffset_, so the clip lands in window
+            // space even inside a scrolled ancestor.
+            out.clip(bounds());
+        }
+
         for (auto* child : children_) {
+            // Save/restore: paint-time scratch state must not leak into a
+            // sibling's bounds() or into a post-paint bounds() query.
+            const Point saved = child->paintOffset_;
+            child->paintOffset_ = childOffset;
             child->paintTree(out);
+            child->paintOffset_ = saved;
+        }
+
+        if (clipped) {
+            out.unclip();
         }
     }
 
     View* View::hitTest(Point point) {
+        // `point` is in this node's stored coordinate space. Children are
+        // painted at stored - scroll_, so their stored-space point is the
+        // window point plus this node's scroll offset.
         if (!bounds_.contains(point)) {
             return nullptr;
         }
 
+        const Point childPoint{point.x + scroll_.x, point.y + scroll_.y};
+
         // Last child on top: test in reverse insertion order.
         for (size_t i = children_.length(); i > 0; --i) {
-            if (View* hit = children_[i - 1]->hitTest(point)) {
+            if (View* hit = children_[i - 1]->hitTest(childPoint)) {
                 return hit;
             }
         }
@@ -158,6 +285,166 @@ namespace cx {
     bool View::onEvent(Event const& event) {
         (void)event;
         return false;
+    }
+
+    bool View::onKeyDown(Event const& event) {
+        (void)event;
+        return false;
+    }
+
+    bool View::onKeyUp(Event const& event) {
+        (void)event;
+        return false;
+    }
+
+    bool View::onWheel(Event const& event) {
+        (void)event;
+        return false;
+    }
+
+    void View::onFocusChanged(bool focused) {
+        (void)focused;
+    }
+
+    bool View::canFocus() const noexcept {
+        return canFocus_;
+    }
+
+    void View::setCanFocus(bool canFocus) {
+        if (canFocus_ == canFocus) {
+            return;
+        }
+
+        canFocus_ = canFocus;
+
+        if (!canFocus_ && focused()) {
+            // A non-focusable view never stays focused.
+            blur();
+        }
+
+        invalidate();
+    }
+
+    bool View::focus() {
+        if (!root_ || !canFocus_) {
+            return false;
+        }
+
+        return root_->setFocused(this);
+    }
+
+    void View::blur() {
+        if (root_) {
+            root_->clearFocused(this);
+        }
+    }
+
+    bool View::focused() const noexcept {
+        return root_ && root_->focusedView_ == this;
+    }
+
+    Cursor View::cursor() const {
+        return cursor_;
+    }
+
+    void View::setCursor(Cursor cursor) {
+        cursor_ = cursor;
+    }
+
+    Point View::scrollOffset() const noexcept {
+        return scroll_;
+    }
+
+    void View::scrollBy(f32 dx, f32 dy) {
+        const Point limit = maxScroll();
+
+        // NaN and negative results both land on 0 (the !(> 0) test also catches
+        // NaN), then the upper clamp keeps the offset inside the content.
+        f32 x = scroll_.x + dx;
+        f32 y = scroll_.y + dy;
+        x = x > 0.0f ? x : 0.0f;
+        y = y > 0.0f ? y : 0.0f;
+        x = x < limit.x ? x : limit.x;
+        y = y < limit.y ? y : limit.y;
+
+        if (x == scroll_.x && y == scroll_.y) {
+            return;
+        }
+
+        scroll_ = Point{x, y};
+        invalidate();
+    }
+
+    bool View::scrollable() const noexcept {
+        const Point limit = maxScroll();
+        return limit.x > 0.0f || limit.y > 0.0f;
+    }
+
+    Point View::maxScroll() const noexcept {
+        const Rect view = contentBounds();
+        const Size content = contentSize();
+        const f32 maxX = content.w - view.w;
+        const f32 maxY = content.h - view.h;
+
+        return Point{maxX > 0.0f ? maxX : 0.0f, maxY > 0.0f ? maxY : 0.0f};
+    }
+
+    Size View::contentSize() const noexcept {
+        if (hasContentSize_) {
+            return contentSize_;
+        }
+
+        // Computed fallback: how far arranged children reach from the content
+        // origin. Uses stored bounds, never the paint translation.
+        const Rect view = bounds_.inset(padding_);
+        f32 width = 0.0f;
+        f32 height = 0.0f;
+
+        for (auto* child : children_) {
+            const f32 childWidth = child->bounds_.right() - view.x;
+            const f32 childHeight = child->bounds_.bottom() - view.y;
+            if (childWidth > width) {
+                width = childWidth;
+            }
+            if (childHeight > height) {
+                height = childHeight;
+            }
+        }
+
+        return Size{width, height};
+    }
+
+    void View::setContentSize(Size size) {
+        if (hasContentSize_ && contentSize_.w == size.w && contentSize_.h == size.h) {
+            return;
+        }
+
+        hasContentSize_ = true;
+        contentSize_ = size;
+
+        // Only a moved offset changes what is painted; the content extent
+        // itself is metadata used for clamping and wheel routing.
+        const Point limit = maxScroll();
+        const f32 x = scroll_.x < limit.x ? scroll_.x : limit.x;
+        const f32 y = scroll_.y < limit.y ? scroll_.y : limit.y;
+
+        if (x != scroll_.x || y != scroll_.y) {
+            scroll_ = Point{x, y};
+            invalidate();
+        }
+    }
+
+    bool View::clipsChildren() const noexcept {
+        return clipsChildren_;
+    }
+
+    void View::setClipsChildren(bool clipsChildren) {
+        if (clipsChildren_ == clipsChildren) {
+            return;
+        }
+
+        clipsChildren_ = clipsChildren;
+        invalidate();
     }
 
     void View::invalidate() {
@@ -249,6 +536,9 @@ namespace cx {
     ViewRoot::~ViewRoot() {
         // Detach before the pool destroys the nodes: a node destructor that
         // finds no root neither touches the frame nor this ViewRoot.
+        focusedView_ = nullptr;
+        hoveredView_ = nullptr;
+
         if (root_) {
             root_->detachRoot();
             root_ = nullptr;
@@ -268,6 +558,13 @@ namespace cx {
         }
 
         if (root_) {
+            // Re-rooting drops focus and hover: the pointers belong to the old
+            // tree and must not survive the detach.
+            if (focusedView_) {
+                focusedView_->onFocusChanged(false);
+            }
+            focusedView_ = nullptr;
+            hoveredView_ = nullptr;
             root_->detachRoot();
         }
 
@@ -332,12 +629,96 @@ namespace cx {
             return false;
         }
 
-        View* target = root_->hitTest(event.pos);
+        switch (event.type) {
+            case EventType::KeyDown:
+            case EventType::KeyUp:
+                return handleKey(event);
+            case EventType::Wheel:
+                return handleWheel(event);
+            case EventType::MouseMove: {
+                // Hover hysteresis lives here and only here: the pointer moves
+                // inside one view thousands of times per second and costs no
+                // frame; crossing into another view (or out of the tree) is
+                // one change.
+                View* target = root_->hitTest(event.pos);
+                const bool hoverChanged = target != hoveredView_;
+
+                if (hoverChanged) {
+                    hoveredView_ = target;
+                    noteChanged();
+                }
+
+                return bubble(target, event) || hoverChanged;
+            }
+            case EventType::MouseDown: {
+                View* target = root_->hitTest(event.pos);
+                bool focusChanged = false;
+
+                // A press on a non-focusable child (a label inside a button)
+                // focuses the nearest focusable ancestor.
+                for (View* view = target; view; view = view->parent()) {
+                    if (view->canFocus()) {
+                        focusChanged = setFocused(view);
+                        break;
+                    }
+                }
+
+                return bubble(target, event) || focusChanged;
+            }
+            default:
+                return bubble(root_->hitTest(event.pos), event);
+        }
+    }
+
+    bool ViewRoot::handleKey(Event const& event) {
+        if (focusedView_ && focusedView_->root_ != this) {
+            // Defensive: a stale pointer would route input into a detached
+            // subtree. Clearing it costs no frame.
+            focusedView_ = nullptr;
+        }
+
+        for (View* view = focusedView_; view; view = view->parent()) {
+            const bool handled = event.type == EventType::KeyDown ? view->onKeyDown(event) : view->onKeyUp(event);
+
+            if (handled) {
+                return true;
+            }
+        }
+
+        if (event.type != EventType::KeyDown || event.key != Key::Tab) {
+            return false;
+        }
+
+        const bool forward = !hasMod(event.mods, Mods::Shift);
+        View* target = cycleFocus(root_, focusedView_, forward);
 
         if (!target) {
             return false;
         }
 
+        setFocused(target);
+        return true;
+    }
+
+    bool ViewRoot::handleWheel(Event const& event) {
+        for (View* view = root_->hitTest(event.pos); view; view = view->parent()) {
+            if (view->onWheel(event)) {
+                return true;
+            }
+
+            if (view->scrollable()) {
+                // Positive wheel y scrolls away from the user, i.e. the content
+                // moves down and the offset decreases. Positive x scrolls right,
+                // i.e. the content moves left and the offset increases.
+                view->scrollBy(event.wheel.x * wheelScrollStep, -event.wheel.y * wheelScrollStep);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    bool ViewRoot::bubble(View* target, Event const& event) {
         for (View* view = target; view; view = view->parent()) {
             if (view->onEvent(event)) {
                 return true;
@@ -363,6 +744,81 @@ namespace cx {
         }
     }
 
+    View* ViewRoot::focused() const noexcept {
+        return focusedView_;
+    }
+
+    View* ViewRoot::hovered() const noexcept {
+        return hoveredView_;
+    }
+
+    Cursor ViewRoot::cursor() const noexcept {
+        for (View* view = hoveredView_; view; view = view->parent()) {
+            const Cursor cursor = view->cursor();
+
+            if (cursor != Cursor::Arrow) {
+                return cursor;
+            }
+        }
+
+        return Cursor::Arrow;
+    }
+
+    bool ViewRoot::setFocused(View* view) {
+        STD_INSIST(view == nullptr || view->root_ == this);
+
+        if (focusedView_ == view) {
+            return false;
+        }
+
+        View* previous = focusedView_;
+        focusedView_ = view;
+
+        if (previous) {
+            previous->onFocusChanged(false);
+        }
+        if (view) {
+            view->onFocusChanged(true);
+        }
+
+        noteChanged();
+        return true;
+    }
+
+    void ViewRoot::clearFocused(View* view) {
+        if (!view || focusedView_ != view) {
+            return;
+        }
+
+        focusedView_ = nullptr;
+        view->onFocusChanged(false);
+        noteChanged();
+    }
+
+    void ViewRoot::dropPointersUnder(const View* subtree) {
+        const auto isUnder = [subtree](const View* node) {
+            for (const View* view = node; view; view = view->parent_) {
+                if (view == subtree) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        if (focusedView_ && isUnder(focusedView_)) {
+            View* previous = focusedView_;
+            focusedView_ = nullptr;
+            // The node is still alive here; a destructing node dispatches the
+            // hook to View::onFocusChanged, which is a no-op.
+            previous->onFocusChanged(false);
+        }
+
+        if (hoveredView_ && isUnder(hoveredView_)) {
+            hoveredView_ = nullptr;
+        }
+    }
+
     const ObjPool::Ref& ViewRoot::pool() const noexcept {
         return pool_;
     }
@@ -384,8 +840,10 @@ namespace cx {
         // already latched Frame request stays: paint()'s clean path consumes it
         // as this epoch's single frame pass, without painting or presenting a
         // phantom frame. Clearing frameScheduled_ lets a later setRoot() latch
-        // a fresh request.
+        // a fresh request. Focus/hover cannot outlive the tree they point into.
         root_ = nullptr;
+        focusedView_ = nullptr;
+        hoveredView_ = nullptr;
         dirty_ = false;
         frameScheduled_ = false;
     }

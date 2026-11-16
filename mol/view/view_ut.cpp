@@ -91,6 +91,116 @@ namespace {
         }
     };
 
+    // Interactive leaf for the routing tests: it records every hook it sees and
+    // can be told to handle (and therefore invalidate on) any of them, so
+    // bubbling and frame cost are observable without inspecting internals.
+    struct Probe: public cx::View {
+        cx::Size desired{20.0f, 20.0f};
+        cx::Color color = red;
+        mutable int paints = 0;
+        int downs = 0;
+        int ups = 0;
+        int wheelEvents = 0;
+        int keyDowns = 0;
+        int keyUps = 0;
+        int focusChanges = 0;
+        bool focusedFlag = false;
+        bool handlesDown = false;
+        bool handlesWheel = false;
+        bool handlesKeys = false;
+        cx::Cursor requestedCursor = cx::Cursor::Arrow;
+
+        cx::Size measureContent(cx::Constraints constraints) const override {
+            return cx::clampSize(desired, constraints);
+        }
+
+        void paint(cx::DrawList& out) const override {
+            ++paints;
+            out.rect(bounds(), color);
+        }
+
+        bool onEvent(cx::Event const& event) override {
+            if (event.type == cx::EventType::MouseDown) {
+                ++downs;
+            } else if (event.type == cx::EventType::MouseUp) {
+                ++ups;
+            } else {
+                return false;
+            }
+
+            if (!handlesDown) {
+                return false;
+            }
+
+            invalidate();
+            return true;
+        }
+
+        bool onKeyDown(cx::Event const&) override {
+            ++keyDowns;
+
+            if (!handlesKeys) {
+                return false;
+            }
+
+            invalidate();
+            return true;
+        }
+
+        bool onKeyUp(cx::Event const&) override {
+            ++keyUps;
+
+            if (!handlesKeys) {
+                return false;
+            }
+
+            invalidate();
+            return true;
+        }
+
+        bool onWheel(cx::Event const&) override {
+            ++wheelEvents;
+
+            if (!handlesWheel) {
+                return false;
+            }
+
+            invalidate();
+            return true;
+        }
+
+        void onFocusChanged(bool focus) override {
+            ++focusChanges;
+            focusedFlag = focus;
+        }
+
+        cx::Cursor cursor() const override {
+            return requestedCursor;
+        }
+    };
+
+    // Paints once and asserts the frame cost: a change is exactly one frame, a
+    // no-op is zero frames and no pending work afterwards.
+    void expectPaint(cx::ViewRoot& root, bool want) {
+        cx::DrawList list;
+        const u64 before = root.frame().frames();
+        const bool painted = root.paint(list);
+
+        STD_INSIST(painted == want);
+        STD_INSIST(root.frame().frames() == before + (want ? 1u : 0u));
+        STD_INSIST(!root.frameNeeded());
+    }
+
+    cx::Event mouseEvent(cx::EventType type, cx::Point pos) {
+        cx::Event event;
+
+        event.type = type;
+        event.pos = pos;
+        event.button = cx::MouseButton::Left;
+
+        return event;
+    }
+
     // Counts its own destruction, so a test can prove the root's pool owns the
     // nodes it made.
     struct Pooled: public cx::View {
@@ -557,5 +667,519 @@ STD_TEST_SUITE(MolView) {
         }
 
         STD_INSIST(destroyed == 2);
+    }
+
+    // A press focuses the nearest focusable view at or above the hit target.
+    // Focus is opt-in, so the plain containers around the target never take it,
+    // and a press with no focusable ancestor changes nothing.
+    STD_TEST(ClickFocusesNearestFocusableTarget) {
+        // A detached view cannot take focus: there is no root to hold it.
+        Probe detached;
+        detached.setCanFocus(true);
+        STD_INSIST(!detached.focus());
+        STD_INSIST(!detached.focused());
+
+        cx::ViewRoot root;
+        Row row;
+        row.gap = 10.0f;
+        Probe button;
+        Probe label;
+        Probe plain;
+        button.setCanFocus(true);
+        button.addChild(&label);
+        row.addChild(&button);
+        row.addChild(&plain);
+        root.setRoot(&row);
+        row.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        expectPaint(root, true);
+
+        // Focusability is off by default.
+        STD_INSIST(!row.canFocus());
+        STD_INSIST(!label.canFocus());
+        STD_INSIST(!plain.canFocus());
+        STD_INSIST(root.focused() == nullptr);
+
+        // The label covers the button; the press bubbles up to the button.
+        const cx::Event hitLabel = mouseEvent(cx::EventType::MouseDown, label.bounds().center());
+        STD_INSIST(root.handle(hitLabel));
+        STD_INSIST(root.focused() == &button);
+        STD_INSIST(button.focused());
+        STD_INSIST(!label.focused());
+        STD_INSIST(button.focusChanges == 1);
+        STD_INSIST(button.focusedFlag);
+        STD_INSIST(label.downs == 1);
+        expectPaint(root, true);
+
+        // A press on a non-focusable view with no focusable ancestor changes
+        // nothing and costs no frame.
+        const cx::Event hitPlain = mouseEvent(cx::EventType::MouseDown, plain.bounds().center());
+        STD_INSIST(!root.handle(hitPlain));
+        STD_INSIST(plain.downs == 1);
+        STD_INSIST(root.focused() == &button);
+        expectPaint(root, false);
+
+        // Re-pressing the focused view is not a change either.
+        STD_INSIST(!root.handle(hitLabel));
+        STD_INSIST(button.focusChanges == 1);
+        expectPaint(root, false);
+
+        // Clearing canFocus on the focused view blurs it immediately.
+        button.setCanFocus(false);
+        STD_INSIST(root.focused() == nullptr);
+        STD_INSIST(!button.focused());
+        STD_INSIST(button.focusChanges == 2);
+        STD_INSIST(!button.focusedFlag);
+        expectPaint(root, true);
+        STD_INSIST(!button.focus());
+    }
+
+    // Tab walks the focusables in depth-first tree order and wraps both ways;
+    // non-focusable nodes are stepped over, and a view may consume Tab itself.
+    STD_TEST(TabCyclesFocusablesInTreeOrderAndWraps) {
+        cx::ViewRoot root;
+        cx::View top;
+        Probe first;
+        cx::View middle;
+        Probe second;
+        Probe skipped;
+        Probe third;
+        first.setCanFocus(true);
+        second.setCanFocus(true);
+        third.setCanFocus(true);
+        middle.addChild(&second);
+        middle.addChild(&skipped);
+        top.addChild(&first);
+        top.addChild(&middle);
+        top.addChild(&third);
+        root.setRoot(&top);
+        top.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        expectPaint(root, true);
+
+        cx::Event tab;
+        tab.type = cx::EventType::KeyDown;
+        tab.key = cx::Key::Tab;
+
+        // Tree order: first, second, third. `middle` and `skipped` never focus.
+        STD_INSIST(root.handle(tab));
+        STD_INSIST(root.focused() == &first);
+        expectPaint(root, true);
+        STD_INSIST(root.handle(tab));
+        STD_INSIST(root.focused() == &second);
+        expectPaint(root, true);
+        STD_INSIST(root.handle(tab));
+        STD_INSIST(root.focused() == &third);
+        expectPaint(root, true);
+        STD_INSIST(root.handle(tab));
+        STD_INSIST(root.focused() == &first);
+        expectPaint(root, true);
+
+        // Shift+Tab walks the same order backwards and wraps too.
+        cx::Event back = tab;
+        back.mods = cx::Mods::Shift;
+        STD_INSIST(root.handle(back));
+        STD_INSIST(root.focused() == &third);
+        expectPaint(root, true);
+        STD_INSIST(root.handle(back));
+        STD_INSIST(root.focused() == &second);
+        expectPaint(root, true);
+        STD_INSIST(root.handle(back));
+        STD_INSIST(root.focused() == &first);
+        expectPaint(root, true);
+        STD_INSIST(root.handle(back));
+        STD_INSIST(root.focused() == &third);
+        expectPaint(root, true);
+
+        // Tab up never moves focus.
+        cx::Event up = tab;
+        up.type = cx::EventType::KeyUp;
+        STD_INSIST(!root.handle(up));
+        STD_INSIST(root.focused() == &third);
+        expectPaint(root, false);
+
+        // The focused view can consume Tab and stop the cycle.
+        third.handlesKeys = true;
+        STD_INSIST(root.handle(tab));
+        STD_INSIST(root.focused() == &third);
+        STD_INSIST(third.keyDowns == 3);
+        expectPaint(root, true);
+    }
+
+    // Key events use focus, not the pointer: the focused view sees them first
+    // and the bubble walks its ancestors; unhandled Tab is the only root-level
+    // key shortcut.
+    STD_TEST(KeyRoutingReachesFocusedViewAndBubbles) {
+        cx::ViewRoot root;
+        Probe top;
+        Probe child;
+        Probe sibling;
+        top.addChild(&child);
+        top.addChild(&sibling);
+        root.setRoot(&top);
+        top.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        expectPaint(root, true);
+
+        child.setCanFocus(true);
+        STD_INSIST(child.focus());
+        expectPaint(root, true);
+
+        cx::Event down;
+        down.type = cx::EventType::KeyDown;
+        down.key = cx::Key::A;
+        // Outside the tree on purpose: key routing ignores the pointer.
+        down.pos = cx::Point{-10.0f, -10.0f};
+
+        STD_INSIST(!root.handle(down));
+        STD_INSIST(child.keyDowns == 1);
+        STD_INSIST(top.keyDowns == 1);
+        STD_INSIST(sibling.keyDowns == 0);
+        expectPaint(root, false);
+
+        // When the focused child handles the event the bubble stops there.
+        child.handlesKeys = true;
+        STD_INSIST(root.handle(down));
+        STD_INSIST(child.keyDowns == 2);
+        STD_INSIST(top.keyDowns == 1);
+        expectPaint(root, true);
+
+        // Key up takes the same path through onKeyUp().
+        cx::Event up = down;
+        up.type = cx::EventType::KeyUp;
+        STD_INSIST(root.handle(up));
+        STD_INSIST(child.keyUps == 1);
+        STD_INSIST(top.keyUps == 0);
+        expectPaint(root, true);
+
+        // With nothing focused a plain key is dropped.
+        child.blur();
+        expectPaint(root, true);
+        STD_INSIST(!root.handle(down));
+        STD_INSIST(child.keyDowns == 2);
+        STD_INSIST(top.keyDowns == 1);
+        expectPaint(root, false);
+    }
+
+    // Hover changes only when the hit-tested view changes, so moving inside one
+    // view costs no frame; the cursor follows the same chain.
+    STD_TEST(HoverChangesOnlyOnEnterAndLeave) {
+        cx::ViewRoot root;
+        Row row;
+        row.gap = 10.0f;
+        Probe left;
+        Probe right;
+        left.requestedCursor = cx::Cursor::Hand;
+        row.addChild(&left);
+        row.addChild(&right);
+        root.setRoot(&row);
+        row.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        expectPaint(root, true);
+        STD_INSIST(root.hovered() == nullptr);
+        STD_INSIST(root.cursor() == cx::Cursor::Arrow);
+
+        // Entering the left view: one change, one frame, its cursor.
+        STD_INSIST(root.handle(mouseEvent(cx::EventType::MouseMove, left.bounds().center())));
+        STD_INSIST(root.hovered() == &left);
+        STD_INSIST(root.cursor() == cx::Cursor::Hand);
+        expectPaint(root, true);
+
+        // Moving inside it is not a change: no dirty flag, no frame.
+        STD_INSIST(!root.handle(mouseEvent(cx::EventType::MouseMove, cx::Point{1.0f, 1.0f})));
+        STD_INSIST(root.hovered() == &left);
+        STD_INSIST(!root.dirty());
+        expectPaint(root, false);
+
+        // Crossing into the other view is a change; its default cursor wins.
+        STD_INSIST(root.handle(mouseEvent(cx::EventType::MouseMove, right.bounds().center())));
+        STD_INSIST(root.hovered() == &right);
+        STD_INSIST(root.cursor() == cx::Cursor::Arrow);
+        expectPaint(root, true);
+
+        // Leaving the tree is one change; staying outside is none.
+        STD_INSIST(root.handle(mouseEvent(cx::EventType::MouseMove, cx::Point{200.0f, 200.0f})));
+        STD_INSIST(root.hovered() == nullptr);
+        expectPaint(root, true);
+        STD_INSIST(!root.handle(mouseEvent(cx::EventType::MouseMove, cx::Point{-5.0f, -5.0f})));
+        STD_INSIST(root.hovered() == nullptr);
+        expectPaint(root, false);
+
+        // A removed hovered view cannot leave a dangling pointer.
+        STD_INSIST(root.handle(mouseEvent(cx::EventType::MouseMove, right.bounds().center())));
+        expectPaint(root, true);
+        STD_INSIST(row.removeChild(&right));
+        STD_INSIST(root.hovered() == nullptr);
+        expectPaint(root, true);
+    }
+
+    // The wheel walks from the hit view to the nearest scrollable ancestor,
+    // clamps to [0, max content] and consumes the event even at a limit. A
+    // clamped notch must not request a frame.
+    STD_TEST(WheelScrollsNearestScrollableAncestorAndClamps) {
+        cx::ViewRoot root;
+        cx::View outer;
+        Probe scroller;
+        Probe middle;
+        Probe leaf;
+        scroller.setClipsChildren(true);
+        scroller.setContentSize(cx::Size{100.0f, 200.0f});
+        middle.addChild(&leaf);
+        scroller.addChild(&middle);
+        outer.addChild(&scroller);
+        root.setRoot(&outer);
+        outer.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        expectPaint(root, true);
+
+        STD_INSIST(!outer.scrollable());
+        STD_INSIST(scroller.scrollable());
+        STD_INSIST(!middle.scrollable());
+        STD_INSIST(scroller.maxScroll().y == 100.0f);
+        STD_INSIST(scroller.maxScroll().x == 0.0f);
+
+        cx::Event wheel;
+        wheel.type = cx::EventType::Wheel;
+        wheel.pos = leaf.bounds().center();
+
+        // One notch down is +40 px, delivered to the scroller two levels up.
+        wheel.wheel = cx::Point{0.0f, -1.0f};
+        STD_INSIST(root.handle(wheel));
+        STD_INSIST(leaf.wheelEvents == 1);
+        STD_INSIST(middle.wheelEvents == 1);
+        STD_INSIST(scroller.wheelEvents == 1);
+        STD_INSIST(scroller.scrollOffset().y == 40.0f);
+        STD_INSIST(outer.scrollOffset().y == 0.0f);
+        expectPaint(root, true);
+
+        // A big notch clamps at the content end.
+        wheel.wheel = cx::Point{0.0f, -5.0f};
+        STD_INSIST(root.handle(wheel));
+        STD_INSIST(scroller.scrollOffset().y == 100.0f);
+        expectPaint(root, true);
+
+        // Already at the end: consumed, clamped to a no-op, no frame.
+        wheel.wheel = cx::Point{0.0f, -1.0f};
+        STD_INSIST(root.handle(wheel));
+        STD_INSIST(scroller.scrollOffset().y == 100.0f);
+        expectPaint(root, false);
+
+        // The other direction clamps at 0, then stays there without a frame.
+        wheel.wheel = cx::Point{0.0f, 3.0f};
+        STD_INSIST(root.handle(wheel));
+        STD_INSIST(scroller.scrollOffset().y == 0.0f);
+        expectPaint(root, true);
+        wheel.wheel = cx::Point{0.0f, 1.0f};
+        STD_INSIST(root.handle(wheel));
+        STD_INSIST(scroller.scrollOffset().y == 0.0f);
+        expectPaint(root, false);
+
+        // Horizontal notches map to +x and clamp at the new content width.
+        scroller.setContentSize(cx::Size{300.0f, 200.0f});
+        wheel.wheel = cx::Point{1.0f, 0.0f};
+        STD_INSIST(root.handle(wheel));
+        STD_INSIST(scroller.scrollOffset().x == 40.0f);
+        wheel.wheel = cx::Point{10.0f, 0.0f};
+        STD_INSIST(root.handle(wheel));
+        STD_INSIST(scroller.scrollOffset().x == 200.0f);
+        expectPaint(root, true);
+
+        // Scrolled fully sideways the leaf is no longer under the pointer, so
+        // the wheel reaches the scroller itself; use it to scroll back.
+        wheel.wheel = cx::Point{-10.0f, 0.0f};
+        STD_INSIST(root.handle(wheel));
+        STD_INSIST(scroller.scrollOffset().x == 0.0f);
+        expectPaint(root, true);
+
+        // A nearer scrollable ancestor wins over a farther one.
+        middle.setContentSize(cx::Size{100.0f, 120.0f});
+        const cx::Point before = scroller.scrollOffset();
+        wheel.wheel = cx::Point{0.0f, -10.0f};
+        STD_INSIST(root.handle(wheel));
+        STD_INSIST(middle.scrollOffset().y == 20.0f);
+        STD_INSIST(scroller.scrollOffset().x == before.x);
+        STD_INSIST(scroller.scrollOffset().y == before.y);
+        expectPaint(root, true);
+    }
+
+    // A clipping parent wraps its children in clip/unclip and scrolls them
+    // inside that fixed clip, without rewriting stored geometry.
+    STD_TEST(ClipWrapsChildrenAndFollowsScroll) {
+        cx::ViewRoot root;
+        Probe host;
+        Brick first;
+        Brick second;
+        host.color = red;
+        first.color = green;
+        second.color = blue;
+        host.setClipsChildren(true);
+        host.setContentSize(cx::Size{100.0f, 100.0f});
+        host.addChild(&first);
+        host.addChild(&second);
+        root.setRoot(&host);
+        host.arrange(cx::Rect{10.0f, 20.0f, 100.0f, 50.0f});
+
+        cx::DrawList painted;
+        STD_INSIST(root.paint(painted));
+
+        cx::DrawList expected;
+        expected.rect(cx::Rect{10.0f, 20.0f, 100.0f, 50.0f}, red);
+        expected.clip(cx::Rect{10.0f, 20.0f, 100.0f, 50.0f});
+        expected.rect(cx::Rect{10.0f, 20.0f, 100.0f, 50.0f}, green);
+        expected.rect(cx::Rect{10.0f, 20.0f, 100.0f, 50.0f}, blue);
+        expected.unclip();
+
+        stl::Buffer got;
+        stl::Buffer want;
+        painted.toText(got);
+        expected.toText(want);
+        STD_INSIST(sameText(got, want));
+        STD_INSIST(painted.size() == 5u);
+        STD_INSIST(painted.commands()[1].kind == cx::DrawCommandKind::Clip);
+        STD_INSIST(painted.commands()[4].kind == cx::DrawCommandKind::Unclip);
+
+        // Scrolling moves only the children; the clip and the parent stay put.
+        host.scrollBy(0.0f, 15.0f);
+        painted.clear();
+        STD_INSIST(root.paint(painted));
+        expected.clear();
+        expected.rect(cx::Rect{10.0f, 20.0f, 100.0f, 50.0f}, red);
+        expected.clip(cx::Rect{10.0f, 20.0f, 100.0f, 50.0f});
+        expected.rect(cx::Rect{10.0f, 5.0f, 100.0f, 50.0f}, green);
+        expected.rect(cx::Rect{10.0f, 5.0f, 100.0f, 50.0f}, blue);
+        expected.unclip();
+        got.reset();
+        want.reset();
+        painted.toText(got);
+        expected.toText(want);
+        STD_INSIST(sameText(got, want));
+
+        // Painting is scratch-only: arranged geometry is back after the walk.
+        STD_INSIST(sameRect(host.bounds(), cx::Rect{10.0f, 20.0f, 100.0f, 50.0f}));
+        STD_INSIST(sameRect(first.bounds(), cx::Rect{10.0f, 20.0f, 100.0f, 50.0f}));
+        STD_INSIST(sameRect(second.bounds(), cx::Rect{10.0f, 20.0f, 100.0f, 50.0f}));
+    }
+
+    // Every interaction above is one frame at most and an idle tree is zero:
+    // the "no change, no frame" latch is what keeps the host loop asleep.
+    STD_TEST(EachInteractionCostsAtMostOneFrameAndIdleIsZero) {
+        cx::ViewRoot root;
+        Probe scroller;
+        Probe plain;
+        Probe button;
+        scroller.setClipsChildren(true);
+        scroller.setContentSize(cx::Size{100.0f, 200.0f});
+        plain.setCanFocus(true);
+        button.setCanFocus(true);
+        scroller.addChild(&plain);
+        scroller.addChild(&button);
+        root.setRoot(&scroller);
+        scroller.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        expectPaint(root, true);
+
+        const cx::Point center = button.bounds().center();
+
+        // Hover in is one frame; the same hit again is none.
+        STD_INSIST(root.handle(mouseEvent(cx::EventType::MouseMove, center)));
+        expectPaint(root, true);
+        STD_INSIST(!root.handle(mouseEvent(cx::EventType::MouseMove, center)));
+        expectPaint(root, false);
+
+        // Press focuses: one frame. Pressing the focused view again: none.
+        STD_INSIST(root.handle(mouseEvent(cx::EventType::MouseDown, center)));
+        STD_INSIST(root.focused() == &button);
+        expectPaint(root, true);
+        STD_INSIST(!root.handle(mouseEvent(cx::EventType::MouseDown, center)));
+        expectPaint(root, false);
+
+        // An unhandled key costs no frame.
+        cx::Event key;
+        key.type = cx::EventType::KeyDown;
+        key.key = cx::Key::A;
+        STD_INSIST(!root.handle(key));
+        expectPaint(root, false);
+
+        // A wheel notch scrolls: one frame. The next notch at the clamp: none.
+        cx::Event wheel;
+        wheel.type = cx::EventType::Wheel;
+        wheel.pos = center;
+        wheel.wheel = cx::Point{0.0f, -5.0f};
+        STD_INSIST(root.handle(wheel));
+        STD_INSIST(scroller.scrollOffset().y == 100.0f);
+        expectPaint(root, true);
+        STD_INSIST(root.handle(wheel));
+        expectPaint(root, false);
+
+        // Tab moves to the next focusable: one frame each way.
+        cx::Event tab;
+        tab.type = cx::EventType::KeyDown;
+        tab.key = cx::Key::Tab;
+        STD_INSIST(root.handle(tab));
+        STD_INSIST(root.focused() == &plain);
+        expectPaint(root, true);
+        STD_INSIST(root.handle(tab));
+        STD_INSIST(root.focused() == &button);
+        expectPaint(root, true);
+
+        // Idle: nothing pending, zero frames, the host would sleep forever.
+        STD_INSIST(!root.frameNeeded());
+        STD_INSIST(root.frame().nextDeadline() == cx::foreverUs);
+        expectPaint(root, false);
+    }
+
+    // A focused view that is destroyed (or removed with its subtree) must not
+    // leave a dangling pointer; focus falls back to "none" and the next Tab
+    // starts from the first focusable in tree order.
+    STD_TEST(FocusedViewDestroyedClearsFocusDeterministically) {
+        cx::ViewRoot root;
+        cx::View top;
+        Probe first;
+        Probe second;
+        first.setCanFocus(true);
+        second.setCanFocus(true);
+        top.addChild(&first);
+        top.addChild(&second);
+        root.setRoot(&top);
+        top.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        expectPaint(root, true);
+
+        {
+            Probe doomed;
+            doomed.setCanFocus(true);
+            top.addChild(&doomed);
+            expectPaint(root, true);
+            STD_INSIST(doomed.focus());
+            STD_INSIST(root.focused() == &doomed);
+            expectPaint(root, true);
+            STD_INSIST(doomed.focusChanges == 1);
+        }
+
+        // No dangling pointer, no crash and one frame for the removal.
+        STD_INSIST(root.focused() == nullptr);
+        STD_INSIST(first.focusChanges == 0);
+        expectPaint(root, true);
+
+        // Deterministic fallback: tree order from no focus.
+        cx::Event tab;
+        tab.type = cx::EventType::KeyDown;
+        tab.key = cx::Key::Tab;
+        STD_INSIST(root.handle(tab));
+        STD_INSIST(root.focused() == &first);
+        expectPaint(root, true);
+
+        // The top node itself dying while focused is the same story: the root
+        // drops the pointer and consumes the latched frame without painting.
+        cx::ViewRoot survivor;
+        {
+            Probe topNode;
+            topNode.setCanFocus(true);
+            survivor.setRoot(&topNode);
+            topNode.arrange(cx::Rect{0.0f, 0.0f, 10.0f, 10.0f});
+            cx::DrawList list;
+            STD_INSIST(survivor.paint(list));
+            STD_INSIST(topNode.focus());
+            STD_INSIST(survivor.focused() == &topNode);
+            STD_INSIST(survivor.paint(list));
+        }
+        STD_INSIST(survivor.focused() == nullptr);
+        STD_INSIST(survivor.root() == nullptr);
+        cx::DrawList empty;
+        STD_INSIST(!survivor.paint(empty));
+        STD_INSIST(!survivor.frameNeeded());
     }
 }
