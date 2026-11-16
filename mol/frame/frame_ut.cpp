@@ -25,6 +25,18 @@ namespace {
             frame->post(again);
         }
     };
+
+    // Asks for another frame from inside an action. The request must fold into
+    // the pass that is already running.
+    struct Requester {
+        cx::Frame* frame = nullptr;
+        int calls = 0;
+
+        void operator()() {
+            ++calls;
+            frame->request_frame();
+        }
+    };
 }
 
 STD_TEST_SUITE(MolFrame) {
@@ -141,6 +153,27 @@ STD_TEST_SUITE(MolFrame) {
         STD_INSIST(outer.calls == 1);
         STD_INSIST(innerCalls == 1);
         STD_INSIST(frame.actionsRun() == 2);
+    }
+
+    // A request_frame() issued from inside an action folds into the running
+    // pass (documented in Frame::run): it never adds an empty frame, so the
+    // request is consumed by the pass that ran the action.
+    STD_TEST(RequestFrameInsideActionFoldsIntoCurrentPass) {
+        cx::Frame frame;
+        Requester outer;
+        outer.frame = &frame;
+
+        frame.post(cx::makeAction(outer));
+        STD_INSIST(frame.run());
+
+        STD_INSIST(outer.calls == 1);
+        STD_INSIST(frame.frames() == 1);
+        STD_INSIST(!frame.frameNeeded());
+
+        // Nothing is left over: the folded request produces no second frame.
+        STD_INSIST(!frame.run());
+        STD_INSIST(outer.calls == 1);
+        STD_INSIST(frame.frames() == 1);
     }
 
     STD_TEST(FrameForActionKeepsFutureDeadline) {

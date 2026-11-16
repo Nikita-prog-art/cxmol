@@ -73,6 +73,24 @@ STD_TEST_SUITE(PaintDrawList) {
         STD_INSIST(!list.commands()[0].clipped);
     }
 
+    STD_TEST(ClearKeepsCommandCapacity) {
+        cx::DrawList list;
+
+        recordSequence(list);
+        const size_t capacity = list.capacity();
+
+        STD_INSIST(capacity >= list.size());
+        STD_INSIST(capacity >= 6u);
+
+        list.clear();
+        STD_INSIST(list.empty());
+        STD_INSIST(list.capacity() == capacity);
+
+        // Repainting the same sequence fits the existing storage.
+        recordSequence(list);
+        STD_INSIST(list.capacity() == capacity);
+    }
+
     STD_TEST(FloatsUseFixedTwoDecimals) {
         cx::DrawList list;
 

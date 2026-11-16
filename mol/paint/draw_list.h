@@ -91,6 +91,11 @@ namespace cx {
         bool empty() const noexcept;
         size_t size() const noexcept;
 
+        // Command storage capacity in commands. Stable across clear(); a frame
+        // that paints the same scene must not grow it, which is what the
+        // zero-allocation gate asserts.
+        size_t capacity() const noexcept;
+
         const stl::Vector<DrawCommand>& commands() const noexcept;
 
         // Appends a deterministic textual dump to a caller-owned sink (a
