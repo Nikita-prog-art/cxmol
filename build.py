@@ -41,6 +41,7 @@ else:
     system_deps = [
         pkg_config("sdl3", required=False),
         pkg_config("freetype2", required=False),
+        pkg_config("sdl3-ttf", required=False),
     ]
 
 
