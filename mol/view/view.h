@@ -107,7 +107,8 @@ namespace cx {
         // and hit-tested in insertion order, so the last child is on top. The
         // child must be detached (`child->parent() == nullptr`) and must not be
         // an ancestor of this node; violating that is fatal. A child attached
-        // to a node that already has a root joins that root.
+        // to a node that already has a root joins that root and runs
+        // bindTree() on its own subtree exactly once.
         View* addChild(View* child);
 
         // Detaches `child`, keeping the order of the remaining children. The
@@ -179,7 +180,8 @@ namespace cx {
 
         // Manual wiring hook: the app overrides this to connect Mem/Action
         // callbacks to the node. M0 has no codegen and no .view.tree; bind runs
-        // once per attach (ViewRoot::setRoot calls bindTree).
+        // once per attach (ViewRoot::setRoot and a late addChild into an
+        // attached tree call bindTree on the newly attached subtree).
         virtual void bind();
 
         // Calls bind() on this node and every descendant, parents first.
@@ -217,17 +219,22 @@ namespace cx {
     // (invalidate, addChild/removeChild, setRoot) latches `dirty_` and calls
     // Frame::request_frame() at most once per epoch, so N changes produce one
     // frame. paint() is the frame body: it consumes the pending frame, clears
-    // the dirty flags and paints. With no change, paint() appends nothing,
-    // returns false and leaves the frame counters untouched.
+    // the dirty flags and paints. With no tree change, paint() appends nothing
+    // and returns false, but it still consumes any latched Frame work (a posted
+    // action or a due deadline) so frameNeeded() settles and the host loop
+    // cannot spin.
     //
     // Host loop:
     //
-    //     if (root.frameNeeded()) {
-    //         root.paint(drawList);      // exactly one Frame::run() here
-    //         rasterize(drawList, canvas);
-    //         host.present(canvas);
-    //     } else {
-    //         host.wait(root.frame().nextDeadline());
+    //     for (;;) {
+    //         if (root.frameNeeded()) {
+    //             if (root.paint(drawList)) {   // runs one Frame pass
+    //                 rasterize(drawList, canvas);
+    //                 host.present(canvas);
+    //             }
+    //         } else {
+    //             host.wait(root.frame().nextDeadline());
+    //         }
     //     }
     class ViewRoot {
     public:
@@ -265,9 +272,10 @@ namespace cx {
         u64 changedCount() const noexcept;
 
         // Paints the tree when dirty and returns true; when clean it appends
-        // nothing and returns false. Painting runs the pending frame, so
-        // Frame::frames() counts painted frames: exactly one per change epoch,
-        // no matter how many nodes were invalidated.
+        // nothing and returns false. Either way it runs pending frame work, so
+        // Frame::frames() counts frame passes (exactly one per change epoch, no
+        // matter how many nodes were invalidated) and a latched request from
+        // frame().post()/schedule() cannot leave frameNeeded() stuck.
         bool paint(DrawList& out);
 
         // Hit-tests event.pos, bubbles the event from the hit node up to the

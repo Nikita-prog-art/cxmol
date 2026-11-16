@@ -616,6 +616,29 @@ STD_TEST_SUITE(Mem) {
         STD_INSIST(reader.calls == derivedCalls);
     }
 
+    STD_TEST(DeadNodeDoesNotHandOutItsPool) {
+        cx::Mem<int>* node = nullptr;
+
+        {
+            cx::Pool pool;
+            node = pool.atom<int>(1);
+            STD_INSIST(node->valid());
+            STD_INSIST(&node->pool() == &pool);
+        }
+
+        STD_INSIST(!node->valid());
+
+        // The Pool object is gone; a reference to it would dangle. Fail fast
+        // instead of handing the caller destroyed storage.
+        bool caught = false;
+        try {
+            (void)node->pool();
+        } catch (const cx::MemError&) {
+            caught = true;
+        }
+        STD_INSIST(caught);
+    }
+
     STD_TEST(AllocationCounterIsFlatWhenSteady) {
         cx::Pool pool;
         STD_INSIST(pool.allocations() == 0);

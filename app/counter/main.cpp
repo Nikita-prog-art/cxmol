@@ -77,6 +77,22 @@ namespace {
         harness.lastFrame().toText(dump);
         const bool dumpHasValue = stl::StringView(dump).search(u8"\"1\"") != nullptr;
 
+        // The idle window only means something when nothing is pending. A
+        // vacuously idle host (work already latched) would measure that work,
+        // not the idle path, so fail loudly on any leftover frame activity.
+        if (root.frameNeeded() || root.dirty()) {
+            fprintf(stderr, "counter: idle gate precondition failed: frame work is still pending\n");
+            return 1;
+        }
+        if (root.frame().pending() != 0u) {
+            fprintf(stderr, "counter: idle gate precondition failed: %llu actions still queued\n", static_cast<unsigned long long>(root.frame().pending()));
+            return 1;
+        }
+        if (root.frame().nextDeadline() != cx::foreverUs) {
+            fprintf(stderr, "counter: idle gate precondition failed: next deadline is not cx::foreverUs\n");
+            return 1;
+        }
+
         const u64 idleFramesBase = root.frame().frames();
         const u64 idleActionsBase = root.frame().actionsRun();
         const u64 idleAllocBase = scene.memPool().allocations();
@@ -150,10 +166,12 @@ namespace {
                 return;
             }
 
-            pixels.grow(bytes);
+            // Zero the whole buffer: the rasterizer writes only covered pixels
+            // and present() copies whole rows, so uninitialized heap bytes would
+            // reach the window.
+            pixels.zero(bytes);
             u8* data = static_cast<u8*>(pixels.mutData());
 
-            pixels.seekAbsolute(bytes);
             canvas = cx::Canvas{width, height, stride, data};
         };
 

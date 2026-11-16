@@ -84,13 +84,19 @@ namespace cx {
         MemBase(const MemBase&) = delete;
         MemBase& operator=(const MemBase&) = delete;
 
-        Pool& pool() const noexcept {
+        // The owning pool. A dead node's pool is already destroyed, so handing
+        // out that reference would dangle: this is a hard error like get/set,
+        // not a safe inspection accessor.
+        Pool& pool() const {
+            if (dead_) {
+                throw MemError{};
+            }
             return *pool_;
         }
 
         // False once the owning pool is destroyed. Every other accessor on a
         // dead node is either safe (status, version, unlisten) or a hard error
-        // (get, set, listen); none of them touch freed memory.
+        // (get, set, listen, pool); none of them dereference the destroyed pool.
         bool valid() const noexcept {
             return !dead_;
         }

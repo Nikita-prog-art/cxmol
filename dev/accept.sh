@@ -22,8 +22,8 @@ fail() {
     exit 1
 }
 
-say "build (plain ./build, clang 22 defaults)"
-./build -j "$jobs" >/dev/null 2>&1 || fail "build failed"
+say "build (dev/build.sh resolves libstd.a; the suite runs separately below)"
+CX_NO_TEST=1 JOBS="$jobs" ./dev/build.sh >/dev/null 2>&1 || fail "build failed"
 
 say "unit suite, 3 runs, byte-identical output"
 for run in 1 2 3; do

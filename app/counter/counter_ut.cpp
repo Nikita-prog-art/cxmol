@@ -72,7 +72,8 @@ STD_TEST_SUITE(AppCounter) {
     }
 
     // Gate 6: after the warm-up paint, waiting with an empty queue executes no
-    // frame and no action.
+    // frame and no action. The preconditions below make the idle window
+    // non-vacuous: no frame work at all can be pending when it starts.
     STD_TEST(IdleWaitRunsNoFramesOrActions) {
         CounterHarness harness;
         cx::ViewRoot& root = harness.scene().viewRoot();
@@ -83,18 +84,53 @@ STD_TEST_SUITE(AppCounter) {
         const u64 frames = root.frame().frames();
         const u64 actions = root.frame().actionsRun();
 
+        STD_INSIST(!root.frameNeeded());
+        STD_INSIST(root.frame().pending() == 0);
+        STD_INSIST(root.frame().nextDeadline() == cx::foreverUs);
+        STD_INSIST(!root.dirty());
+
+        // Arm a real, far-future deadline: nextDeadline() is then a real value,
+        // not foreverUs, yet it is not due and must not fire during the wait.
+        const u64 far = cx::nowUs() + 60'000'000;
+        root.frame().schedule(far);
+        STD_INSIST(!root.frameNeeded());
+        STD_INSIST(root.frame().nextDeadline() == far);
+
         const bool ready = harness.idleWait(5000);
 
         STD_INSIST(!ready);
         STD_INSIST(harness.host().pending() == 0);
         STD_INSIST(root.frame().frames() == frames);
         STD_INSIST(root.frame().actionsRun() == actions);
+        STD_INSIST(root.frame().nextDeadline() == far);
         STD_INSIST(!root.frameNeeded());
+
+        // Prove the idle counters are live rather than zero by construction:
+        // make the same deadline due and the frame body must count it once,
+        // without painting anything.
+        root.frame().schedule(cx::nowUs());
+        STD_INSIST(root.frameNeeded());
+
+        cx::DrawList list;
+        STD_INSIST(!root.paint(list));
+        STD_INSIST(list.empty());
+        STD_INSIST(root.frame().frames() == frames + 1u);
+        STD_INSIST(root.frame().actionsRun() == actions);
+        STD_INSIST(!root.frameNeeded());
+        STD_INSIST(root.frame().nextDeadline() == cx::foreverUs);
     }
 
     // Gate 8: no pool allocation across a click frame or across the idle
     // window. The harness warms up one paint so DrawList and view capacities
     // are stable, and the Mem nodes/subscription exist before the baseline.
+    //
+    // Measured here: mem-pool allocation requests and the DrawList command
+    // count/capacity (clear() keeps capacity, so squeezing in a command would
+    // grow the list = a per-frame allocation). Still unmeasured by this gate:
+    // the ViewRoot node pool (`stl::ObjPool` exposes no used/allocation
+    // counter) and the C++ heap (`new`/`malloc`). Those remain covered by the
+    // "allocate from pools created outside the frame" rule and by the ASan
+    // gate; see dev/M0.md gate 8.
     STD_TEST(FramesAllocateNothingFromThePool) {
         CounterHarness harness;
         CounterScene& scene = harness.scene();
@@ -106,11 +142,19 @@ STD_TEST_SUITE(AppCounter) {
         // baseline would make this test vacuous.
         STD_INSIST(base >= 2u);
 
+        const size_t commandsBase = harness.lastFrame().size();
+        const size_t capacityBase = harness.lastFrame().capacity();
+
+        STD_INSIST(commandsBase > 0u);
+        STD_INSIST(capacityBase >= commandsBase);
+
         harness.clickButton();
         harness.pump();
 
         STD_INSIST(scene.value() == 1u);
         STD_INSIST(scene.memPool().allocations() == base);
+        STD_INSIST(harness.lastFrame().size() == commandsBase);
+        STD_INSIST(harness.lastFrame().capacity() == capacityBase);
 
         harness.idleWait(5000);
 
@@ -123,6 +167,8 @@ STD_TEST_SUITE(AppCounter) {
 
         STD_INSIST(scene.value() == 2u);
         STD_INSIST(scene.memPool().allocations() == base);
+        STD_INSIST(harness.lastFrame().size() == commandsBase);
+        STD_INSIST(harness.lastFrame().capacity() == capacityBase);
     }
 
     // Gate 9: painting the same scene twice yields byte-identical dumps.
@@ -185,5 +231,55 @@ STD_TEST_SUITE(AppCounter) {
         STD_INSIST(root.frame().frames() == frames);
         STD_INSIST(!root.frameNeeded());
         STD_INSIST(root.frame().actionsRun() == 0u);
+    }
+
+    // A freshly resized canvas must be transparent black. The rasterizer writes
+    // only covered pixels and present() copies whole rows, so uninitialized
+    // storage would leak straight into the presented image ("no uninitialized
+    // bytes in output").
+    STD_TEST(FreshCanvasPresentsTransparentZeros) {
+        CounterHarness harness;
+
+        // Larger than the warm-up window: the buffer grows and the whole new
+        // region must be zeroed, not just the bytes painted before.
+        harness.resizeCanvasTo(cx::Size{640.0f, 300.0f});
+
+        cx::Canvas canvas = harness.canvas();
+
+        STD_INSIST(canvas.width == 640);
+        STD_INSIST(canvas.height == 300);
+        STD_INSIST(canvas.stride == 640 * 4);
+        STD_INSIST(!canvas.empty());
+
+        bool allZero = true;
+
+        for (i32 y = 0; y < canvas.height; ++y) {
+            const u8* row = canvas.row(y);
+
+            for (i32 byte = 0; byte < canvas.stride; ++byte) {
+                allZero = allZero && row[byte] == 0;
+            }
+        }
+        STD_INSIST(allZero);
+
+        // No commands: rasterize is a no-op and present copies the untouched
+        // but initialized rows.
+        cx::DrawList none;
+        cx::rasterize(none, canvas);
+        harness.host().present(canvas);
+
+        const cx::Canvas presented = harness.host().presentedCanvas();
+
+        STD_INSIST(presented.width == canvas.width);
+        STD_INSIST(presented.height == canvas.height);
+
+        for (i32 y = 0; y < presented.height; ++y) {
+            for (i32 x = 0; x < presented.width; ++x) {
+                const cx::Color pixel = harness.host().presentedPixel(x, y);
+
+                allZero = allZero && pixel.r == 0 && pixel.g == 0 && pixel.b == 0 && pixel.a == 0;
+            }
+        }
+        STD_INSIST(allZero);
     }
 }

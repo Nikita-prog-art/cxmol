@@ -45,6 +45,9 @@ namespace cx {
 
         if (root_) {
             child->attachRoot(root_);
+            // The rest of the tree was bound when it was attached: bind the new
+            // subtree exactly once, now that every node points at this root.
+            child->bindTree();
         }
 
         invalidate();
@@ -296,6 +299,15 @@ namespace cx {
 
     bool ViewRoot::paint(DrawList& out) {
         if (!dirty_) {
+            // The tree is clean, but the Frame may still hold a latched request:
+            // frame().post()/schedule() outside noteChanged(), or a root that
+            // died while attached (View dtor -> forgetRoot()). paint() is the
+            // complete frame body, so consume that request here. Nothing was
+            // painted, so return false (the host skips rasterize/present) and
+            // frameNeeded() settles instead of spinning the host loop forever.
+            if (frame_.frameNeeded()) {
+                frame_.run();
+            }
             return false;
         }
 
@@ -368,6 +380,11 @@ namespace cx {
     }
 
     void ViewRoot::forgetRoot() {
+        // The top node died while attached. The tree state goes away, but the
+        // already latched Frame request stays: paint()'s clean path consumes it
+        // as this epoch's single frame pass, without painting or presenting a
+        // phantom frame. Clearing frameScheduled_ lets a later setRoot() latch
+        // a fresh request.
         root_ = nullptr;
         dirty_ = false;
         frameScheduled_ = false;

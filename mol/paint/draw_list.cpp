@@ -226,6 +226,10 @@ namespace cx {
         return commands_.length();
     }
 
+    size_t DrawList::capacity() const noexcept {
+        return commands_.capacity();
+    }
+
     const stl::Vector<DrawCommand>& DrawList::commands() const noexcept {
         return commands_;
     }

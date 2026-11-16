@@ -104,6 +104,15 @@ namespace {
             ++*destroyed;
         }
     };
+
+    // Action body that records how many times it ran.
+    struct Ticker {
+        int* calls = nullptr;
+
+        void operator()() const {
+            ++*calls;
+        }
+    };
 }
 
 STD_TEST_SUITE(MolView) {
@@ -387,6 +396,69 @@ STD_TEST_SUITE(MolView) {
         STD_INSIST(!root.frameNeeded());
     }
 
+    // A root that dies while attached leaves a latched Frame request behind
+    // (View dtor -> forgetRoot()). paint() must consume that request as the
+    // epoch's single frame pass without painting or presenting a phantom frame,
+    // otherwise the documented host loop spins on frameNeeded() forever.
+    STD_TEST(PaintConsumesLatchedFrameAfterRootDied) {
+        cx::ViewRoot root;
+
+        {
+            Brick view;
+            root.setRoot(&view);
+            view.invalidate();
+            STD_INSIST(root.frameNeeded());
+        }
+
+        STD_INSIST(root.root() == nullptr);
+        STD_INSIST(root.frameNeeded());
+        STD_INSIST(root.frame().frames() == 0u);
+
+        cx::DrawList painted;
+        STD_INSIST(!root.paint(painted));
+        STD_INSIST(painted.empty());
+        STD_INSIST(root.frame().frames() == 1u);
+        STD_INSIST(!root.frameNeeded());
+        STD_INSIST(!root.dirty());
+
+        // Settled: the host loop sleeps instead of spinning.
+        STD_INSIST(!root.paint(painted));
+        STD_INSIST(root.frame().frames() == 1u);
+    }
+
+    // A post()/schedule() on a clean tree latches Frame work without marking
+    // the tree dirty: paint() returns false, runs the action exactly once and
+    // leaves frameNeeded() false. Nothing is repainted.
+    STD_TEST(PaintConsumesPostedActionOnCleanTree) {
+        cx::ViewRoot root;
+        Brick view;
+        int calls = 0;
+        Ticker ticker{&calls};
+
+        root.setRoot(&view);
+        cx::DrawList painted;
+        STD_INSIST(root.paint(painted));
+        STD_INSIST(view.paints == 1);
+
+        painted.clear();
+        const u64 frames = root.frame().frames();
+        root.frame().post(cx::makeAction(ticker));
+
+        STD_INSIST(root.frameNeeded());
+        STD_INSIST(!root.dirty());
+        STD_INSIST(!root.paint(painted));
+        STD_INSIST(painted.empty());
+        STD_INSIST(view.paints == 1);
+        STD_INSIST(calls == 1);
+        STD_INSIST(root.frame().frames() == frames + 1u);
+        STD_INSIST(!root.frameNeeded());
+
+        // A second call has nothing left to do: no spin, no double action.
+        STD_INSIST(!root.paint(painted));
+        STD_INSIST(calls == 1);
+        STD_INSIST(root.frame().frames() == frames + 1u);
+    }
+
     STD_TEST(ChangingTheTreeMarksDirty) {
         cx::ViewRoot root;
         cx::View container;
@@ -431,6 +503,37 @@ STD_TEST_SUITE(MolView) {
         parent.bindTree();
         STD_INSIST(parent.binds == 2);
         STD_INSIST(child.binds == 2);
+    }
+
+    // A view attached after setRoot joins the live tree and must be bound, or a
+    // reactive late child would never install its subscription. Only the new
+    // subtree is bound; nodes that were already attached are not rebound.
+    STD_TEST(AddChildAfterSetRootBindsTheNewSubtreeOnce) {
+        Brick parent;
+        cx::ViewRoot root;
+        root.setRoot(&parent);
+        STD_INSIST(parent.binds == 1);
+        STD_INSIST(root.changedCount() == 1u);
+
+        Brick late;
+        Brick grandchild;
+        late.addChild(&grandchild);
+        STD_INSIST(late.binds == 0);
+        STD_INSIST(grandchild.binds == 0);
+
+        parent.addChild(&late);
+        STD_INSIST(late.root() == &root);
+        STD_INSIST(grandchild.root() == &root);
+        STD_INSIST(late.binds == 1);
+        STD_INSIST(grandchild.binds == 1);
+        STD_INSIST(parent.binds == 1);
+        STD_INSIST(root.changedCount() == 2u);
+
+        // The binder must not have run a second time behind the change latch.
+        cx::DrawList list;
+        STD_INSIST(root.paint(list));
+        STD_INSIST(late.binds == 1);
+        STD_INSIST(grandchild.binds == 1);
     }
 
     STD_TEST(PoolOwnsTheNodesItMade) {

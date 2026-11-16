@@ -277,12 +277,13 @@ public:
     }
 
 private:
-    // Declaration order is the destruction order: the root (and the views in
-    // its pool) die before the Mem pool, so a view destructor can still
-    // unlisten safely.
+    // Declaration order is destruction order (the reverse). backend_ must
+    // outlive root_: every view holds a StubTextBackend*. root_ must die before
+    // mem_ so a CounterNumber destructor can still unlisten its Mem node
+    // (unlisten is also safe on a dead node, but the live order is clearer).
+    cx::StubTextBackend backend_{};
     cx::Pool mem_;
     cx::ViewRoot root_;
-    cx::StubTextBackend backend_{};
     cx::Mem<u32>* value_ = nullptr;
     CounterButton* button_ = nullptr;
     CounterNumber* number_ = nullptr;
@@ -378,6 +379,13 @@ public:
         return host_.wait(cx::nowUs() + micros);
     }
 
+    // Resizes the present canvas without painting. Exposed so a test can prove
+    // that the resize path zero-initializes the whole buffer before any draw
+    // command touches it.
+    void resizeCanvasTo(cx::Size size) {
+        resizeCanvas(size);
+    }
+
     // Commands of the most recently painted frame; valid until the next paint.
     cx::DrawList& lastFrame() noexcept {
         return drawList_;
@@ -399,10 +407,13 @@ private:
             return;
         }
 
-        pixels_.grow(bytes);
+        // zero() grows to `bytes`, sets the used length and zeroes the whole
+        // buffer. A fresh or grown canvas is transparent black: raster writes
+        // only covered pixels and present() copies whole rows, so uninitialized
+        // storage would leak straight into the presented image.
+        pixels_.zero(bytes);
         u8* data = static_cast<u8*>(pixels_.mutData());
 
-        pixels_.seekAbsolute(bytes);
         canvas_ = cx::Canvas{width, height, stride, data};
     }
 
