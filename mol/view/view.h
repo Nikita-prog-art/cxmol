@@ -64,6 +64,19 @@ namespace cx {
 
     class ViewRoot;
 
+    // Mouse cursor a view asks the host to show while the view is hovered.
+    // M1 keeps this view-side only: mol/host has no cursor API yet, so the app
+    // reads ViewRoot::cursor() and decides what to do with it.
+    enum class Cursor : u8 {
+        Arrow,
+        Text,
+        Hand,
+    };
+
+    // Logical pixels scrolled by one wheel notch. A wheel event carries notches
+    // (see cx::Event::wheel), so ViewRoot::handle() multiplies by this value.
+    inline constexpr f32 wheelScrollStep = 40.0f;
+
     // One node of the view tree.
     //
     // A View is a value-like node: it is constructed once (on the stack, in the
@@ -123,6 +136,11 @@ namespace cx {
         // ---- geometry ---------------------------------------------------
 
         // Bounds assigned by the last arrange(), in the parent's coordinates.
+        // While paintTree() runs inside a scrolled ancestor, this returns the
+        // bounds translated into window space (stored bounds minus every
+        // ancestor's scroll offset), so paint() code keeps using bounds() and
+        // automatically follows the scroll. Outside painting the translation is
+        // zero and this is exactly the last arranged rectangle.
         Rect bounds() const noexcept;
 
         // Uniform inner padding. The default layout reserves it on all four
@@ -152,6 +170,11 @@ namespace cx {
         virtual void paint(DrawList& out) const;
 
         // paint(self), then every child's paintTree() in insertion order.
+        // Children are translated by -scrollOffset(); when clipsChildren() is
+        // set the subtree is wrapped in DrawList::clip(bounds()) ... unclip().
+        // Painting never allocates. The translation is paint-time scratch state
+        // (paintOffset_), restored after the subtree, so stored geometry is
+        // never rewritten and arrange() stays idempotent.
         void paintTree(DrawList& out) const;
 
         // ---- input -------------------------------------------------------
@@ -166,6 +189,95 @@ namespace cx {
         // stops the bubble. Implementations that change state call
         // invalidate().
         virtual bool onEvent(Event const& event);
+
+        // Keyboard hooks. ViewRoot::handle() delivers a key event to the
+        // focused view first, then walks its ancestors; the first hook that
+        // returns true stops the bubble. Returning false lets the parent try.
+        // Tab / Shift+Tab cycling happens in ViewRoot::handle() only after the
+        // whole focused chain declined a Tab key down.
+        virtual bool onKeyDown(Event const& event);
+        virtual bool onKeyUp(Event const& event);
+
+        // Wheel hook, tried on the view under the pointer and then on its
+        // ancestors; the first true stops the bubble. Only when every hook
+        // returns false does the nearest scrollable ancestor scroll by one
+        // wheelScrollStep (clamped to its content), which also stops the walk.
+        virtual bool onWheel(Event const& event);
+
+        // Called after the root's focus pointer changed: true when this view
+        // became focused, false when it lost it. Re-rooting and destruction
+        // report the false case without a matching paint.
+        virtual void onFocusChanged(bool focused);
+
+        // ---- focus -------------------------------------------------------
+
+        // Focusability is opt-in: a plain container is not focusable. A
+        // focusable view can take focus with focus(), a mouse press on it (or
+        // on a non-focusable descendant of it) and Tab / Shift+Tab.
+        bool canFocus() const noexcept;
+
+        // Changing the flag marks the tree dirty (the view may paint a focus
+        // ring). Clearing it on the focused view blurs that view first, so a
+        // non-focusable view is never focused.
+        void setCanFocus(bool canFocus);
+
+        // Moves focus to this view when it is focusable and attached to a
+        // root. Returns true only when this call moved focus: unattached,
+        // non-focusable or already-focused views return false and request no
+        // frame.
+        bool focus();
+
+        // Clears focus when this view owns it; a no-op otherwise.
+        void blur();
+
+        // True when this node is the root's focused view.
+        bool focused() const noexcept;
+
+        // Cursor the host should show while this view is hovered. ViewRoot
+        // walks the hover chain and reports the first cursor that is not
+        // Arrow, so a parent's cursor covers its children. Override to derive
+        // it from state; setCursor() covers the plain case.
+        virtual Cursor cursor() const;
+
+        // Sets the value returned by the default cursor(). A cursor is not
+        // painted, so this does not invalidate and costs no frame.
+        void setCursor(Cursor cursor);
+
+        // ---- scroll and clipping ----------------------------------------
+
+        // Offset of this view's children, in logical pixels. Always >= 0 and
+        // clamped to [0, maxScroll()]. Children are painted and hit-tested at
+        // bounds() - scrollOffset(): positive y scrolls the content up.
+        Point scrollOffset() const noexcept;
+
+        // Moves the offset by (dx, dy), clamped per axis. Marks the tree dirty
+        // only when the offset actually moved, so a wheel event at either end
+        // of the content costs no frame. A notch maps to
+        // (+wheel.x, -wheel.y) * wheelScrollStep (see cx::Event::wheel).
+        void scrollBy(f32 dx, f32 dy);
+
+        // True when contentSize() is larger than the viewport, i.e. when
+        // scrollBy() can move in at least one axis. Only such a view is a
+        // wheel target.
+        bool scrollable() const noexcept;
+
+        // Largest reachable offset: max(0, contentSize() - viewport) per axis.
+        Point maxScroll() const noexcept;
+
+        // Content extent used for clamping and wheel routing. The viewport is
+        // contentBounds(). When setContentSize() was never called, contentSize()
+        // is computed from the children's arranged extents relative to the
+        // content origin, so a plain container of arranged children scrolls
+        // without extra wiring. An explicit size wins over the computed one.
+        Size contentSize() const noexcept;
+        void setContentSize(Size size);
+
+        // When set, paintTree() wraps this node's children in DrawList::clip
+        // (bounds()) ... unclip(), and the children are clipped away for
+        // painting. Input is already clipped to bounds() at every level, so
+        // this only changes the display list.
+        bool clipsChildren() const noexcept;
+        void setClipsChildren(bool clipsChildren);
 
         // ---- change tracking --------------------------------------------
 
@@ -208,9 +320,19 @@ namespace cx {
         ViewRoot* root_ = nullptr;
         stl::Vector<View*> children_;
         Rect bounds_{};
+        Point scroll_{};
+        Size contentSize_{};
+        // Paint-time scratch: translation from stored bounds to window space,
+        // set by the parent's paintTree() for the duration of the subtree and
+        // restored afterwards. Zero outside paintTree().
+        Point paintOffset_{};
         f32 padding_ = 0.0f;
+        Cursor cursor_ = Cursor::Arrow;
         bool arranged_ = false;
         bool dirty_ = true;
+        bool canFocus_ = false;
+        bool clipsChildren_ = false;
+        bool hasContentSize_ = false;
     };
 
     // Owns the top node, the node pool and the single cx::Frame.
@@ -278,9 +400,26 @@ namespace cx {
         // frame().post()/schedule() cannot leave frameNeeded() stuck.
         bool paint(DrawList& out);
 
-        // Hit-tests event.pos, bubbles the event from the hit node up to the
-        // root and returns whether a view handled it. Views that change state
-        // call invalidate(), which schedules the frame.
+        // Routes one input event through the tree and returns whether anything
+        // handled it. Routing, in one place so views never see raw host input:
+        //
+        //   MouseMove   updates hover (the deepest hit view; null outside the
+        //               tree) and marks the tree dirty only when it changed,
+        //               then bubbles the event through onEvent();
+        //   MouseDown   focuses the nearest focusable view at or above the hit
+        //               target, then bubbles through onEvent();
+        //   MouseUp     bubbles through onEvent();
+        //   Wheel       tries onWheel() from the hit view up, then scrolls the
+        //               nearest scrollable ancestor by one wheelScrollStep,
+        //               clamped to its content; a clamped wheel costs no frame;
+        //   KeyDown/Up  goes to the focused view, then its ancestors through
+        //               onKeyDown()/onKeyUp(); an unhandled Tab key down cycles
+        //               focus to the next/previous focusable (Shift reverses)
+        //               in tree order and wraps;
+        //   other       bubbles through onEvent() from the hit view.
+        //
+        // Focus, hover and scroll changes call noteChanged(), so one change is
+        // one frame at most, and an event that changes nothing requests none.
         bool handle(Event const& event);
 
         // The backing frame (deadline/counters). paint() already runs it; the
@@ -291,6 +430,19 @@ namespace cx {
         // Marks the whole tree dirty (one frame).
         void invalidate();
 
+        // The focused view, or null. Cleared when the focused view (or one of
+        // its ancestors) is detached or destroyed, so it never dangles.
+        View* focused() const noexcept;
+
+        // Deepest view under the last mouse move, or null when the pointer left
+        // the tree. Also cleared when the hovered subtree goes away.
+        View* hovered() const noexcept;
+
+        // Cursor requested by the hover chain: the first non-Arrow cursor from
+        // the hovered view up to the root, or Arrow. mol/host has no cursor
+        // API in M1, so nothing applies this to a real window yet.
+        Cursor cursor() const noexcept;
+
         const stl::ObjPool::Ref& pool() const noexcept;
 
     private:
@@ -298,10 +450,18 @@ namespace cx {
 
         void noteChanged();
         void forgetRoot();
+        bool setFocused(View* view);
+        void clearFocused(View* view);
+        void dropPointersUnder(const View* subtree);
+        bool bubble(View* target, Event const& event);
+        bool handleKey(Event const& event);
+        bool handleWheel(Event const& event);
 
         Frame frame_;
         stl::ObjPool::Ref pool_;
         View* root_ = nullptr;
+        View* focusedView_ = nullptr;
+        View* hoveredView_ = nullptr;
         bool dirty_ = false;
         bool frameScheduled_ = false;
         u64 changes_ = 0;
