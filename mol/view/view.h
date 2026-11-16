@@ -2,6 +2,7 @@
 
 #include <mol/frame/frame.h>
 #include <mol/host/host.h>
+#include <mol/layout/layout.h>
 #include <mol/paint/draw_list.h>
 #include <mol/paint/geom.h>
 
@@ -10,57 +11,9 @@
 #include <std/sys/types.h>
 
 namespace cx {
-    // Layout extent that means "this axis is not limited". A parent hands it to
-    // a child that may take as much room as it wants; a view that measures
-    // itself larger than this is unbounded too. The value is far outside any
-    // real window, so adding a few paddings cannot overflow it into something
-    // finite.
-    inline constexpr f32 unboundedSize = 1.0e9f;
-
-    // Constraints passed down the tree. `maxWidth`/`maxHeight` are the largest
-    // outer sizes the parent can afford; `unboundedSize` (or anything larger)
-    // means "no limit on this axis".
-    struct Constraints {
-        f32 maxWidth = unboundedSize;
-        f32 maxHeight = unboundedSize;
-
-        constexpr bool unboundedWidth() const noexcept {
-            return !(maxWidth < unboundedSize);
-        }
-
-        constexpr bool unboundedHeight() const noexcept {
-            return !(maxHeight < unboundedSize);
-        }
-    };
-
-    constexpr Constraints unconstrained() noexcept {
-        return Constraints{};
-    }
-
-    // Clamps a desired size to the constraints. An unbounded axis keeps the
-    // desired extent; NaN extents pass through untouched so a layout bug stays
-    // visible to isEmpty() instead of silently becoming zero.
-    constexpr Size clampSize(Size size, Constraints constraints) noexcept {
-        const f32 w = constraints.unboundedWidth() || !(size.w > constraints.maxWidth) ? size.w : constraints.maxWidth;
-        const f32 h = constraints.unboundedHeight() || !(size.h > constraints.maxHeight) ? size.h : constraints.maxHeight;
-
-        return Size{w, h};
-    }
-
-    // Constraints available inside a node after reserving `inset` on every
-    // side. Over-insetting a bounded axis yields zero (the child has no room);
-    // an unbounded axis stays unbounded.
-    constexpr f32 shrinkExtent(f32 max, f32 inset) noexcept {
-        if (!(max < unboundedSize)) {
-            return max;
-        }
-
-        return max > inset ? max - inset : 0.0f;
-    }
-
-    constexpr Constraints shrinkConstraints(Constraints constraints, f32 inset) noexcept {
-        return Constraints{shrinkExtent(constraints.maxWidth, inset), shrinkExtent(constraints.maxHeight, inset)};
-    }
+    // Constraints, unboundedSize and the clamp/shrink helpers are the flex
+    // vocabulary of mol/layout (included above), shared with mol/view so both
+    // modules speak one layout language.
 
     class ViewRoot;
 
