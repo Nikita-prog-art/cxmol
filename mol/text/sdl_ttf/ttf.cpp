@@ -1,0 +1,767 @@
+#include <mol/text/sdl_ttf/ttf.h>
+
+#include <stdlib.h>
+
+#if CX_SDL_TTF_COMPILED_IN
+    #include <SDL3_ttf/SDL_ttf.h>
+    #include <ft2build.h>
+    #include FT_FREETYPE_H
+    #include <new>
+#endif
+
+namespace cx {
+    namespace {
+        constexpr i32 maxPathBytes = 1024;
+
+#if CX_SDL_TTF_COMPILED_IN
+        constexpr i32 minPixelSize = 1;
+        constexpr i32 maxPixelSize = 512;
+
+        struct GlyphMask {
+            const u8* pixels;
+            i32 width;
+            i32 height;
+            i32 pitch;
+        };
+
+        u32 hashBytes(const u8* data, size_t length) noexcept {
+            u32 hash = 2166136261u;
+
+            for (size_t i = 0; i < length; ++i) {
+                hash = (hash ^ static_cast<u32>(data[i])) * 16777619u;
+            }
+
+            return hash;
+        }
+
+        i32 clampInt(i32 value, i32 low, i32 high) noexcept {
+            if (value < low) {
+                return low;
+            }
+            if (value > high) {
+                return high;
+            }
+
+            return value;
+        }
+
+        i32 roundToI32(f32 value) noexcept {
+            if (value >= 0.0f) {
+                return static_cast<i32>(value + 0.5f);
+            }
+
+            return static_cast<i32>(value - 0.5f);
+        }
+
+        // Pixel size as the 26.6 value FreeType expects; 0 means "unset", which
+        // makes the caller fall back to the constructor size.
+        i32 size26FromPixels(f32 pixels) noexcept {
+            if (!(pixels > 0.0f)) {
+                return 0;
+            }
+
+            const f32 clamped = pixels < static_cast<f32>(minPixelSize) ? static_cast<f32>(minPixelSize) : (pixels > static_cast<f32>(maxPixelSize) ? static_cast<f32>(maxPixelSize) : pixels);
+            return static_cast<i32>(clamped * 64.0f + 0.5f);
+        }
+
+        bool copyPath(stl::StringView source, char* out, size_t capacity) noexcept {
+            if (source.length() + 1 > capacity) {
+                return false;
+            }
+
+            for (size_t i = 0; i < source.length(); ++i) {
+                out[i] = static_cast<char>(source[i]);
+            }
+
+            out[source.length()] = '\0';
+            return true;
+        }
+
+        char lowerAscii(char value) noexcept {
+            if (value >= 'A' && value <= 'Z') {
+                return static_cast<char>(value + 32);
+            }
+
+            return value;
+        }
+
+        bool equalsAsciiIgnoreCase(stl::StringView view, const char* text) noexcept {
+            size_t i = 0;
+
+            for (; i < view.length(); ++i) {
+                if (text[i] == '\0') {
+                    return false;
+                }
+                if (lowerAscii(static_cast<char>(view[i])) != lowerAscii(text[i])) {
+                    return false;
+                }
+            }
+
+            return text[i] == '\0';
+        }
+
+        // Byte length of the UTF-8 sequence at `ptr` and its decoded code point.
+        // Same policy as mol/text/text.cpp: malformed or truncated input advances
+        // one byte and reports that byte, so shaping is deterministic for
+        // arbitrary input and never loops.
+        size_t decodeUtf8(const u8* ptr, size_t left, u32& codepoint) noexcept {
+            const u32 b0 = ptr[0];
+
+            if (b0 < 0x80) {
+                codepoint = b0;
+                return 1;
+            }
+
+            if ((b0 & 0xE0) == 0xC0 && left >= 2) {
+                const u32 b1 = ptr[1];
+
+                if ((b1 & 0xC0) == 0x80) {
+                    const u32 value = ((b0 & 0x1F) << 6) | (b1 & 0x3F);
+
+                    if (value >= 0x80) {
+                        codepoint = value;
+                        return 2;
+                    }
+                }
+            } else if ((b0 & 0xF0) == 0xE0 && left >= 3) {
+                const u32 b1 = ptr[1];
+                const u32 b2 = ptr[2];
+
+                if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+                    const u32 value = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
+
+                    if (value >= 0x800 && (value < 0xD800 || value > 0xDFFF)) {
+                        codepoint = value;
+                        return 3;
+                    }
+                }
+            } else if ((b0 & 0xF8) == 0xF0 && left >= 4) {
+                const u32 b1 = ptr[1];
+                const u32 b2 = ptr[2];
+                const u32 b3 = ptr[3];
+
+                if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) {
+                    const u32 value = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
+
+                    if (value >= 0x10000 && value <= 0x10FFFF) {
+                        codepoint = value;
+                        return 4;
+                    }
+                }
+            }
+
+            codepoint = b0;
+            return 1;
+        }
+
+        // Copies one glyph's A8 coverage into `mask`, clipped to the mask and
+        // combined with max() so overlapping glyphs never overflow. Padding
+        // bytes and pixels outside the mask are never written.
+        void blitGlyph(const GlyphMask& glyph, i32 targetX, i32 targetY, u8* mask, i32 width, i32 height, i32 stride) noexcept {
+            if (glyph.pixels == nullptr || glyph.width <= 0 || glyph.height <= 0) {
+                return;
+            }
+
+            i32 startX = 0;
+            i32 endX = glyph.width;
+
+            if (targetX < 0) {
+                startX = -targetX;
+            }
+            if (targetX + glyph.width > width) {
+                endX = width - targetX;
+            }
+            if (startX >= endX) {
+                return;
+            }
+
+            i32 startY = 0;
+            i32 endY = glyph.height;
+
+            if (targetY < 0) {
+                startY = -targetY;
+            }
+            if (targetY + glyph.height > height) {
+                endY = height - targetY;
+            }
+            if (startY >= endY) {
+                return;
+            }
+
+            for (i32 y = startY; y < endY; ++y) {
+                const u8* source = glyph.pixels + static_cast<size_t>(y) * static_cast<size_t>(glyph.pitch);
+                u8* target = mask + static_cast<size_t>(targetY + y) * static_cast<size_t>(stride) + static_cast<size_t>(targetX);
+
+                for (i32 x = startX; x < endX; ++x) {
+                    const u8 value = source[x];
+
+                    if (value > target[x]) {
+                        target[x] = value;
+                    }
+                }
+            }
+        }
+#endif
+    }
+
+    u32 GlyphAtlas::hash(const Key& key) noexcept {
+        u32 hash = 2166136261u;
+
+        hash = (hash ^ key.font) * 16777619u;
+        hash = (hash ^ key.size) * 16777619u;
+        hash = (hash ^ key.dpi) * 16777619u;
+        hash = (hash ^ key.codepoint) * 16777619u;
+        return hash ^ (hash >> 15);
+    }
+
+    bool GlyphAtlas::find(const Key& key, Glyph& glyph) const noexcept {
+        u32 index = hash(key) & (tableSize - 1);
+
+        for (u32 probe = 0; probe < tableSize; ++probe) {
+            const Slot& slot = slots_[index];
+
+            if (!slot.used) {
+                return false;
+            }
+
+            if (slot.key.font == key.font && slot.key.size == key.size && slot.key.dpi == key.dpi && slot.key.codepoint == key.codepoint) {
+                glyph = slot.glyph;
+                return true;
+            }
+
+            index = (index + 1) & (tableSize - 1);
+        }
+
+        return false;
+    }
+
+    const GlyphAtlas::Glyph* GlyphAtlas::add(const Key& key, i32 width, i32 height, i32 bearingX, i32 bearingY, f32 advance, const u8* pixels, i32 pitch) noexcept {
+        if (width < 0 || height < 0) {
+            return nullptr;
+        }
+        if (width > 0 && (pixels == nullptr || pitch < width)) {
+            return nullptr;
+        }
+
+        const u32 bytes = static_cast<u32>(width) * static_cast<u32>(height);
+
+        if (bytes > arenaBytes) {
+            return nullptr;
+        }
+
+        // Bounded capacity: either whole-arena eviction, then insert the current
+        // glyph. No per-glyph LRU, so the arena contents are a pure function of
+        // the request order since the last clear.
+        if (count_ >= glyphCapacity || used_ + bytes > arenaBytes) {
+            clear();
+        }
+
+        const u32 offset = used_;
+
+        for (i32 y = 0; y < height; ++y) {
+            const u8* source = pixels + static_cast<size_t>(y) * static_cast<size_t>(pitch);
+            u8* target = arena_ + static_cast<size_t>(offset) + static_cast<size_t>(y) * static_cast<size_t>(width);
+
+            for (i32 x = 0; x < width; ++x) {
+                target[x] = source[x];
+            }
+        }
+
+        used_ += bytes;
+
+        u32 index = hash(key) & (tableSize - 1);
+
+        while (slots_[index].used) {
+            index = (index + 1) & (tableSize - 1);
+        }
+
+        Slot& slot = slots_[index];
+        slot.used = true;
+        slot.key = key;
+        slot.glyph = Glyph{width, height, bearingX, bearingY, advance, offset};
+        ++count_;
+        return &slot.glyph;
+    }
+
+    void GlyphAtlas::clear() noexcept {
+        for (u32 i = 0; i < tableSize; ++i) {
+            slots_[i].used = false;
+        }
+
+        count_ = 0;
+        used_ = 0;
+    }
+
+    const u8* GlyphAtlas::pixels() const noexcept {
+        return arena_;
+    }
+
+    u32 GlyphAtlas::size() const noexcept {
+        return count_;
+    }
+
+    stl::StringView SdlTtfBackend::defaultFontPath() noexcept {
+        const char* overridePath = getenv("CX_FONT_PATH");
+
+        if (overridePath != nullptr && overridePath[0] != '\0') {
+            return stl::StringView(overridePath);
+        }
+
+        // __FILE__ is the path the build passed to the compiler, so the default
+        // finds the committed asset both from the checkout root and from a
+        // linked worktree, without baking a working directory into the source.
+        static u8 buffer[maxPathBytes];
+        static size_t length = 0;
+        static bool built = false;
+
+        if (!built) {
+            const char* source = __FILE__;
+            size_t end = 0;
+
+            while (source[end] != '\0') {
+                ++end;
+            }
+
+            size_t cut = end;
+
+            while (cut > 0 && source[cut - 1] != '/') {
+                --cut;
+            }
+
+            static const char asset[] = "DejaVuSans.ttf";
+            constexpr size_t assetLength = sizeof(asset) - 1;
+
+            if (cut + assetLength < sizeof(buffer)) {
+                for (size_t i = 0; i < cut; ++i) {
+                    buffer[i] = static_cast<u8>(source[i]);
+                }
+                for (size_t i = 0; i < assetLength; ++i) {
+                    buffer[cut + i] = static_cast<u8>(asset[i]);
+                }
+
+                length = cut + assetLength;
+                buffer[length] = static_cast<u8>(0);
+            } else {
+                static const char fallback[] = "mol/text/sdl_ttf/DejaVuSans.ttf";
+
+                length = sizeof(fallback) - 1;
+
+                for (size_t i = 0; i < length; ++i) {
+                    buffer[i] = static_cast<u8>(fallback[i]);
+                }
+
+                buffer[length] = static_cast<u8>(0);
+            }
+
+            built = true;
+        }
+
+        return stl::StringView(buffer, length);
+    }
+}
+
+#if CX_SDL_TTF_COMPILED_IN
+namespace cx {
+    namespace {
+
+        // FreeType 26.6 pixels to whole pixels, rounded up so a line box never
+        // cuts the last row of a glyph.
+        f32 ceilPixels(long value) noexcept {
+            if (value <= 0) {
+                return 0.0f;
+            }
+
+            return static_cast<f32>((value + 63) >> 6);
+        }
+
+        bool setFaceSize(FT_Face face, i32& currentSize26, i32& currentDpi, i32 size26, i32 dpi) noexcept {
+            if (face == nullptr || size26 <= 0) {
+                return false;
+            }
+            if (currentSize26 == size26 && currentDpi == dpi) {
+                return true;
+            }
+            if (FT_Set_Char_Size(face, static_cast<FT_F26Dot6>(size26), 0, static_cast<FT_UInt>(dpi), 0) != 0) {
+                return false;
+            }
+
+            currentSize26 = size26;
+            currentDpi = dpi;
+            return true;
+        }
+    }
+
+    struct SdlTtfBackend::Impl {
+        FT_Library library = nullptr;
+        FT_Face face = nullptr;
+        TTF_Font* font = nullptr;
+        GlyphAtlas atlas;
+        char path[maxPathBytes] = {};
+        u32 fontId = 0;
+        i32 dpi = 72;
+        i32 baseSize26 = 16 * 64;
+        i32 currentSize26 = 0;
+        i32 currentDpi = 0;
+        i32 stampSize26 = 0;
+        bool stamped = false;
+        bool ready = false;
+
+        ~Impl() noexcept {
+            if (font != nullptr) {
+                TTF_CloseFont(font);
+            }
+            if (face != nullptr) {
+                FT_Done_Face(face);
+            }
+            if (library != nullptr) {
+                FT_Done_FreeType(library);
+            }
+        }
+
+        i32 resolveSize26(f32 pixels) const noexcept {
+            const i32 requested = size26FromPixels(pixels);
+            return requested > 0 ? requested : baseSize26;
+        }
+
+        bool init(stl::StringView fontPath, f32 pixelSize, i32 resolution) noexcept {
+            if (!copyPath(fontPath, path, sizeof(path))) {
+                return false;
+            }
+
+            dpi = resolution < 1 ? 72 : clampInt(resolution, 1, 1000);
+
+            const i32 requested = size26FromPixels(pixelSize);
+            baseSize26 = requested > 0 ? requested : 16 * 64;
+
+            if (FT_Init_FreeType(&library) != 0) {
+                library = nullptr;
+                return false;
+            }
+            if (FT_New_Face(library, path, 0, &face) != 0) {
+                face = nullptr;
+                return false;
+            }
+            if ((face->face_flags & FT_FACE_FLAG_SCALABLE) == 0) {
+                return false;
+            }
+
+            // SDL_ttf opens the same file through its own loader; a file its
+            // parser rejects is not served even when FreeType was more lenient.
+            // The handle is kept as the backend's SDL_ttf ownership; FreeType
+            // renders because it exposes A8 buffers and 26.6 metrics directly.
+            font = TTF_OpenFont(path, static_cast<float>(baseSize26) / 64.0f);
+
+            if (font == nullptr) {
+                return false;
+            }
+
+            size_t pathLength = 0;
+
+            while (path[pathLength] != '\0') {
+                ++pathLength;
+            }
+
+            fontId = hashBytes(reinterpret_cast<const u8*>(path), pathLength);
+
+            if (!setFaceSize(face, currentSize26, currentDpi, baseSize26, dpi)) {
+                return false;
+            }
+
+            ready = true;
+            return true;
+        }
+
+        TextMetrics metricsFor(TextStyle style) noexcept {
+            TextMetrics result{0.0f, 0.0f, 0.0f, 0.0f};
+
+            if (!ready || !setFaceSize(face, currentSize26, currentDpi, resolveSize26(style.size), dpi)) {
+                return result;
+            }
+
+            result.ascent = ceilPixels(face->size->metrics.ascender);
+            result.descent = ceilPixels(-face->size->metrics.descender);
+            result.lineHeight = ceilPixels(face->size->metrics.height);
+
+            // The inherited breakLines() only knows one advance per code point,
+            // so report a representative nominal advance ('M'); callers that
+            // need exact widths shape the text.
+            const FT_UInt index = FT_Get_Char_Index(face, 'M');
+
+            if (index != 0 && FT_Load_Glyph(face, index, FT_LOAD_DEFAULT) == 0) {
+                result.advance = static_cast<f32>(face->glyph->advance.x) / 64.0f;
+            }
+
+            return result;
+        }
+    };
+
+    bool SdlTtfBackend::available() noexcept {
+        // One process-wide probe: TTF_Init stays active for the fonts this
+        // backend opens, and the FreeType library used by the probe is released
+        // immediately. No branch calls exit().
+        static const bool initialized = []() noexcept -> bool {
+            if (!TTF_Init()) {
+                return false;
+            }
+
+            FT_Library probe = nullptr;
+
+            if (FT_Init_FreeType(&probe) != 0) {
+                return false;
+            }
+
+            FT_Done_FreeType(probe);
+            return true;
+        }();
+
+        return initialized;
+    }
+
+    SdlTtfBackend::SdlTtfBackend(stl::StringView fontPath, f32 pixelSize, i32 dpi) noexcept
+        : impl_(nullptr) {
+        if (!available()) {
+            return;
+        }
+
+        Impl* impl = new (std::nothrow) Impl();
+
+        if (impl == nullptr) {
+            return;
+        }
+
+        if (!impl->init(fontPath, pixelSize, dpi)) {
+            delete impl;
+            return;
+        }
+
+        impl_ = impl;
+    }
+
+    SdlTtfBackend::~SdlTtfBackend() noexcept {
+        delete impl_;
+    }
+
+    bool SdlTtfBackend::valid() const noexcept {
+        return impl_ != nullptr && impl_->ready;
+    }
+
+    u32 SdlTtfBackend::atlasGlyphs() const noexcept {
+        return impl_ == nullptr ? 0 : impl_->atlas.size();
+    }
+
+    u32 SdlTtfBackend::atlasCapacity() const noexcept {
+        return GlyphAtlas::capacity();
+    }
+
+    bool SdlTtfBackend::match(stl::StringView family) const noexcept {
+        if (!valid()) {
+            return false;
+        }
+        if (family.empty()) {
+            return true;
+        }
+
+        return equalsAsciiIgnoreCase(family, "dejavu sans") || equalsAsciiIgnoreCase(family, "dejavusans") || equalsAsciiIgnoreCase(family, "sans-serif") || equalsAsciiIgnoreCase(family, "sans") || equalsAsciiIgnoreCase(family, "default");
+    }
+
+    ShapedText SdlTtfBackend::shape(stl::StringView text, TextStyle style, Glyph* glyphs, size_t capacity) const noexcept {
+        ShapedText shaped{glyphs, 0, 0.0f, 0.0f, 0.0f, 0, false};
+
+        if (impl_ == nullptr || !impl_->ready) {
+            return shaped;
+        }
+
+        Impl& impl = *impl_;
+        const i32 size26 = impl.resolveSize26(style.size);
+
+        if (!setFaceSize(impl.face, impl.currentSize26, impl.currentDpi, size26, impl.dpi)) {
+            return shaped;
+        }
+
+        // TextBackend::rasterize carries no style, so remember the size of the
+        // most recent shape. shape() and rasterize() are paired on one backend;
+        // the M1 raster-text path does exactly that.
+        impl.stampSize26 = size26;
+        impl.stamped = true;
+
+        shaped.ascent = ceilPixels(impl.face->size->metrics.ascender);
+        shaped.descent = ceilPixels(-impl.face->size->metrics.descender);
+
+        const size_t length = text.length();
+        size_t offset = 0;
+        size_t total = 0;
+        f32 pen = 0.0f;
+        FT_UInt previous = 0;
+        bool havePrevious = false;
+
+        while (offset < length) {
+            u32 codepoint = 0;
+            const size_t bytes = decodeUtf8(text.data() + offset, length - offset, codepoint);
+            const FT_UInt index = FT_Get_Char_Index(impl.face, codepoint);
+
+            if (havePrevious) {
+                FT_Vector kerning{};
+
+                if (FT_Get_Kerning(impl.face, previous, index, FT_KERNING_UNFITTED, &kerning) == 0) {
+                    pen += static_cast<f32>(kerning.x) / 64.0f;
+                }
+            }
+
+            f32 advance = 0.0f;
+
+            if (FT_Load_Glyph(impl.face, index, FT_LOAD_DEFAULT) == 0) {
+                advance = static_cast<f32>(impl.face->glyph->advance.x) / 64.0f;
+            }
+
+            if (glyphs != nullptr && total < capacity) {
+                glyphs[total] = Glyph{codepoint, static_cast<u32>(offset), static_cast<u32>(total), pen, advance};
+            }
+
+            pen += advance;
+            previous = index;
+            havePrevious = true;
+            offset += bytes;
+            ++total;
+        }
+
+        shaped.width = pen;
+        shaped.clusters = total;
+
+        if (glyphs != nullptr) {
+            shaped.count = capacity < total ? capacity : total;
+        }
+
+        shaped.truncated = shaped.count < total;
+        return shaped;
+    }
+
+    bool SdlTtfBackend::rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept {
+        if (mask == nullptr || width <= 0 || height <= 0 || stride < width || shaped.glyphs == nullptr || shaped.count == 0) {
+            return false;
+        }
+
+        for (i32 y = 0; y < height; ++y) {
+            u8* row = mask + static_cast<size_t>(y) * static_cast<size_t>(stride);
+
+            for (i32 x = 0; x < width; ++x) {
+                row[x] = static_cast<u8>(0);
+            }
+        }
+
+        if (impl_ == nullptr || !impl_->ready) {
+            return false;
+        }
+
+        Impl& impl = *impl_;
+        const i32 size26 = impl.stamped ? impl.stampSize26 : impl.baseSize26;
+
+        if (!setFaceSize(impl.face, impl.currentSize26, impl.currentDpi, size26, impl.dpi)) {
+            return false;
+        }
+
+        const i32 baseline = roundToI32(origin.y + shaped.ascent);
+        const i32 originX = roundToI32(origin.x);
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            const Glyph& glyph = shaped.glyphs[i];
+            const GlyphAtlas::Key key{impl.fontId, static_cast<u32>(size26), static_cast<u32>(impl.dpi), glyph.codepoint};
+            const i32 targetX = originX + roundToI32(glyph.x);
+            GlyphAtlas::Glyph cached{};
+
+            if (impl.atlas.find(key, cached)) {
+                const GlyphMask cachedMask{impl.atlas.pixels() + cached.offset, cached.width, cached.height, cached.width};
+
+                blitGlyph(cachedMask, targetX + cached.bearingX, baseline - cached.bearingY, mask, width, height, stride);
+                continue;
+            }
+
+            const FT_UInt index = FT_Get_Char_Index(impl.face, glyph.codepoint);
+
+            if (FT_Load_Glyph(impl.face, index, FT_LOAD_RENDER) != 0) {
+                continue;
+            }
+
+            const FT_GlyphSlot slot = impl.face->glyph;
+            const FT_Bitmap& bitmap = slot->bitmap;
+
+            if (bitmap.pixel_mode != FT_PIXEL_MODE_GRAY || bitmap.pitch < 0) {
+                continue;
+            }
+
+            const i32 glyphWidth = static_cast<i32>(bitmap.width);
+            const i32 glyphHeight = static_cast<i32>(bitmap.rows);
+            const i32 bearingX = slot->bitmap_left;
+            const i32 bearingY = slot->bitmap_top;
+            const f32 advance = static_cast<f32>(slot->advance.x) / 64.0f;
+            const u8* pixels = reinterpret_cast<const u8*>(bitmap.buffer);
+
+            const GlyphAtlas::Glyph* added = impl.atlas.add(key, glyphWidth, glyphHeight, bearingX, bearingY, advance, pixels, bitmap.pitch);
+
+            if (added != nullptr) {
+                const GlyphMask addedMask{impl.atlas.pixels() + added->offset, added->width, added->height, added->width};
+
+                blitGlyph(addedMask, targetX + added->bearingX, baseline - added->bearingY, mask, width, height, stride);
+            } else {
+                // Too large for the atlas budget: blit the FreeType bitmap
+                // directly so rasterize still succeeds without caching.
+                const GlyphMask directMask{pixels, glyphWidth, glyphHeight, bitmap.pitch};
+
+                blitGlyph(directMask, targetX + bearingX, baseline - bearingY, mask, width, height, stride);
+            }
+        }
+
+        return true;
+    }
+
+    TextMetrics SdlTtfBackend::metrics(TextStyle style) const noexcept {
+        if (impl_ == nullptr) {
+            return TextMetrics{0.0f, 0.0f, 0.0f, 0.0f};
+        }
+
+        return impl_->metricsFor(style);
+    }
+}
+#else
+namespace cx {
+    bool SdlTtfBackend::available() noexcept {
+        return false;
+    }
+
+    SdlTtfBackend::SdlTtfBackend(stl::StringView, f32, i32) noexcept
+        : impl_(nullptr) {
+    }
+
+    SdlTtfBackend::~SdlTtfBackend() noexcept {
+    }
+
+    bool SdlTtfBackend::valid() const noexcept {
+        return false;
+    }
+
+    u32 SdlTtfBackend::atlasGlyphs() const noexcept {
+        return 0;
+    }
+
+    u32 SdlTtfBackend::atlasCapacity() const noexcept {
+        return GlyphAtlas::capacity();
+    }
+
+    bool SdlTtfBackend::match(stl::StringView) const noexcept {
+        return false;
+    }
+
+    ShapedText SdlTtfBackend::shape(stl::StringView, TextStyle, Glyph* glyphs, size_t) const noexcept {
+        ShapedText shaped{glyphs, 0, 0.0f, 0.0f, 0.0f, 0, false};
+
+        return shaped;
+    }
+
+    bool SdlTtfBackend::rasterize(const ShapedText&, Point, u8*, i32, i32, i32) const noexcept {
+        return false;
+    }
+
+    TextMetrics SdlTtfBackend::metrics(TextStyle) const noexcept {
+        return TextMetrics{0.0f, 0.0f, 0.0f, 0.0f};
+    }
+}
+#endif
