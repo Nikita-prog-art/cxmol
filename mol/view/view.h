@@ -162,6 +162,15 @@ namespace cx {
         // report the false case without a matching paint.
         virtual void onFocusChanged(bool focused);
 
+        // ---- layout intent ----------------------------------------------
+
+        // True when this node wants the leftover main-axis space of a flex
+        // container (mol/bricks Page/Row ask their children instead of
+        // inspecting their type). A scroll container returns true because its
+        // viewport, not its content, sizes it; a plain view keeps its measured
+        // content size. Default false.
+        virtual bool growsInFlex() const;
+
         // ---- focus -------------------------------------------------------
 
         // Focusability is opt-in: a plain container is not focusable. A
