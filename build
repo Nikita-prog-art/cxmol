@@ -2,8 +2,8 @@
 # Build entry point: no environment setup needed.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-: "${CC:=clang-19}"
-: "${CXX:=clang++-19}"
-: "${AR:=llvm-ar-19}"
+: "${CC:=clang-22}"
+: "${CXX:=clang++-22}"
+: "${AR:=llvm-ar-22}"
 export CC CXX AR
 exec python3 "$root/dev/runner.py" --build-file "$root/build.py" "$@"

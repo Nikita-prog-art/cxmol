@@ -9,9 +9,9 @@ delegates here.
   `CX_NEVER`, ...). Third-party spellings (`STD_TEST_SUITE`, `STD_TEST`,
   `STD_INSIST`) keep their `STD_` prefix because they come from stdwin.
 - **Formatter.** The root [.clang-format](.clang-format) is stdwin's formatter
-  adapted to the apt clang-format 19: `BinPackParameters` and `ReflowComments`
+  adapted to the apt clang-format 22: `BinPackParameters` and `ReflowComments`
   became booleans (`false`, matching one-parameter-per-line and no comment
-  reflow), and three keys clang-format 19 does not know
+  reflow), and three keys clang-format 22 does not know
   (`BinPackLongBracedList`, `RemoveEmptyLinesInUnwrappedLines`,
   `AllowShortNamespacesOnASingleLine`) were dropped. Re-sync it with stdwin's
   file once a clang-format 21+ binary is available. Run `clang-format -i` on

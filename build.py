@@ -31,7 +31,7 @@ def stdwin_library():
         if not os.path.isfile(override):
             raise SystemExit(f"build.py: CX_STDWIN_LIB does not exist: {override}")
         return os.path.abspath(override)
-    for directory in (".build-c19", ".build-nix", ".build"):
+    for directory in (".build-c22", ".build-nix", ".build"):
         path = os.path.join(root, "third_party", "stdwin", directory, "libstd.a")
         if os.path.isfile(path):
             return os.path.abspath(path)
