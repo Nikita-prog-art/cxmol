@@ -5,6 +5,9 @@ import build
 root = os.path.dirname(os.path.abspath(__file__))
 
 target_is_windows = "windows" in build.target or "mingw" in build.target
+# clang names linked binaries <output>.exe for a windows-gnu triple, so the
+# declared outputs (and the paths dev/win.sh runs) carry the suffix.
+exe_suffix = ".exe" if target_is_windows else ""
 
 build.cxxflags += [
     "-std=c++26",
@@ -23,6 +26,14 @@ if build.target.startswith("x86_64"):
 # __has_include and degrade to stubs when their headers are absent.
 system_deps = []
 if target_is_windows:
+    # dev/win.sh builds stdwin for Windows into third_party/stdwin/.build-win
+    # and exports CX_STDWIN_LIB; default to it so a bare ./build (and ./build
+    # --list) works once that cache exists.
+    if not os.environ.get("CX_STDWIN_LIB"):
+        default_libstd = os.path.join(
+            root, "third_party", "stdwin", ".build-win", "libstd.a")
+        if os.path.isfile(default_libstd):
+            os.environ["CX_STDWIN_LIB"] = default_libstd
     build.cxxflags += [
         "-D_WIN32_WINNT=0x0A00",
         "-DWIN32_LEAN_AND_MEAN",
@@ -84,7 +95,7 @@ test = program(
         *mol_unit_sources,
         *sorted(build.glob("$(S)/app/*/*_ut.cpp")),
     ],
-    output="$(B)/tst/test",
+    output=f"$(B)/tst/test{exe_suffix}",
     deps=[libmol],
     ldflags=[libstd],
     includes=["$(S)", "$(S)/third_party/stdwin"],
@@ -101,7 +112,7 @@ for main_source in sorted(build.glob("$(S)/app/*/main.cpp")):
     apps.append(program(
         name=name,
         srcs=sources,
-        output=f"$(B)/app/{name}",
+        output=f"$(B)/app/{name}{exe_suffix}",
         deps=[libmol],
         ldflags=[libstd],
         includes=["$(S)", "$(S)/third_party/stdwin"],
