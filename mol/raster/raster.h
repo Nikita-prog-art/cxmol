@@ -1,9 +1,31 @@
 #pragma once
 
+#include <std/sys/types.h>
+
 #include <mol/paint/canvas.h>
 #include <mol/paint/draw_list.h>
 
 namespace cx {
+    class TextBackend;
+
+    // Capacity snapshot of the reusable text rasterization scratch, for the
+    // "no allocation per text command after warm-up" gate. The rasterizer owns
+    // one process-wide A8 mask buffer and one glyph buffer, sized to the largest
+    // run drawn so far: a run allocates only when it needs more room than any
+    // earlier run, and repeating the same scene never changes these values.
+    //
+    // The values are capacities, not usage: `maskBytes` is the mask buffer size
+    // in bytes and `glyphs` the glyph buffer size in glyphs. Tests assert both
+    // are unchanged across repeated rasterizations, which is the observable
+    // form of "the steady state performs no allocation" (the raster module has
+    // no malloc counter).
+    struct TextScratchInfo {
+        size_t maskBytes;
+        size_t glyphs;
+    };
+
+    TextScratchInfo textScratchInfo() noexcept;
+
     // Paints `list` into `canvas` in command order. The canvas is a view of
     // caller-owned RGBA8 non-premultiplied pixels and keeps its `stride`:
     // padding bytes between rows are never touched.
@@ -18,10 +40,35 @@ namespace cx {
     //   that intersection, so drawing never modifies a pixel outside the clip
     //   and fractional clip edges shrink to whole pixels.
     // - An empty canvas (see Canvas::empty) or an empty list is a no-op.
-    // - `text` and `image` commands are no-ops in M0: there is no text backend
-    //   or image decoder yet. The display-list dump still records them.
-    // - The function performs no allocation at all: there is no per-command
-    //   scratch buffer, only the caller's canvas is written. It neither throws
-    //   nor catches, and it never writes wall-clock, random or address data.
+    // - `image` commands are no-ops: there is no image decoder yet. The
+    //   display-list dump still records them.
+    // - `text` commands are drawn only by the three-argument overload with a
+    //   non-null backend. The DrawList records the text origin as the
+    //   baseline-left point. The rasterizer asks the backend for an A8 mask of
+    //   the run's `coverageSize()` at mask-local origin (0, 0), then places mask
+    //   pixel (i, j) at canvas pixel `(floor(origin.x) + i, floor(origin.y -
+    //   shaped.ascent) + j)`: the baseline stays at origin.y and the run starts
+    //   at origin.x. The mask coverage scales the command color's alpha exactly
+    //   like rectangle coverage, and the command's effective clip still
+    //   applies. Fractional origins snap the whole mask to the pixel containing
+    //   the line-box top-left; there is no subpixel text positioning. DrawList
+    //   does not record a text style, so the rasterizer uses the backend's
+    //   default style (`defaultTextStyle()`).
+    // - The two-argument overload keeps the M0 behaviour: text commands are
+    //   left undrawn.
+    // - Degenerate text input (null or inert backend, empty string, non-finite
+    //   geometry or metrics, an empty mask box, or a clip with no overlap) is a
+    //   no-op and never writes a pixel.
+    // - Rectangles, rounded rectangles and images allocate nothing at all. The
+    //   text path reuses one process-wide scratch arena (see textScratchInfo):
+    //   a run allocates only while it needs a bigger mask or glyph buffer than
+    //   a previous run, never per command in the steady state. The scratch makes
+    //   text rasterization non-reentrant; it expects the single-threaded render
+    //   loop. Neither overload throws nor catches, and neither writes wall-clock,
+    //   random or address data.
     void rasterize(DrawList const& list, Canvas& canvas) noexcept;
+
+    // Text-aware overload: `backend` may be null, which behaves exactly like the
+    // two-argument form even for text commands.
+    void rasterize(DrawList const& list, Canvas& canvas, TextBackend const* backend) noexcept;
 }
