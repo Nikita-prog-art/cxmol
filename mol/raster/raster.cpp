@@ -1,5 +1,10 @@
 #include <mol/raster/raster.h>
 
+#include <mol/text/text.h>
+
+#include <std/lib/buffer.h>
+#include <std/lib/vector.h>
+
 namespace cx {
     namespace {
         // 8x8 coverage samples per pixel: cheap enough to stay allocation-free
@@ -39,6 +44,14 @@ namespace cx {
         }
 
         i32 maxValue(i32 a, i32 b) {
+            return a > b ? a : b;
+        }
+
+        i64 minValue(i64 a, i64 b) {
+            return a < b ? a : b;
+        }
+
+        i64 maxValue(i64 a, i64 b) {
             return a > b ? a : b;
         }
 
@@ -258,9 +271,211 @@ namespace cx {
                 }
             }
         }
+
+        // ------------------------------------------------------------------
+        // Text: shape a run, rasterize its A8 coverage into the scratch mask
+        // and blend the mask through the command color and effective clip.
+        // ------------------------------------------------------------------
+
+        // The scratch arena is process-wide and intentionally bounded: UI text
+        // runs are small, and a pathological run (a multi-megabyte string or a
+        // broken backend) is treated as a degenerate no-op instead of trying to
+        // allocate an arbitrarily large mask. Both limits are on capacities; the
+        // steady state never reaches them and never reallocates.
+        constexpr size_t maxTextMaskBytes = 64u * 1024u * 1024u;
+        constexpr size_t maxTextGlyphs = 1024u * 1024u;
+
+        struct TextScratch {
+            stl::Buffer mask;          // A8 coverage, reused between commands and calls
+            stl::Vector<Glyph> glyphs; // shaped glyphs, reused the same way
+        };
+
+        TextScratch& textScratch() noexcept {
+            static TextScratch scratch;
+
+            return scratch;
+        }
+
+        // Whole-pixel mask extent for a shaped run, or false when the run's
+        // metrics are degenerate (non-finite, non-positive, or too large).
+        bool maskExtent(const ShapedText& shaped, i32& width, i32& height) noexcept {
+            const Size coverage = coverageSize(shaped);
+
+            if (!(__builtin_isfinite(coverage.w) && __builtin_isfinite(coverage.h))) {
+                return false;
+            }
+            if (!(coverage.w >= 1.0f) || !(coverage.h >= 1.0f)) {
+                return false;
+            }
+
+            // A double product cannot overflow, and both factors are >= 1, so
+            // each one fits the i32 cast below once the product is bounded.
+            const double bytes = static_cast<double>(coverage.w) * static_cast<double>(coverage.h);
+
+            if (!(bytes <= static_cast<double>(maxTextMaskBytes))) {
+                return false;
+            }
+
+            width = static_cast<i32>(coverage.w);
+            height = static_cast<i32>(coverage.h);
+
+            return width > 0 && height > 0;
+        }
+
+        // Draws one text command. The DrawList origin is the baseline-left
+        // point. The backend's rasterize() places the run at a mask-local origin
+        // (see text.h and StubTextBackend::rasterize, which offsets glyph boxes
+        // inside the mask): the rasterizer always asks for the canonical
+        // placement (0, 0) in a mask of exactly coverageSize(), then places mask
+        // pixel (i, j) at canvas pixel (floor(x), floor(y - ascent)) + (i, j).
+        // The baseline therefore sits at command.point.y and the run starts at
+        // command.point.x. Fractional origins snap the whole mask to the pixel
+        // that contains its top-left corner; there is no subpixel text offset.
+        //
+        // Every degenerate case returns without writing: null/inert backend,
+        // empty string, non-finite or non-positive metrics/geometry, an empty
+        // mask extent, a mask extent above the scratch bounds, a backend that
+        // refuses to rasterize, or a clip with no whole-pixel overlap.
+        void drawText(Canvas& canvas, const DrawCommand& command, const TextBackend& backend, Rect canvasRect) noexcept {
+            const TextStyle style = defaultTextStyle();
+            TextScratch& scratch = textScratch();
+
+            // Shape once with the existing glyph scratch. Before the first grow
+            // the capacity is zero, so pass a null buffer (the measure-only
+            // form); the whole-run width, metrics and cluster count are valid
+            // either way. In the steady state the run fits and this is the only
+            // shaping call.
+            Glyph* glyphBuffer = scratch.glyphs.capacity() != 0 ? scratch.glyphs.mutData() : nullptr;
+            ShapedText shaped = backend.shape(command.text, style, glyphBuffer, scratch.glyphs.capacity());
+
+            if (!(__builtin_isfinite(shaped.width) && __builtin_isfinite(shaped.ascent) && __builtin_isfinite(shaped.descent))) {
+                return;
+            }
+            if (!(shaped.width > 0.0f) || !(shaped.ascent >= 0.0f) || !(shaped.descent >= 0.0f)) {
+                return;
+            }
+            if (!(__builtin_isfinite(shaped.ascent + shaped.descent)) || !(shaped.ascent + shaped.descent > 0.0f)) {
+                return;
+            }
+            if (shaped.clusters == 0 || shaped.clusters > maxTextGlyphs) {
+                return;
+            }
+
+            // If the run did not fit the existing scratch, grow to the cluster
+            // count (or double the capacity when one cluster holds several
+            // glyphs) and re-shape until the whole run fits. The growth stops at
+            // the bound.
+            while (shaped.truncated) {
+                const size_t capacity = scratch.glyphs.capacity();
+
+                if (capacity >= maxTextGlyphs) {
+                    return;
+                }
+
+                size_t wanted = shaped.clusters > capacity ? shaped.clusters : capacity * 2;
+
+                if (wanted > maxTextGlyphs) {
+                    wanted = maxTextGlyphs;
+                }
+
+                scratch.glyphs.grow(wanted);
+                shaped = backend.shape(command.text, style, scratch.glyphs.mutData(), scratch.glyphs.capacity());
+            }
+
+            if (shaped.count > scratch.glyphs.capacity()) {
+                return;
+            }
+
+            i32 maskWidth = 0;
+            i32 maskHeight = 0;
+
+            if (!maskExtent(shaped, maskWidth, maskHeight)) {
+                return;
+            }
+
+            const Point boxOrigin{command.point.x, command.point.y - shaped.ascent};
+
+            if (!(__builtin_isfinite(boxOrigin.x) && __builtin_isfinite(boxOrigin.y))) {
+                return;
+            }
+
+            const size_t maskBytes = static_cast<size_t>(maskWidth) * static_cast<size_t>(maskHeight);
+
+            scratch.mask.grow(maskBytes);
+
+            u8* mask = static_cast<u8*>(scratch.mask.mutData());
+
+            if (mask == nullptr) {
+                return;
+            }
+
+            // The mask is exactly the run's coverageSize() box, so the backend
+            // draws at the mask-local origin (0, 0). The backend defines the
+            // mask layout (one byte per mask pixel, stride == width here) and
+            // fills every pixel, so the previous contents of the reused scratch
+            // never leak into the output.
+            if (!backend.rasterize(shaped, Point{0.0f, 0.0f}, mask, maskWidth, maskHeight, maskWidth)) {
+                return;
+            }
+
+            const PixelRect scissor = pixelScissor(effectiveClip(command, canvasRect), canvas.width, canvas.height);
+
+            if (scissor.x0 >= scissor.x1 || scissor.y0 >= scissor.y1) {
+                return;
+            }
+
+            // Reject runs that cannot overlap the canvas before flooring the
+            // origin: this keeps the i32 conversion of the origin in range and
+            // makes far-away text free.
+            const f32 canvasWidthF = static_cast<f32>(canvas.width);
+            const f32 canvasHeightF = static_cast<f32>(canvas.height);
+
+            if (!(boxOrigin.x < canvasWidthF) || !(boxOrigin.x + static_cast<f32>(maskWidth) > 0.0f)) {
+                return;
+            }
+            if (!(boxOrigin.y < canvasHeightF) || !(boxOrigin.y + static_cast<f32>(maskHeight) > 0.0f)) {
+                return;
+            }
+
+            const i32 baseX = floorToI32(boxOrigin.x);
+            const i32 baseY = floorToI32(boxOrigin.y);
+            const i64 left = maxValue(static_cast<i64>(scissor.x0), static_cast<i64>(baseX));
+            const i64 top = maxValue(static_cast<i64>(scissor.y0), static_cast<i64>(baseY));
+            const i64 right = minValue(static_cast<i64>(scissor.x1), static_cast<i64>(baseX) + static_cast<i64>(maskWidth));
+            const i64 bottom = minValue(static_cast<i64>(scissor.y1), static_cast<i64>(baseY) + static_cast<i64>(maskHeight));
+
+            if (left >= right || top >= bottom) {
+                return;
+            }
+
+            // The scissor is already clamped to the canvas, so every write below
+            // stays inside the pixel area and stride padding is never touched.
+            for (i32 y = static_cast<i32>(top); y < static_cast<i32>(bottom); ++y) {
+                const u8* maskRow = mask + static_cast<size_t>(y - baseY) * static_cast<size_t>(maskWidth);
+                u8* row = canvas.row(y);
+
+                for (i32 x = static_cast<i32>(left); x < static_cast<i32>(right); ++x) {
+                    const u32 coverage = maskRow[x - baseX];
+
+                    if (coverage != 0) {
+                        blendPixel(row + static_cast<size_t>(x) * 4, command.color, coverage);
+                    }
+                }
+            }
+        }
+    }
+
+    TextScratchInfo textScratchInfo() noexcept {
+        TextScratch& scratch = textScratch();
+
+        return TextScratchInfo{scratch.mask.capacity(), scratch.glyphs.capacity()};
     }
 
     void rasterize(DrawList const& list, Canvas& canvas) noexcept {
+        rasterize(list, canvas, nullptr);
+    }
+
+    void rasterize(DrawList const& list, Canvas& canvas, TextBackend const* backend) noexcept {
         if (canvas.empty() || list.empty()) {
             return;
         }
@@ -292,9 +507,14 @@ namespace cx {
                     // clip stack itself is a build-time construct of DrawList.
                     break;
                 case DrawCommandKind::Text:
+                    // Without a backend (and for an empty run) text stays
+                    // undrawn, exactly as in M0.
+                    if (backend != nullptr && !command.text.empty()) {
+                        drawText(canvas, command, *backend, canvasRect);
+                    }
+                    break;
                 case DrawCommandKind::Image:
-                    // M0: no text backend and no image decoder yet. The dump
-                    // still records these commands.
+                    // No image decoder yet. The dump still records the command.
                     break;
             }
         }
