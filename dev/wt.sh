@@ -2,7 +2,8 @@
 # Create a worktree with submodules populated from the local repo, not the network.
 #
 #   dev/wt.sh ../cxmol-foo            # new branch named cxmol-foo from HEAD
-#   dev/wt.sh ../cxmol-foo feature-x  # branch/commit feature-x
+#   dev/wt.sh ../cxmol-foo feature-x  # branch/commit feature-x; a branch that
+#                                     # does not exist yet is created from HEAD
 #
 # Submodule gitdirs live in <main>/.git/modules/<path>. This script points each
 # submodule URL at that local gitdir before `git submodule update`, so the
@@ -16,6 +17,12 @@ fi
 
 path=$1
 shift
+
+# A branch that does not exist yet is created from HEAD, so
+# `dev/wt.sh .wt/foo foo` works on a fresh repository.
+if [ $# -gt 0 ] && ! git rev-parse --verify --quiet "$1^{commit}" >/dev/null 2>&1; then
+    set -- -b "$1"
+fi
 
 git worktree add "$path" "$@"
 
@@ -31,4 +38,4 @@ git -C "$wt" config -f .gitmodules --get-regexp '\.path$' | while read -r key su
     git -C "$wt" config "submodule.$sub.url" "$common/modules/$sub"
 done
 
-git -C "$wt" submodule update --init --recursive
+git -C "$wt" -c protocol.file.allow=always submodule update --init --recursive
