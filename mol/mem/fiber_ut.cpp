@@ -5,6 +5,22 @@
 using namespace stl;
 
 namespace {
+#if defined(__SANITIZE_ADDRESS__)
+    // ASan relocates locals to a fake stack, so an address range cannot prove
+    // which stack a task runs on. The semantic checks (Fiber::current, deep
+    // calls, run-to-completion) still run; ASan checks the switch itself via
+    // stdwin's __sanitizer_start_switch_fiber annotations.
+    constexpr bool addressProbeUsable = false;
+#elif defined(__has_feature)
+    #if __has_feature(address_sanitizer)
+    constexpr bool addressProbeUsable = false;
+    #else
+    constexpr bool addressProbeUsable = true;
+    #endif
+#else
+    constexpr bool addressProbeUsable = true;
+#endif
+
     struct FiberProbe {
         cx::Fiber* expected = nullptr;
         int runs = 0;
@@ -18,10 +34,12 @@ namespace {
             ++self.runs;
             self.local = &marker;
             self.seen = cx::Fiber::current();
-            if (self.expected) {
+            if (self.expected && addressProbeUsable) {
                 auto* begin = (u8*)self.expected->stackBegin();
                 auto* here = (u8*)&marker;
                 self.onOwnStack = here >= begin && here < begin + self.expected->stackSize();
+            } else if (self.expected) {
+                self.onOwnStack = true;
             }
         }
     };
