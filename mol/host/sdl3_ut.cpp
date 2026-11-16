@@ -1,0 +1,45 @@
+#include <mol/host/sdl3.h>
+
+#include <mol/time/clock.h>
+
+#include <std/tst/ut.h>
+
+using namespace stl;
+using namespace cx;
+
+static_assert(cx::sdl3Compiled == cx::SDL3Host::hasSDL3());
+
+STD_TEST_SUITE(HostSDL3) {
+    // The compile-time answer must match the header probe, independently of
+    // whether a video driver exists at run time. Tests never construct the
+    // backend when SDL3 is compiled in, so the suite needs no display.
+    STD_TEST(CompiledFlagMatchesHeaderPresence) {
+#if __has_include(<SDL3/SDL.h>)
+        STD_INSIST(cx::SDL3Host::hasSDL3());
+#else
+        STD_INSIST(!cx::SDL3Host::hasSDL3());
+#endif
+        STD_INSIST(cx::sdl3Compiled == cx::SDL3Host::hasSDL3());
+    }
+
+    // Without SDL3 the class still exists, creates no window and degrades to an
+    // inert host; this branch is compiled out of an SDL3 build.
+    STD_TEST(UnavailableBackendIsInert) {
+        if constexpr (!cx::sdl3Compiled) {
+            cx::SDL3Host host(cx::HostConfig{u8"inert", cx::Size{64.0f, 48.0f}, 2.0f});
+            cx::Event event;
+
+            STD_INSIST(!host.available());
+            STD_INSIST(host.size().w == 64.0f);
+            STD_INSIST(host.size().h == 48.0f);
+            STD_INSIST(host.dpiScale() == 2.0f);
+            STD_INSIST(!host.poll(event));
+            STD_INSIST(!host.wait(cx::noWaitUs));
+
+            u8 pixels[4] = {1, 2, 3, 4};
+            cx::Canvas canvas{1, 1, 4, pixels};
+
+            host.present(canvas);
+        }
+    }
+}
