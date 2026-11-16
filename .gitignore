@@ -3,6 +3,7 @@
 /PLAN.md
 .tmp
 /.build/
+/.build-*/
 
 # build runner publishes convenience symlinks at the repo root
 /libmol
