@@ -70,4 +70,14 @@ idle_allocs=$(get idle_pool_alloc_delta)
 [ "$idle_allocs" = 0 ] || fail "pool allocations while idle must be 0, got $idle_allocs"
 
 say "ok: value=$value click_frames=$click_frames click_actions=$click_actions click_allocs=$click_allocs idle_frames=$idle_frames idle_allocs=$idle_allocs"
+if [ -x tools/molc/selftest.sh ]; then
+    say "molc selftest (determinism, unknown property, malformed tree)"
+    bash tools/molc/selftest.sh >/dev/null 2>&1 || fail "molc selftest failed"
+fi
+
+if [ "${CX_CROSS:-0}" = 1 ]; then
+    say "Windows cross build and native .exe run"
+    ./dev/win.sh >/dev/null 2>&1 || fail "cross-build gate failed"
+fi
+
 say "M0 ACCEPTED"
