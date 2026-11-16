@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 
 import build
 
@@ -63,6 +65,53 @@ def stdwin_library():
 
 libstd = stdwin_library()
 
+# ---- generated view trees (molc) -------------------------------------------
+# One command compiles every *.view.tree into $(B)/gen. Apps consume the result
+# as <gen/Class.view.h>, so $(B) (the parent of gen/) is the include root. The
+# explicit per-file outputs let the runner see which target produced a generated
+# header, so editing a tree recompiles exactly the sources that include it. With
+# no trees the command still succeeds and emits only the empty catalog.
+
+
+def molc_outputs():
+    result = subprocess.run(
+        [sys.executable, os.path.join(root, "tools", "molc", "molc.py"), "outputs", "--root", root],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise SystemExit(result.stderr.strip() or "molc outputs failed")
+
+    return result.stdout.split()
+
+
+view_trees = [
+    tree
+    for tree in sorted(build.glob("$(S)/**/*.view.tree"))
+    if not tree.startswith("$(S)/third_party/")
+]
+gen_outputs = ["$(B)/gen"]
+if view_trees:
+    gen_outputs += [f"$(B)/{name}" for name in molc_outputs()]
+
+generate = command(
+    name="gen",
+    inputs=view_trees,
+    outputs=gen_outputs,
+    cmd=[
+        "python3",
+        "$(S)/tools/molc/molc.py",
+        "gen",
+        "--root",
+        "$(S)",
+        "--out",
+        "$(B)/gen",
+    ],
+    cwd="$(S)",
+    descr="GN",
+)
+
 # Recursive: a module may nest (mol/text/sdl_ttf), one flat directory per
 # module is the norm. Tests are picked up by suffix and share one binary.
 mol_sources = sorted(build.glob("$(S)/mol/**/*.cpp"))
@@ -73,8 +122,8 @@ libmol = library(
     name="libmol",
     srcs=mol_library_sources,
     output="$(B)/libmol.a",
-    includes=["$(S)", "$(S)/third_party/stdwin"],
-    deps=system_deps,
+    includes=["$(S)", "$(S)/third_party/stdwin", "$(B)"],
+    deps=[generate, *system_deps],
 )
 
 test = program(
@@ -87,7 +136,7 @@ test = program(
     output="$(B)/tst/test",
     deps=[libmol],
     ldflags=[libstd],
-    includes=["$(S)", "$(S)/third_party/stdwin"],
+    includes=["$(S)", "$(S)/third_party/stdwin", "$(B)"],
 )
 
 apps = []
@@ -104,7 +153,7 @@ for main_source in sorted(build.glob("$(S)/app/*/main.cpp")):
         output=f"$(B)/app/{name}",
         deps=[libmol],
         ldflags=[libstd],
-        includes=["$(S)", "$(S)/third_party/stdwin"],
+        includes=["$(S)", "$(S)/third_party/stdwin", "$(B)"],
     ))
 
 install(libmol, test, *apps)

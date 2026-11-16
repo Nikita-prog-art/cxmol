@@ -1,0 +1,12 @@
+$Happy $molc_stub_base
+    title @ \Hello there
+    count 7
+    enabled true
+    <= input $molc_stub_input
+        hint @ \Type here
+        value? <=> draft
+        click? => add
+    <= other $molc_stub_input
+        click? => remove
+    <= nested $molc_stub_base
+        count 2
