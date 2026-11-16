@@ -1,0 +1,205 @@
+#pragma once
+
+#include <mol/paint/canvas.h>
+#include <mol/paint/geom.h>
+#include <std/str/view.h>
+#include <std/sys/types.h>
+
+namespace cx {
+    // Logical keys. The enum is deliberately small: M0 input is a button, a
+    // number and a keyboard cursor. Unknown keys still produce an event with
+    // Key::Unknown, so an app never loses the fact that a key went down.
+    // A-Z and Digit0-Digit9 are contiguous because the SDL3 host maps ASCII
+    // keycodes by offset.
+    enum class Key : u16 {
+        Unknown = 0,
+        A,
+        B,
+        C,
+        D,
+        E,
+        F,
+        G,
+        H,
+        I,
+        J,
+        K,
+        L,
+        M,
+        N,
+        O,
+        P,
+        Q,
+        R,
+        S,
+        T,
+        U,
+        V,
+        W,
+        X,
+        Y,
+        Z,
+        Digit0,
+        Digit1,
+        Digit2,
+        Digit3,
+        Digit4,
+        Digit5,
+        Digit6,
+        Digit7,
+        Digit8,
+        Digit9,
+        Escape,
+        Enter,
+        Tab,
+        Backspace,
+        Space,
+        Delete,
+        Insert,
+        Left,
+        Right,
+        Up,
+        Down,
+        Home,
+        End,
+        PageUp,
+        PageDown,
+        F1,
+        F2,
+        F3,
+        F4,
+        F5,
+        F6,
+        F7,
+        F8,
+        F9,
+        F10,
+        F11,
+        F12,
+        ShiftLeft,
+        ShiftRight,
+        CtrlLeft,
+        CtrlRight,
+        AltLeft,
+        AltRight,
+        Count,
+    };
+
+    // Keyboard modifiers at the time of the event. A bit mask so a future
+    // shortcut can test combinations; kept typed, not stringly.
+    enum class Mods : u8 {
+        None = 0,
+        Shift = 1u << 0,
+        Ctrl = 1u << 1,
+        Alt = 1u << 2,
+        Super = 1u << 3,
+    };
+
+    constexpr Mods operator|(Mods l, Mods r) noexcept {
+        return static_cast<Mods>(static_cast<u8>(l) | static_cast<u8>(r));
+    }
+
+    constexpr Mods operator&(Mods l, Mods r) noexcept {
+        return static_cast<Mods>(static_cast<u8>(l) & static_cast<u8>(r));
+    }
+
+    constexpr bool hasMod(Mods mods, Mods bit) noexcept {
+        return (mods & bit) != Mods::None;
+    }
+
+    enum class MouseButton : u8 {
+        None = 0,
+        Left,
+        Middle,
+        Right,
+        X1,
+        X2,
+    };
+
+    enum class EventType : u8 {
+        None = 0,
+        MouseMove,
+        MouseDown,
+        MouseUp,
+        Wheel,
+        KeyDown,
+        KeyUp,
+        Resize,
+        Quit,
+    };
+
+    // One input event. `pos` is in logical pixels (window points, not physical
+    // pixels) with the origin at the window's top-left corner and y growing
+    // down, matching the frozen geometry. `size` is only meaningful for Resize
+    // and holds the new logical window size. `wheel` holds one event's scroll
+    // delta in notches: positive x scrolls right, positive y scrolls away from
+    // the user (the SDL3 convention). A failed Host::poll never writes to the
+    // event, so the caller can reuse a scratch Event.
+    struct Event {
+        EventType type = EventType::None;
+        Point pos{};
+        Point wheel{};
+        Size size{};
+        MouseButton button = MouseButton::None;
+        Key key = Key::Unknown;
+        Mods mods = Mods::None;
+
+        constexpr bool isMouse() const noexcept {
+            return type == EventType::MouseMove || type == EventType::MouseDown || type == EventType::MouseUp || type == EventType::Wheel;
+        }
+
+        constexpr bool isKey() const noexcept {
+            return type == EventType::KeyDown || type == EventType::KeyUp;
+        }
+    };
+
+    // Stable, allocation-free name for logs and test failure messages.
+    stl::StringView eventTypeName(EventType type) noexcept;
+    stl::StringView keyName(Key key) noexcept;
+
+    // Title and initial logical size of the window. The title is only read
+    // while the host is constructed (SDL copies it), so it need not outlive the
+    // call. `dpiScale` is a hint for the headless host; a real window reports
+    // the display's scale.
+    struct HostConfig {
+        stl::StringView title = u8"cxmol";
+        Size size{1024.0f, 768.0f};
+        f32 dpiScale = 1.0f;
+    };
+
+    // Window/event/present surface shared by every backend. One instance is one
+    // window; destroying the host tears the window down. A Host owns no frame
+    // loop and starts no threads: the app pumps poll/wait, and every call is
+    // non-blocking except wait's documented timeout.
+    class Host {
+    public:
+        virtual ~Host();
+
+        Host(Host const&) = delete;
+        Host& operator=(Host const&) = delete;
+
+        // Current logical window size. Updated from resize events.
+        virtual Size size() const noexcept = 0;
+
+        // Physical pixels per logical pixel (1.0 on a classic display).
+        virtual f32 dpiScale() const noexcept = 0;
+
+        // Pops the next pending event. Returns false when the queue is empty
+        // and leaves `event` untouched.
+        virtual bool poll(Event& event) = 0;
+
+        // Blocks until an event is ready or the deadline passes on the shared
+        // cx::nowUs() clock. cx::noWaitUs never blocks; cx::foreverUs blocks
+        // until an event. Returns whether an event is ready; when it returns
+        // true the event is still queued for poll (wait never consumes it).
+        // Never spins and never requests a frame.
+        virtual bool wait(u64 deadlineUs) = 0;
+
+        // Shows the frozen RGBA8 canvas. The canvas is a view: the host must
+        // copy what it needs before present returns.
+        virtual void present(Canvas const& canvas) = 0;
+
+    protected:
+        Host() noexcept = default;
+    };
+}
