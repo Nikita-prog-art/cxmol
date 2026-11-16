@@ -1,0 +1,162 @@
+#pragma once
+
+#include <std/str/view.h>
+#include <std/sys/types.h>
+
+#include <mol/paint/geom.h>
+
+namespace cx {
+    // A typed text style. M0 has no CSS-like string maps, no font files and no
+    // locale: the style carries only the nominal em size. The deterministic stub
+    // ignores it on purpose, so its output is identical on every host.
+    struct TextStyle {
+        f32 size;
+    };
+
+    constexpr TextStyle defaultTextStyle() noexcept {
+        return TextStyle{16.0f};
+    }
+
+    // Typographic metrics in pixels. The baseline is at origin.y + ascent, the
+    // line box is ascent + descent high and baselines of consecutive lines are
+    // lineHeight apart.
+    struct TextMetrics {
+        f32 advance;
+        f32 ascent;
+        f32 descent;
+        f32 lineHeight;
+    };
+
+    // The stub's fixed metrics, part of the contract: 8 px advance per
+    // character, ascent 10, descent 4, line height 16. They never scale with
+    // TextStyle::size and never depend on the host or the environment.
+    inline constexpr TextMetrics stubTextMetrics{8.0f, 10.0f, 4.0f, 16.0f};
+
+    // One shaped glyph. The stub has one glyph per decoded code point, hence one
+    // cluster per glyph and `cluster == index`. Byte offsets are u32, so a single
+    // run must stay below 4 GiB.
+    struct Glyph {
+        u32 codepoint;  // decoded code point; a malformed byte maps to itself
+        u32 byteOffset; // offset of the glyph's first byte in the shaped text
+        u32 cluster;    // cluster index; equal indices belong to one cluster
+        f32 x;          // glyph origin relative to the run origin, px
+        f32 advance;    // pen advance, px (8 in the stub)
+    };
+
+    // A shaped run. Non-owning: `glyphs` points into the caller's storage passed
+    // to TextBackend::shape; this struct never allocates or frees. Width, ascent,
+    // descent and clusters always describe the whole text even when the caller's
+    // glyph buffer was too small (then `truncated` is true and `glyphs` holds a
+    // prefix).
+    struct ShapedText {
+        const Glyph* glyphs;
+        size_t count;
+        f32 width;
+        f32 ascent;
+        f32 descent;
+        size_t clusters;
+        bool truncated;
+    };
+
+    // A laid-out line as byte offsets into the source text: [begin, end).
+    // Delimiter spaces at a line break belong to neither line; spaces inside a
+    // line are part of the span.
+    struct LineSpan {
+        u32 begin;
+        u32 end;
+    };
+
+    // Result of TextBackend::breakLines. `count` and `height` describe the whole
+    // text; `stored` spans were written into the caller's buffer.
+    struct LineLayout {
+        size_t count;
+        size_t stored;
+        f32 height;
+        bool truncated;
+    };
+
+    // Whole-pixel extent of the A8 coverage mask for `shaped`:
+    // ceil(width) x (ascent + descent). The values are integral, so they can be
+    // cast to i32 for TextBackend::rasterize.
+    inline Size coverageSize(const ShapedText& shaped) noexcept {
+        f32 width = static_cast<f32>(static_cast<i32>(shaped.width));
+
+        if (width < shaped.width) {
+            width += 1.0f;
+        }
+
+        return Size{width, shaped.ascent + shaped.descent};
+    }
+
+    // A text backend: font matching, shaping, rasterization and metrics.
+    //
+    // All methods are deterministic and allocation-free. A backend neither owns
+    // the text nor the output buffers; every array it fills is caller-provided.
+    class TextBackend {
+    public:
+        virtual ~TextBackend() noexcept;
+
+        // True when this backend can serve `family`. An empty family means "the
+        // default family"; a fallback backend may claim every name.
+        virtual bool match(stl::StringView family) const noexcept = 0;
+
+        // Shapes `text` into `glyphs[0..capacity)`. The returned run always
+        // carries the width, ascent, descent and cluster count of the whole text;
+        // `count` is the number of glyphs actually stored and `truncated` says
+        // whether the buffer was too small. Calling shape(text, style) without a
+        // glyph buffer is the measure-only form: the caller reads width and the
+        // vertical metrics and ignores `truncated`.
+        virtual ShapedText shape(stl::StringView text, TextStyle style, Glyph* glyphs = nullptr, size_t capacity = 0) const noexcept = 0;
+
+        // Writes an A8 coverage mask for `shaped` at `origin`: one byte per
+        // pixel, `width * height` pixels, `stride` bytes per row (stride may
+        // exceed width; padding bytes are never written). 0 means no ink and 255
+        // full ink. The backend fills every pixel of the mask, so the caller does
+        // not have to clear it first, and it never reads the previous contents.
+        // The mask is caller-owned; nothing is allocated or retained.
+        //
+        // Returns false and writes nothing when the mask is null, the extent is
+        // non-positive, stride < width, or the run has no glyphs.
+        virtual bool rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept = 0;
+
+        // Fixed metrics for a style. The stub returns stubTextMetrics for every
+        // style.
+        virtual TextMetrics metrics(TextStyle style) const noexcept = 0;
+
+        // Shaped width of the whole text, without storing glyphs.
+        f32 measure(stl::StringView text, TextStyle style) const noexcept;
+
+        // Deterministic greedy line breaking. Only ASCII space (U+0020) is a
+        // delimiter; runs of spaces are skipped at a break, all other bytes
+        // (including tabs and newlines) are ordinary characters. A word that is
+        // wider than the line is split at code point boundaries and a line always
+        // takes at least one character, so even maxWidth <= 0 terminates with one
+        // character per line. There is no hyphenation and no locale rule.
+        //
+        // Empty or all-space text is one empty line {0, 0}. Lines never start or
+        // end with a delimiter space; the first byte of the next line follows the
+        // skipped spaces. Spans are written in order into `spans[0..capacity)`;
+        // the returned count and height always cover the whole text.
+        LineLayout breakLines(stl::StringView text, TextStyle style, f32 maxWidth, LineSpan* spans = nullptr, size_t capacity = 0) const noexcept;
+
+        // Total number of lines for the same layout, without a span buffer.
+        size_t lineCount(stl::StringView text, TextStyle style, f32 maxWidth) const noexcept;
+
+        // Total layout height of the same lines: lineCount * lineHeight.
+        f32 textHeight(stl::StringView text, TextStyle style, f32 maxWidth) const noexcept;
+    };
+
+    // The deterministic M0 backend: every character is an 8 px box, no font
+    // files, no hinting, no kerning, no locale. It matches every family so it can
+    // terminate a backend chain as the final fallback.
+    class StubTextBackend final: public TextBackend {
+    public:
+        bool match(stl::StringView family) const noexcept override;
+
+        ShapedText shape(stl::StringView text, TextStyle style, Glyph* glyphs = nullptr, size_t capacity = 0) const noexcept override;
+
+        bool rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept override;
+
+        TextMetrics metrics(TextStyle style) const noexcept override;
+    };
+}
