@@ -1,0 +1,10 @@
+$BricksTree $bricks_tree_root
+    title @ \Bricks fixture
+    padding 8
+    gap 4
+    <= input $cx_string
+        hint @ \Type a name
+        submit? => addRow
+    <= list $cx_list
+        rows? <=> rows
+        rowHeight 20
