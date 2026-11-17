@@ -60,6 +60,12 @@ if target_is_windows:
         "-limm32",
         "-ldwrite",
         "-luser32",
+        # UI Automation provider + client (mol/host/win32_uia.cpp and the
+        # in-process client assertions in mol/host/win32_ut.cpp).
+        "-luiautomationcore",
+        "-lole32",
+        "-loleaut32",
+        "-luuid",
     ]
 else:
     qt6 = pkg_config("Qt6Widgets", required=False)
