@@ -71,6 +71,78 @@ namespace cx {
         return owner != nullptr && owner->hovered() == this;
     }
 
+    void String::startComposition(cx::StringView preview) {
+        updateComposition(preview);
+    }
+
+    void String::updateComposition(cx::StringView preview) {
+        const u32 length = preview.length() > valueCapacity ? valueCapacity : static_cast<u32>(preview.length());
+
+        for (u32 i = 0; i < length; ++i) {
+            composition_[i] = static_cast<u8>(preview[i]);
+        }
+
+        compositionLength_ = length;
+        composing_ = true;
+        invalidate();
+    }
+
+    void String::commitComposition() {
+        if (!composing_) {
+            return;
+        }
+
+        const u32 room = valueCapacity - valueLength_;
+        const u32 length = compositionLength_ < room ? compositionLength_ : room;
+
+        for (u32 i = 0; i < length; ++i) {
+            value_[valueLength_ + i] = composition_[i];
+        }
+
+        valueLength_ += length;
+        compositionLength_ = 0;
+        composing_ = false;
+        invalidate();
+    }
+
+    void String::cancelComposition() {
+        if (!composing_) {
+            return;
+        }
+
+        compositionLength_ = 0;
+        composing_ = false;
+        invalidate();
+    }
+
+    cx::StringView String::composition() const noexcept {
+        return cx::StringView(composition_, compositionLength_);
+    }
+
+    bool String::composing() const noexcept {
+        return composing_;
+    }
+
+    bool String::onEvent(Event const& event) {
+        switch (event.type) {
+            case EventType::CompositionStart:
+            case EventType::CompositionUpdate:
+                updateComposition(event.text);
+                return true;
+            case EventType::CompositionCommit:
+                if (composing_) {
+                    updateComposition(event.text);
+                }
+                commitComposition();
+                return true;
+            case EventType::CompositionCancel:
+                cancelComposition();
+                return true;
+            default:
+                return false;
+        }
+    }
+
     bool String::onKeyDown(Event const& event) {
         switch (event.key) {
             case Key::Escape:
@@ -136,12 +208,14 @@ namespace cx {
         const Rect inner = box.inset(ringWidth);
         const Point origin{inner.x + theme.insetX, inner.y + (inner.h - metrics.lineHeight) * 0.5f + metrics.ascent};
 
-        if (Value().empty()) {
+        const cx::StringView shown = composing_ ? cx::StringView(composition_, compositionLength_) : Value();
+
+        if (shown.empty()) {
             if (!Hint().empty()) {
                 out.text(origin, Hint(), theme.muted);
             }
         } else {
-            out.text(origin, Value(), theme.text);
+            out.text(origin, shown, theme.text);
         }
 
         if (!ring) {

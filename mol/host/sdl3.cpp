@@ -55,12 +55,22 @@ namespace cx {
         bool initialized = false;
         bool hasPending = false;
         Event pending{};
+        // Owns the bytes Event::text points at: SDL's event storage is only
+        // valid during mapping, while the app consumes the event later.
+        u8 textBuffer[128] = {};
+        bool compositionActive = false;
         Sdl3GlSurface* glSurface = nullptr;
 #endif
     };
 
 #if CX_HOST_HAS_SDL3
     namespace {
+        // Mapping state for IME events: the bytes Event::text points at must
+        // outlive the SDL event struct, and start/update alternation is a host
+        // level fact, not a per-event one.
+        u8 gCompositionText[128] = {};
+        bool gCompositionActive = false;
+
         Mods modsFromSDL(SDL_Keymod mods) noexcept {
             Mods res = Mods::None;
 
@@ -202,6 +212,39 @@ namespace cx {
                 case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
                     dpi = SDL_GetWindowDisplayScale(SDL_GetWindowFromID(src.window.windowID));
                     return false;
+                case SDL_EVENT_TEXT_EDITING: {
+                    // IME preview: start/update composition on the focused field.
+                    const char* utf8 = src.edit.text != nullptr ? src.edit.text : "";
+                    size_t length = 0;
+
+                    while (utf8[length] != '\0' && length + 1u < sizeof(gCompositionText)) {
+                        gCompositionText[length] = static_cast<u8>(utf8[length]);
+                        ++length;
+                    }
+                    gCompositionText[length] = 0;
+
+                    dst = Event{};
+                    dst.type = gCompositionActive ? EventType::CompositionUpdate : EventType::CompositionStart;
+                    dst.text = stl::StringView(gCompositionText, length);
+                    gCompositionActive = true;
+                    return true;
+                }
+                case SDL_EVENT_TEXT_INPUT: {
+                    const char* utf8 = src.text.text != nullptr ? src.text.text : "";
+                    size_t length = 0;
+
+                    while (utf8[length] != '\0' && length + 1u < sizeof(gCompositionText)) {
+                        gCompositionText[length] = static_cast<u8>(utf8[length]);
+                        ++length;
+                    }
+                    gCompositionText[length] = 0;
+
+                    dst = Event{};
+                    dst.type = EventType::CompositionCommit;
+                    dst.text = stl::StringView(gCompositionText, length);
+                    gCompositionActive = false;
+                    return true;
+                }
                 case SDL_EVENT_QUIT:
                 case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
                     dst = Event{};

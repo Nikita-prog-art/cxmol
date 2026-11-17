@@ -781,6 +781,17 @@ namespace cx {
             case EventType::KeyDown:
             case EventType::KeyUp:
                 return handleKey(event);
+            case EventType::CompositionStart:
+            case EventType::CompositionUpdate:
+            case EventType::CompositionCommit:
+            case EventType::CompositionCancel:
+                // IME goes to the focused field, like keys: composition is an
+                // editing operation, not a pointer hit test.
+                if (focusedView_ && focusedView_->root_ == this) {
+                    return focusedView_->onEvent(event);
+                }
+
+                return false;
             case EventType::Wheel:
                 return handleWheel(event);
             case EventType::MouseMove: {

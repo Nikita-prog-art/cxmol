@@ -131,6 +131,12 @@ namespace cx {
         KeyUp,
         Resize,
         Quit,
+        // IME composition on the focused String (text carries the preview or
+        // committed bytes; empty previews are ignored by the view).
+        CompositionStart,
+        CompositionUpdate,
+        CompositionCommit,
+        CompositionCancel,
     };
 
     // One input event. `pos` is in logical pixels (window points, not physical
@@ -148,6 +154,9 @@ namespace cx {
         MouseButton button = MouseButton::None;
         Key key = Key::Unknown;
         Mods mods = Mods::None;
+        // IME preview / committed bytes for the Composition* events. Borrowed:
+        // valid until the next host call, like every other event field.
+        stl::StringView text{};
 
         constexpr bool isMouse() const noexcept {
             return type == EventType::MouseMove || type == EventType::MouseDown || type == EventType::MouseUp || type == EventType::Wheel;
