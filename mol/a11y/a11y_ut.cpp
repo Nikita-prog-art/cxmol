@@ -80,6 +80,47 @@ STD_TEST_SUITE(A11yMirror) {
         root.setRoot(nullptr);
     }
 
+    STD_TEST(A11yAndInspectorAgreeOnTheNodeSet) {
+        cx::Page page;
+        cx::Row row;
+        cx::Button button;
+        cx::Label label;
+
+        button.setLabel(u8"Add");
+        label.setText(u8"note");
+        page.addChild(&row);
+        row.addChild(&button);
+        page.addChild(&label);
+
+        cx::ViewRoot root;
+        root.setRoot(&page);
+        page.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 120.0f});
+
+        stl::Buffer inspector;
+        stl::Buffer mirror;
+        cx::dumpViewTree(page, inspector);
+        cx::dumpA11yTree(page, mirror);
+
+        size_t inspectorLines = 0;
+        size_t mirrorLines = 0;
+
+        for (size_t i = 0; i < inspector.length(); ++i) {
+            if (static_cast<const u8*>(inspector.data())[i] == u8'\n') {
+                ++inspectorLines;
+            }
+        }
+        for (size_t i = 0; i < mirror.length(); ++i) {
+            if (static_cast<const u8*>(mirror.data())[i] == u8'\n') {
+                ++mirrorLines;
+            }
+        }
+
+        STD_INSIST(inspectorLines == 4u);
+        STD_INSIST(mirrorLines == inspectorLines);
+
+        root.setRoot(nullptr);
+    }
+
     STD_TEST(MissingKindMapsToUnknown) {
         cx::View plain;
 
