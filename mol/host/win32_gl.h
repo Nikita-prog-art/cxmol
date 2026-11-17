@@ -4,6 +4,8 @@
 
 #if defined(_WIN32)
 namespace cx {
+    class Win32Host;
+
     // Hidden-window WGL surface: a 3.3-core context rendered into an RGBA8 FBO.
     // Used by the Windows cross-check (`todo.exe --compare/--bench4k`) and by
     // the Win32 host's GL path. No WGL/GL headers are required beyond mingw's
@@ -40,6 +42,33 @@ namespace cx {
         i32 height_ = 0;
         const char* version_ = "";
         const char* renderer_ = "";
+    };
+
+    // Interactive window surface on the host's own HWND: the host's WGL 3.3
+    // core context (legacy fallback), the default framebuffer (0), no present
+    // work and swap() = SwapBuffers. The host owns the HWND, the DC and the
+    // context; this surface only borrows them and must not outlive the host.
+    // Sizes are the physical client pixels (pixelSize()); the renderer maps its
+    // logical coordinates onto them through its content scale.
+    class Win32WindowGlSurface final : public gl::GlSurface {
+    public:
+        explicit Win32WindowGlSurface(Win32Host& host) noexcept;
+        ~Win32WindowGlSurface() noexcept override = default;
+
+        // Creates the host context when needed; false when WGL is unavailable.
+        bool init() noexcept;
+        bool valid() const noexcept;
+
+        bool makeCurrent() override;
+        gl::GetProcAddress getProcAddress() override;
+        i32 width() const override;
+        i32 height() const override;
+        u32 framebuffer() const override;
+        void present(cx::Rect damage) override;
+        void swap() override;
+
+    private:
+        Win32Host* host_ = nullptr;
     };
 }
 #endif

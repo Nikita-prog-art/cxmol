@@ -427,4 +427,29 @@ STD_TEST_SUITE(HostHeadless) {
         STD_INSIST(host.presentedPixel(0, 0) == cx::rgba(0x5a, 0x5a, 0x5a, 0x5a));
         STD_INSIST(host.presentedPixel(1, 1) == cx::rgba(0, 0, 0, 0));
     }
+
+    // M5a guard for the interactive GL path: a host without a GL surface
+    // reports "no GL" through the Host interface (the base defaults), so an app
+    // that asked for --gl keeps the CPU present path instead of failing. The
+    // Win32 windowed surface is strictly additive, and on every platform
+    // without a window GL context this is the host the app gets.
+    STD_TEST(NoGlSurfaceKeepsTheCpuPath) {
+        HeadlessHost host(HostConfig{u8"no gl", cx::Size{320.0f, 200.0f}, 1.0f});
+        cx::Host& base = host;
+
+        STD_INSIST(!base.enableGl());
+        STD_INSIST(base.glSurface() == nullptr);
+        STD_INSIST(!base.glReady());
+
+        u8 pixels[4 * 4 * 4];
+
+        for (size_t i = 0; i < sizeof(pixels); ++i) {
+            pixels[i] = static_cast<u8>(i & 0xff);
+        }
+
+        base.present(cx::Canvas{4, 4, 16, pixels});
+
+        STD_INSIST(host.presentCount() == 1);
+        STD_INSIST(host.presentedPixel(1, 1) == cx::rgba(pixels[20], pixels[21], pixels[22], pixels[23]));
+    }
 }
