@@ -103,6 +103,9 @@ if grep -q "0x" .tmp/inspector-a.txt; then fail "inspector dump leaks addresses"
 say "todo a11y mirror (roles/names/bounds dump)"
 ./todo --a11y >/dev/null 2>&1 || fail "todo --a11y failed"
 
+say "todo deterministic stub text backend (--text=stub)"
+./todo --text=stub --headless >/dev/null 2>&1 || fail "todo --text=stub --headless failed"
+
 say "todo native text (Pango shaping through the tree-driven UI)"
 ./todo --text=pango --headless >/dev/null 2>&1 || fail "todo --text=pango --headless failed"
 
