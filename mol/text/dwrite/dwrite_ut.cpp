@@ -16,6 +16,17 @@ STD_TEST_SUITE(TextDWriteEnv) {
         STD_INSIST(cx::directWriteAvailable());
     }
 
+    STD_TEST(LineMetricsArePositive) {
+        float ascent = 0.0f;
+        float descent = 0.0f;
+        float height = 0.0f;
+
+        STD_INSIST(cx::directWriteLineMetrics(16.0f, ascent, descent, height));
+        STD_INSIST(ascent > 0.0f);
+        STD_INSIST(descent >= 0.0f);
+        STD_INSIST(height >= ascent + descent);
+    }
+
     STD_TEST(FactoryFormatAndLayoutWork) {
         IDWriteFactory* factory = nullptr;
         const HRESULT created = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&factory));

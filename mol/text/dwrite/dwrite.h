@@ -18,6 +18,11 @@ namespace cx {
 #if CX_DWRITE_COMPILED_IN
     // True when the shared DirectWrite factory can be created on this machine.
     bool directWriteAvailable() noexcept;
+
+    // Line box for `size` points: ascent/descent/lineHeight from a text layout,
+    // which is how the backend will derive TextMetrics. False when the factory
+    // or the layout is unavailable.
+    bool directWriteLineMetrics(float size, float& ascent, float& descent, float& lineHeight) noexcept;
 #else
     inline bool directWriteAvailable() noexcept {
         return false;
