@@ -158,6 +158,28 @@ STD_TEST(GlTextTtfPaintsInk) {
     STD_INSIST(fixture.renderer.atlasGlyphs() >= 1u);
 }
 
+STD_TEST(GlClipIsAppliedPerCommandGroup) {
+    Fixture fixture;
+    requireContext(fixture);
+
+    fixture.clear(cx::rgb(0, 0, 0));
+    cx::DrawList list;
+    list.clip(cx::Rect{20.0f, 20.0f, 40.0f, 40.0f});
+    list.rect(cx::Rect{0.0f, 0.0f, 128.0f, 96.0f}, cx::rgb(255, 0, 0));
+    list.unclip();
+    list.rect(cx::Rect{0.0f, 80.0f, 10.0f, 10.0f}, cx::rgb(0, 255, 0));
+    fixture.draw(list);
+
+    const cx::Color inside = fixture.at(30, 30);
+    STD_INSIST(inside.r == 255 && inside.g == 0);
+
+    const cx::Color clipped = fixture.at(5, 5);
+    STD_INSIST(clipped.r == 0 && clipped.g == 0);
+
+    const cx::Color afterUnclip = fixture.at(5, 85);
+    STD_INSIST(afterUnclip.g == 255 && afterUnclip.r == 0);
+}
+
 STD_TEST(GlDamageLeavesOutsideUntouched) {
     Fixture fixture;
     requireContext(fixture);
