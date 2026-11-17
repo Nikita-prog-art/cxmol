@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mol/gl/egl_surface.h>
+#include <mol/gl/surface.h>
 
 #include <mol/paint/canvas.h>
 #include <mol/paint/draw_list.h>
@@ -10,21 +11,47 @@
 #include <std/lib/buffer.h>
 #include <std/sys/types.h>
 
-#if CX_EGL_SURFACE_COMPILED_IN
+#if defined(_WIN32)
+#include <mol/host/win32_gl.h>
+#endif
+
+#if defined(_WIN32) || CX_EGL_SURFACE_COMPILED_IN
+#define CX_TODO_GL 1
+#else
+#define CX_TODO_GL 0
+#endif
+
+#if CX_TODO_GL
 #include <mol/gl/renderer.h>
 #endif
 
-// The GL side of the todo slice: an offscreen EGL surface with an FBO, used by
-// `--compare` and the GL half of `--bench4k`. On a build without EGL headers
-// (the Windows target) `compiledIn()` is false and nothing here links GL.
+// The GL side of the todo slice: an offscreen surface with an FBO, used by
+// `--compare` and the GL half of `--bench4k`. On Linux it is an EGL surfaceless
+// GLES context ("gl"); on Windows a hidden-window WGL 3.3-core context
+// ("win32+gl"). A build with neither keeps `compiledIn()` false and links
+// nothing GL.
 namespace todo_gl {
     inline bool compiledIn() noexcept {
-        return CX_EGL_SURFACE_COMPILED_IN != 0;
+        return CX_TODO_GL != 0;
     }
 
-#if CX_EGL_SURFACE_COMPILED_IN
+    inline char const* rendererName() noexcept {
+#if defined(_WIN32)
+        return "win32+gl";
+#else
+        return "gl";
+#endif
+    }
+
+#if CX_TODO_GL
+#if defined(_WIN32)
+    using PlatformSurface = cx::Win32GlSurface;
+#else
+    using PlatformSurface = cx::gl::EglSurface;
+#endif
+
     struct GlTarget {
-        cx::gl::EglSurface surface;
+        PlatformSurface surface;
         cx::gl::GlRenderer renderer;
         stl::Buffer rgba;
         i32 width = 0;

@@ -114,6 +114,24 @@ if ! todo=$("./$build_dir/app/todo.exe" --headless); then
 fi
 say "todo.exe: $todo"
 
+# M2: the CPU and Win32+GL renderers must agree and both hold the 60 fps 4K gate.
+if [ -x "./$build_dir/app/todo.exe" ]; then
+    if ! compare=$("./$build_dir/app/todo.exe" --compare); then
+        die "todo.exe --compare failed (CPU vs win32+gl pixels)"
+    fi
+    say "todo.exe: $compare"
+
+    if ! bench4k=$("./$build_dir/app/todo.exe" --bench4k); then
+        die "todo.exe --bench4k failed (4K renderer gate)"
+    fi
+    printf '%s\n' "$bench4k" | while IFS= read -r line; do
+        case "$line" in
+            *"todo bench ok"*) say "todo.exe: $line" ;;
+        esac
+    done
+    printf '%s\n' "$bench4k" | grep -q "renderer=win32+gl" || die "todo.exe --bench4k printed no win32+gl result"
+fi
+
 if [ -x "./$build_dir/app/hello.exe" ]; then
     if ! hello=$("./$build_dir/app/hello.exe"); then
         die "hello.exe failed"
