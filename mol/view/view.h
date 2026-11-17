@@ -3,6 +3,7 @@
 #include <mol/frame/frame.h>
 #include <mol/host/host.h>
 #include <mol/layout/layout.h>
+#include <mol/paint/damage.h>
 #include <mol/paint/draw_list.h>
 #include <mol/paint/geom.h>
 
@@ -128,6 +129,11 @@ namespace cx {
         // Painting never allocates. The translation is paint-time scratch state
         // (paintOffset_), restored after the subtree, so stored geometry is
         // never rewritten and arrange() stays idempotent.
+        //
+        // paintTree() always paints the whole subtree. ViewRoot::paint() uses
+        // the damage-aware walk instead: it visits only the dirty paths and
+        // force-paints the subtree of a dirty node (a dirty parent may overdraw
+        // its children), and it counts what it visited.
         void paintTree(DrawList& out) const;
 
         // ---- input -------------------------------------------------------
@@ -245,7 +251,10 @@ namespace cx {
 
         // Marks this node dirty and asks the owning root for one frame. Any
         // number of invalidations before the next paint coalesce into a single
-        // frame.
+        // frame. The node's arranged bounds, translated into window space (the
+        // ancestor scroll offsets that paintTree() would apply are subtracted),
+        // are recorded in the root's damage list, so the host can repaint and
+        // present only the changed region.
         void invalidate();
 
         bool dirty() const noexcept;
@@ -275,8 +284,28 @@ namespace cx {
 
         void attachRoot(ViewRoot* root);
         void detachRoot();
-        void clearDirty();
         bool isInParentChain(const View* node) const noexcept;
+
+        // This node's arranged bounds in window space: stored bounds minus the
+        // scroll offsets of every ancestor (the translation paintTree() applies).
+        // Read-only; used by invalidate() to record damage.
+        Rect windowBounds() const noexcept;
+
+        // True when this node or any descendant is dirty. Used by the
+        // damage-aware paint walk to prune clean child subtrees.
+        bool subtreeDirty() const noexcept;
+
+        // Marks this node and every descendant dirty. ViewRoot::invalidate()
+        // uses it for a whole-tree repaint.
+        void markDirtyTree();
+
+        // Damage-aware paint walk, used by ViewRoot::paint(). Visits only dirty
+        // paths; a dirty node paints itself and force-paints its whole subtree
+        // (its own commands may cover its children), a clean node with no dirty
+        // descendant is pruned by the caller and counted in
+        // ViewRoot::skippedNodes(). Clears the dirty flag of every visited node
+        // and bumps ViewRoot::drawnNodes() for every paint() call.
+        void paintDamaged(DrawList& out, ViewRoot& owner, bool forced);
 
         View* parent_ = nullptr;
         ViewRoot* root_ = nullptr;
@@ -313,8 +342,10 @@ namespace cx {
     //     for (;;) {
     //         if (root.frameNeeded()) {
     //             if (root.paint(drawList)) {   // runs one Frame pass
-    //                 rasterize(drawList, canvas);
-    //                 host.present(canvas);
+    //                 Damage damage;
+    //                 root.takeDamage(damage);
+    //                 rasterize(drawList, canvas, damage);
+    //                 host.present(canvas, damage);
     //             }
     //         } else {
     //             host.wait(root.frame().nextDeadline());
@@ -360,7 +391,34 @@ namespace cx {
         // Frame::frames() counts frame passes (exactly one per change epoch, no
         // matter how many nodes were invalidated) and a latched request from
         // frame().post()/schedule() cannot leave frameNeeded() stuck.
+        //
+        // Dirty nodes only: a clean child subtree is pruned (counted in
+        // skippedNodes()), a dirty node paints itself and its whole subtree.
+        // The frame's damage list is left for takeDamage(); a clean paint clears
+        // it and resets both counters.
         bool paint(DrawList& out);
+
+        // Damage recorded since the last takeDamage()/clean paint: the union of
+        // every invalidate() during the current change epoch, in window space.
+        // Valid until the next takeDamage() or clean paint.
+        Damage const& damage() const noexcept;
+
+        // Moves the pending damage into `out` (overwriting it) and clears the
+        // root's list. The host calls this after a paint that returned true and
+        // passes the result to rasterize()/present().
+        void takeDamage(Damage& out) noexcept;
+
+        // Views whose paint() was actually called by the last dirty paint().
+        // Descendants force-painted because an ancestor was dirty count too;
+        // clean nodes visited only to reach a dirty descendant do not. A clean
+        // paint() (one that returns false) resets this to 0.
+        u64 drawnNodes() const noexcept;
+
+        // Clean child subtrees pruned by the last dirty paint(): counted once per
+        // pruned child (not per node inside it). A dirty node never prunes its
+        // children, because its own commands may cover them. A clean paint()
+        // resets this to 0.
+        u64 skippedNodes() const noexcept;
 
         // Routes one input event through the tree and returns whether anything
         // handled it. Routing, in one place so views never see raw host input:
@@ -411,6 +469,7 @@ namespace cx {
         friend class View;
 
         void noteChanged();
+        void noteDamaged(Rect rect);
         void forgetRoot();
         bool setFocused(View* view);
         void clearFocused(View* view);
@@ -424,6 +483,11 @@ namespace cx {
         View* root_ = nullptr;
         View* focusedView_ = nullptr;
         View* hoveredView_ = nullptr;
+        // Dirty rectangles recorded by View::invalidate() during this change
+        // epoch, and the last frame's paint counters.
+        Damage damage_{};
+        u64 drawnNodes_ = 0;
+        u64 skippedNodes_ = 0;
         bool dirty_ = false;
         bool frameScheduled_ = false;
         u64 changes_ = 0;

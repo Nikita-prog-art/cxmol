@@ -3,6 +3,7 @@
 #include <std/sys/types.h>
 
 #include <mol/paint/canvas.h>
+#include <mol/paint/damage.h>
 #include <mol/paint/draw_list.h>
 
 namespace cx {
@@ -79,4 +80,21 @@ namespace cx {
     // Text-aware overload: `backend` may be null, which behaves exactly like the
     // two-argument form even for text commands.
     void rasterize(DrawList const& list, Canvas& canvas, TextBackend const* backend) noexcept;
+
+    // Damage-limited overload: paints only the pixels covered by `damage` (see
+    // pixelDamage(): whole pixels that intersect a damage rect). Every pixel
+    // outside that set keeps its previous bytes exactly — the command's own
+    // effective clip and the damage set are intersected, and the interior
+    // coverage math is unchanged, so inside the damage the result is
+    // byte-identical to the undamaged overload.
+    //
+    // Text commands are left undrawn, like the two-argument overload; use the
+    // four-argument form with a backend for text. The text scratch arena is the
+    // same one and is shaped once per command, not once per damage rect, so
+    // textScratchInfo() behaves exactly as without damage.
+    void rasterize(DrawList const& list, Canvas& canvas, Damage const& damage) noexcept;
+
+    // Damage-limited text-aware overload: the three-argument text form plus
+    // damage clipping.
+    void rasterize(DrawList const& list, Canvas& canvas, TextBackend const* backend, Damage const& damage) noexcept;
 }

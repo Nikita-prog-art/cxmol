@@ -266,4 +266,165 @@ STD_TEST_SUITE(HostHeadless) {
         STD_INSIST(cx::keyName(cx::Key::F12) == StringView(u8"f12"));
         STD_INSIST(cx::keyName(cx::Key::AltRight) == StringView(u8"altRight"));
     }
+
+    // Damage-limited present copies exactly the damaged pixels and counts them;
+    // every stored pixel outside the damage keeps the value from the previous
+    // frame, and the source canvas's stride padding is never read.
+    STD_TEST(DamageLimitedPresentCopiesExactlyDamagedPixels) {
+        constexpr i32 width = 20;
+        constexpr i32 height = 20;
+        constexpr i32 stride = width * 4 + 8;
+
+        stl::Buffer pixels;
+
+        pixels.zero(static_cast<size_t>(stride) * height);
+
+        cx::Canvas canvas{width, height, stride, static_cast<u8*>(pixels.mutData())};
+
+        const auto store = [&canvas](i32 x, i32 y, cx::Color color) {
+            u8* pixel = canvas.row(y) + static_cast<size_t>(x) * 4;
+
+            pixel[0] = color.r;
+            pixel[1] = color.g;
+            pixel[2] = color.b;
+            pixel[3] = color.a;
+        };
+        const auto oldAt = [](i32 x, i32 y) {
+            return cx::rgba(static_cast<u8>(x), static_cast<u8>(y), static_cast<u8>(7), static_cast<u8>(255));
+        };
+        const auto newAt = [](i32 x, i32 y) {
+            return cx::rgba(static_cast<u8>(200 - x), static_cast<u8>(100 - y), static_cast<u8>(11), static_cast<u8>(255));
+        };
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                store(x, y, oldAt(x, y));
+            }
+        }
+
+        HeadlessHost host;
+
+        // First frame: a full present establishes the stored image.
+        host.present(canvas);
+        STD_INSIST(host.presentCount() == 1);
+        STD_INSIST(host.presentedRects() == 1);
+        STD_INSIST(host.presentedPixels() == static_cast<u64>(width) * static_cast<u64>(height));
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                store(x, y, newAt(x, y));
+            }
+        }
+
+        // One 10x10 damage rect: exactly 1 rect / 100 pixels, nothing else.
+        cx::Damage damage;
+
+        damage.add(cx::Rect{5.0f, 5.0f, 10.0f, 10.0f});
+        host.present(canvas, damage);
+
+        STD_INSIST(host.presentCount() == 2);
+        STD_INSIST(host.presentedRects() == 2);
+        STD_INSIST(host.presentedPixels() == 500);
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                const bool damaged = x >= 5 && x < 15 && y >= 5 && y < 15;
+
+                STD_INSIST(host.presentedPixel(x, y) == (damaged ? newAt(x, y) : oldAt(x, y)));
+            }
+        }
+
+        // Two disjoint rects: 2 rects and 2*2 + 3*3 = 13 pixels.
+        damage.clear();
+        damage.add(cx::Rect{0.0f, 0.0f, 2.0f, 2.0f});
+        damage.add(cx::Rect{10.0f, 10.0f, 3.0f, 3.0f});
+        host.present(canvas, damage);
+
+        STD_INSIST(host.presentedRects() == 4);
+        STD_INSIST(host.presentedPixels() == 513);
+
+        // Partly outside the canvas: clipped to the 2x2 corner, not counted as
+        // a 10x10 copy.
+        damage.clear();
+        damage.add(cx::Rect{18.0f, 18.0f, 10.0f, 10.0f});
+        host.present(canvas, damage);
+
+        STD_INSIST(host.presentedRects() == 5);
+        STD_INSIST(host.presentedPixels() == 517);
+
+        // Empty damage: a present call that copies nothing and changes nothing.
+        const cx::Color before = host.presentedPixel(3, 3);
+
+        damage.clear();
+        host.present(canvas, damage);
+
+        STD_INSIST(host.presentCount() == 5);
+        STD_INSIST(host.presentedRects() == 5);
+        STD_INSIST(host.presentedPixels() == 517);
+        STD_INSIST(host.presentedPixel(3, 3) == before);
+    }
+
+    // The first damage-limited present still allocates the stored image zeroed:
+    // untouched pixels are deterministic transparent black, never uninitialized
+    // heap bytes.
+    STD_TEST(DamageLimitedPresentZeroesTheStoredImageOnTheFirstFrame) {
+        constexpr i32 width = 12;
+        constexpr i32 height = 12;
+
+        stl::Buffer pixels;
+
+        pixels.zero(static_cast<size_t>(width) * 4 * height);
+
+        cx::Canvas canvas{width, height, width * 4, static_cast<u8*>(pixels.mutData())};
+        const cx::Color painted = cx::rgba(10, 20, 30, 255);
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                u8* pixel = canvas.row(y) + static_cast<size_t>(x) * 4;
+
+                pixel[0] = painted.r;
+                pixel[1] = painted.g;
+                pixel[2] = painted.b;
+                pixel[3] = painted.a;
+            }
+        }
+
+        HeadlessHost host;
+        cx::Damage damage;
+
+        damage.add(cx::Rect{2.0f, 2.0f, 4.0f, 4.0f});
+        host.present(canvas, damage);
+
+        STD_INSIST(host.presentCount() == 1);
+        STD_INSIST(host.presentedRects() == 1);
+        STD_INSIST(host.presentedPixels() == 16);
+        STD_INSIST(host.presentedSize().w == 12.0f);
+        STD_INSIST(host.presentedSize().h == 12.0f);
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                const bool damaged = x >= 2 && x < 6 && y >= 2 && y < 6;
+
+                STD_INSIST(host.presentedPixel(x, y) == (damaged ? painted : cx::rgba(0, 0, 0, 0)));
+            }
+        }
+
+        // Changing the size reallocates and zeroes again; the old damage does
+        // not leak into the new image.
+        u8 bigger[16 * 4 * 16] = {};
+
+        for (size_t i = 0; i < sizeof(bigger); ++i) {
+            bigger[i] = static_cast<u8>(0x5a);
+        }
+
+        cx::Canvas resized{16, 16, 16 * 4, bigger};
+
+        damage.clear();
+        damage.add(cx::Rect{0.0f, 0.0f, 1.0f, 1.0f});
+        host.present(resized, damage);
+
+        STD_INSIST(host.presentedSize().w == 16.0f);
+        STD_INSIST(host.presentedPixel(0, 0) == cx::rgba(0x5a, 0x5a, 0x5a, 0x5a));
+        STD_INSIST(host.presentedPixel(1, 1) == cx::rgba(0, 0, 0, 0));
+    }
 }

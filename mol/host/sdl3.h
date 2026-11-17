@@ -37,6 +37,9 @@ namespace cx {
         bool wait(u64 deadlineUs) override;
         void present(Canvas const& canvas) override;
 
+        // This backend has no partial blit path: forward to the full present.
+        void present(Canvas const& canvas, Damage const& damage) override;
+
     private:
         struct Impl;
 
