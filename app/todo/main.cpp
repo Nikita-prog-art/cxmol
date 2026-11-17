@@ -194,11 +194,16 @@ namespace {
         return 0;
     }
 
-    int runBench() {
-        const TodoBenchResult result = runTodoBench(TodoBenchConfig{});
+    int runBench(bool fourK) {
+        TodoBenchConfig config{};
+        if (fourK) {
+            config.canvas = cx::Size{3840.0f, 2160.0f};
+            config.budgetUs = 16600;
+        }
+        const TodoBenchResult result = runTodoBench(config);
 
         printf(
-            "todo bench ok canvas=%ux%u rows=%u steps=%u frames=%llu p50_us=%llu p95_us=%llu max_us=%llu "
+            "todo bench ok renderer=cpu canvas=%ux%u rows=%u steps=%u frames=%llu p50_us=%llu p95_us=%llu max_us=%llu "
             "arrange_p50_us=%llu arrange_p95_us=%llu paint_p50_us=%llu paint_p95_us=%llu "
             "raster_p50_us=%llu raster_p95_us=%llu raster_max_us=%llu rows_painted=%u rows_visible=%u rows_created=%u "
             "draw_commands=%u scroll_offset=%llu content_height=%llu\n",
@@ -226,7 +231,7 @@ namespace {
         );
 
         if (!todo_bench_detail::passed(result)) {
-            fprintf(stderr, "todo: bench gate failed: p95=%llu us (limit 4000), frames=%llu/%u, rows_created=%u, rows_visible=%u\n", static_cast<unsigned long long>(result.p95Us), static_cast<unsigned long long>(result.frames), result.steps, result.rowsCreated, result.rowsVisible);
+            fprintf(stderr, "todo: bench gate failed: p95=%llu us (limit %llu), frames=%llu/%u, rows_created=%u, rows_visible=%u\n", static_cast<unsigned long long>(result.p95Us), static_cast<unsigned long long>(result.budgetUs), static_cast<unsigned long long>(result.frames), result.steps, result.rowsCreated, result.rowsVisible);
             return 1;
         }
 
@@ -314,6 +319,7 @@ namespace {
 int main(int argc, char** argv) {
     bool forceHeadless = false;
     bool bench = false;
+    bool bench4k = false;
 
     for (int i = 1; i < argc; ++i) {
         const stl::StringView arg(argv[i]);
@@ -326,8 +332,12 @@ int main(int argc, char** argv) {
             bench = true;
             continue;
         }
+        if (arg == u8"--bench4k") {
+            bench4k = true;
+            continue;
+        }
 
-        fprintf(stderr, "todo: unknown argument (only --headless and --bench are supported)\n");
+        fprintf(stderr, "todo: unknown argument (only --headless, --bench and --bench4k are supported)\n");
         return 2;
     }
 
@@ -341,8 +351,8 @@ int main(int argc, char** argv) {
         cx::setBricksTextBackend(&ttf);
     }
 
-    if (bench) {
-        return runBench();
+    if (bench || bench4k) {
+        return runBench(bench4k);
     }
 
     if (!forceHeadless && cx::sdl3Compiled) {

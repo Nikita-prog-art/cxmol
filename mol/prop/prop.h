@@ -54,7 +54,7 @@ namespace cx {
             // Distinct (object, method) pairs a single (class, method type) can
             // hold. Binding happens once per attach, not per frame, so a program
             // stays far below this; exhausting it is a programming error.
-            static constexpr u32 capacity = 64;
+            static constexpr u32 capacity = 1024;
 
             inline static MemberActionSlot<T, M> slots[capacity]{};
             inline static u32 used = 0;
@@ -105,6 +105,46 @@ namespace cx {
         STD_INSIST(object != nullptr);
 
         return prop_detail::bindMember(static_cast<C*>(object), method);
+    }
+
+    namespace prop_detail {
+        // The class owning a member function pointer, without deducing the
+        // member pointer from a runtime argument.
+        template <typename M>
+        struct MemberClass;
+
+        template <typename C, typename R>
+        struct MemberClass<R (C::*)()> {
+            using type = C;
+        };
+
+        template <typename C, typename R>
+        struct MemberClass<R (C::*)() const> {
+            using type = C;
+        };
+
+        // A stateless dispatcher: the member pointer is a template argument, so
+        // one Action per object needs no slot table at all. This is what the
+        // code generator and hot paths (virtualized rows) use; the runtime
+        // actionOf above stays for hand-written code that cannot spell the
+        // member pointer at the call site.
+        template <auto Method>
+        void memberThunk(void* ctx) {
+            using C = typename MemberClass<decltype(Method)>::type;
+
+            (static_cast<C*>(ctx)->*Method)();
+        }
+    }
+
+    // `cx::actionOf<&Class::peer>(object)`: same Action, no static slots and no
+    // capacity limit, so one binding per list row is fine.
+    template <auto Method, typename T>
+    Action actionOf(T* object) noexcept {
+        STD_INSIST(object != nullptr);
+
+        using C = typename prop_detail::MemberClass<decltype(Method)>::type;
+
+        return Action{&prop_detail::memberThunk<Method>, static_cast<C*>(object)};
     }
 }
 

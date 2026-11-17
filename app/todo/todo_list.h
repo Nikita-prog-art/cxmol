@@ -197,8 +197,8 @@ inline void TodoRow::build(cx::ViewRoot& root) {
     toggle_->setLabel(u8"done");
     remove_->setLabel(u8"x");
 
-    toggle_->setClick(cx::actionOf(this, &TodoRow::toggle));
-    remove_->setClick(cx::actionOf(this, &TodoRow::erase));
+    toggle_->setClick(cx::actionOf<&TodoRow::toggle>(this));
+    remove_->setClick(cx::actionOf<&TodoRow::erase>(this));
 
     addChild(text_);
     addChild(toggle_);
