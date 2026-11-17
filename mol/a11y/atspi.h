@@ -33,6 +33,7 @@
 //      accessible reference, which becomes our application root's Parent.
 
 #include <mol/a11y/a11y.h>
+#include <mol/a11y/snapshot.h>
 #include <mol/view/view.h>
 
 #include <std/str/view.h>
@@ -107,118 +108,6 @@ namespace cx {
 
     AtspiState atspiStateOf(A11yRole role, bool focused) noexcept;
 
-    inline constexpr u32 a11yNoNode = 0xFFFFFFFFu;
-
-    // One snapshot node: a copy of everything a platform adapter needs, so the
-    // provider thread never reads the live tree. `bounds` is in window
-    // coordinates (every ancestor's scroll offset subtracted, the same
-    // translation paintTree() applies); `name` indexes A11ySnapshot::text.
-    struct A11ySnapshotNode {
-        View const* view = nullptr;
-        Rect bounds{};
-        u32 parent = a11yNoNode;
-        u32 childCount = 0;
-        u32 firstChild = 0;
-        u32 nameOffset = 0;
-        u32 nameLength = 0;
-        A11yRole role = A11yRole::Unknown;
-        bool focused = false;
-        bool enabled = true;
-    };
-
-    // Fixed capacities: no platform adapter allocates per node. A tree larger
-    // than the capacity is truncated deterministically in pre-order (the same
-    // order dumpA11yTree prints).
-    inline constexpr u32 a11ySnapshotMaxNodes = 512;
-    inline constexpr u32 a11ySnapshotMaxLinks = 511;
-    inline constexpr u32 a11ySnapshotMaxText = 16384;
-
-    struct A11ySnapshot {
-        A11ySnapshotNode nodes[a11ySnapshotMaxNodes];
-        u32 childLinks[a11ySnapshotMaxLinks];
-        char text[a11ySnapshotMaxText];
-        // Index 0 is the arranged root (the Page brick). The synthetic
-        // application root is not part of the snapshot; the provider adds it.
-        u32 nodeCount = 0;
-        u32 linkCount = 0;
-        u32 textUsed = 0;
-
-        stl::StringView nameOf(u32 index) const noexcept {
-            if (index >= nodeCount) {
-                return stl::StringView();
-            }
-
-            const A11ySnapshotNode& node = nodes[index];
-
-            return stl::StringView(
-                static_cast<const u8*>(static_cast<const void*>(text + node.nameOffset)),
-                node.nameLength
-            );
-        }
-
-        // Child `slot` of `index`, or a11yNoNode.
-        u32 childAt(u32 index, u32 slot) const noexcept {
-            if (index >= nodeCount || slot >= nodes[index].childCount) {
-                return a11yNoNode;
-            }
-
-            return childLinks[nodes[index].firstChild + slot];
-        }
-
-        // Index of `node` inside its parent's child list, or a11yNoNode.
-        u32 indexInParent(u32 node) const noexcept {
-            if (node >= nodeCount || nodes[node].parent == a11yNoNode) {
-                return a11yNoNode;
-            }
-
-            const A11ySnapshotNode& parent = nodes[nodes[node].parent];
-
-            for (u32 slot = 0; slot < parent.childCount; ++slot) {
-                if (childLinks[parent.firstChild + slot] == node) {
-                    return slot;
-                }
-            }
-
-            return a11yNoNode;
-        }
-
-        // Deepest node whose bounds contain `point`, a11yNoNode on a miss.
-        u32 nodeAt(Point point) const noexcept {
-            for (u32 i = 0; i < nodeCount; ++i) {
-                if (nodes[i].bounds.contains(point)) {
-                    // Pre-order: keep looking for a deeper hit.
-                    u32 deeper = a11yNoNode;
-
-                    for (u32 slot = 0; slot < nodes[i].childCount; ++slot) {
-                        const u32 child = childAt(i, slot);
-
-                        if (child != a11yNoNode && nodes[child].bounds.contains(point)) {
-                            deeper = child;
-                            break;
-                        }
-                    }
-
-                    if (deeper != a11yNoNode) {
-                        return deeper;
-                    }
-
-                    return i;
-                }
-            }
-
-            return a11yNoNode;
-        }
-    };
-
-    // Copies the arranged tree into `out` in pre-order. `out` must outlive the
-    // provider thread's reads; the provider owns two of them internally.
-    // Deterministic and allocation-free (the name scratch buffer is warm after
-    // the first call).
-    void buildA11ySnapshot(View const& root, A11ySnapshot& out) noexcept;
-
-    // True when the tree walk fits the snapshot capacities, i.e. when a
-    // truncated name/child list cannot be mistaken for real data.
-    bool a11ySnapshotComplete(View const& root) noexcept;
 
 #if defined(CX_WITH_ATSPI)
     // D-Bus AT-SPI2 provider for one application instance.
