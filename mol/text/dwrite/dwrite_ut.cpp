@@ -36,10 +36,9 @@ STD_TEST_SUITE(TextDWriteEnv) {
         STD_INSIST(SUCCEEDED(factory->GetSystemFontCollection(&collection, FALSE)));
         STD_INSIST(collection != nullptr);
 
-        UINT32 familyIndex = 0;
-        BOOL familyExists = FALSE;
-        STD_INSIST(SUCCEEDED(collection->FindFamilyName(L"DejaVu Sans", &familyIndex, &familyExists)));
-        STD_INSIST(familyExists != FALSE);
+        // Note: Windows ships no DejaVu, so the backend must create its font
+        // face from the committed TTF (CreateFontFileReference), not look it up
+        // in the system collection.
         collection->Release();
 
         // The backend will map clusters to our Glyph byte offsets, so the
