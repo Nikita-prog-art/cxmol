@@ -109,13 +109,21 @@ view_trees = [
     for tree in sorted(build.glob("$(S)/**/*.view.tree"))
     if not tree.startswith("$(S)/third_party/")
 ]
+# Localization catalogs are inputs too: editing loc/<locale>.json must rerun
+# molc even when no tree changed.
+localization_catalogs = [
+    path
+    for path in sorted(build.glob("$(S)/**/loc/*.json"))
+    if not path.startswith("$(S)/third_party/")
+]
+
 gen_outputs = ["$(B)/gen"]
 if view_trees:
     gen_outputs += [f"$(B)/{name}" for name in molc_outputs()]
 
 generate = command(
     name="gen",
-    inputs=view_trees,
+    inputs=view_trees + localization_catalogs,
     outputs=gen_outputs,
     cmd=[
         "python3",
