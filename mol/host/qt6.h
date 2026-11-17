@@ -1,0 +1,415 @@
+#pragma once
+
+#include <mol/host/embed.h>
+
+#include <std/sys/types.h>
+
+// The toolkit types below are only ever used as opaque handles here: including
+// the real Qt headers from this header would leak them into every mol TU.
+// mol/host/qt6.cpp includes the definitions.
+class QWidget;
+
+// build.py defines CX_WITH_QT6=1 only when pkg-config resolves Qt6Widgets, and
+// only then compiles mol/host/qt6.cpp. This header never includes Qt, so it
+// parses in every build; without the toolkit the classes below degrade to inert
+// stubs and available() reports false.
+#if defined(CX_WITH_QT6) && CX_WITH_QT6 && __has_include(<QtWidgets/QApplication>)
+    #define CX_HOST_HAS_QT6 1
+#else
+    #define CX_HOST_HAS_QT6 0
+#endif
+
+namespace cx {
+    struct Qt6SurfaceImpl;
+
+    // Pure translation from Qt's event vocabulary to cx::Event values.
+    //
+    // Qt::Key, Qt::KeyboardModifier and Qt::MouseButton numbers are part of Qt's
+    // stable ABI (unchanged since Qt 4, identical in Qt 5 and 6), so the mapping
+    // takes plain integers and is tested without Qt headers. mol/host/qt6.cpp
+    // static_asserts every constant below against the installed Qt enum, so the
+    // copy in this header can never drift from the toolkit.
+    namespace qt6 {
+        inline constexpr u32 keySpace = 0x20;
+        inline constexpr u32 keyEscape = 0x01000000;
+        inline constexpr u32 keyTab = 0x01000001;
+        inline constexpr u32 keyBackspace = 0x01000003;
+        inline constexpr u32 keyReturn = 0x01000004;
+        inline constexpr u32 keyEnter = 0x01000005;
+        inline constexpr u32 keyInsert = 0x01000006;
+        inline constexpr u32 keyDelete = 0x01000007;
+        inline constexpr u32 keyHome = 0x01000010;
+        inline constexpr u32 keyEnd = 0x01000011;
+        inline constexpr u32 keyLeft = 0x01000012;
+        inline constexpr u32 keyUp = 0x01000013;
+        inline constexpr u32 keyRight = 0x01000014;
+        inline constexpr u32 keyDown = 0x01000015;
+        inline constexpr u32 keyPageUp = 0x01000016;
+        inline constexpr u32 keyPageDown = 0x01000017;
+        inline constexpr u32 keyShift = 0x01000020;
+        inline constexpr u32 keyControl = 0x01000021;
+        inline constexpr u32 keyMeta = 0x01000022;
+        inline constexpr u32 keyAlt = 0x01000023;
+        inline constexpr u32 keyF1 = 0x01000030;
+        inline constexpr u32 keyF12 = 0x0100003b;
+
+        inline constexpr u32 shiftModifier = 0x02000000;
+        inline constexpr u32 controlModifier = 0x04000000;
+        inline constexpr u32 altModifier = 0x08000000;
+        inline constexpr u32 metaModifier = 0x10000000;
+
+        inline constexpr u32 leftButton = 0x1;
+        inline constexpr u32 rightButton = 0x2;
+        inline constexpr u32 middleButton = 0x4;
+        inline constexpr u32 backButton = 0x8;
+        inline constexpr u32 forwardButton = 0x10;
+
+        // One wheel notch is 120 eighths of a degree in QWheelEvent::angleDelta().
+        inline constexpr i32 angleDeltaPerNotch = 120;
+
+        // Maps one Qt::Key. Qt reports both shift keys as Key_Shift (and likewise
+        // for control/alt), so the logical left variant is reported.
+        inline Key keyFromKeyCode(u32 code) noexcept {
+            if (code >= 'A' && code <= 'Z') {
+                return static_cast<Key>(static_cast<u16>(Key::A) + static_cast<u16>(code - 'A'));
+            }
+            if (code >= '0' && code <= '9') {
+                return static_cast<Key>(static_cast<u16>(Key::Digit0) + static_cast<u16>(code - '0'));
+            }
+            if (code >= keyF1 && code <= keyF12) {
+                return static_cast<Key>(static_cast<u16>(Key::F1) + static_cast<u16>(code - keyF1));
+            }
+
+            switch (code) {
+                case keySpace:
+                    return Key::Space;
+                case keyEscape:
+                    return Key::Escape;
+                case keyTab:
+                    return Key::Tab;
+                case keyBackspace:
+                    return Key::Backspace;
+                case keyReturn:
+                case keyEnter:
+                    return Key::Enter;
+                case keyInsert:
+                    return Key::Insert;
+                case keyDelete:
+                    return Key::Delete;
+                case keyHome:
+                    return Key::Home;
+                case keyEnd:
+                    return Key::End;
+                case keyLeft:
+                    return Key::Left;
+                case keyRight:
+                    return Key::Right;
+                case keyUp:
+                    return Key::Up;
+                case keyDown:
+                    return Key::Down;
+                case keyPageUp:
+                    return Key::PageUp;
+                case keyPageDown:
+                    return Key::PageDown;
+                case keyShift:
+                    return Key::ShiftLeft;
+                case keyControl:
+                    return Key::CtrlLeft;
+                case keyAlt:
+                    return Key::AltLeft;
+                default:
+                    return Key::Unknown;
+            }
+        }
+
+        // Maps Qt::KeyboardModifier bits. Meta (the Windows key on X11) becomes
+        // cx::Mods::Super; the keypad and group-switch bits are ignored.
+        inline Mods modsFromModifierBits(u32 bits) noexcept {
+            Mods mods = Mods::None;
+
+            if (bits & shiftModifier) {
+                mods = mods | Mods::Shift;
+            }
+            if (bits & controlModifier) {
+                mods = mods | Mods::Ctrl;
+            }
+            if (bits & altModifier) {
+                mods = mods | Mods::Alt;
+            }
+            if (bits & metaModifier) {
+                mods = mods | Mods::Super;
+            }
+
+            return mods;
+        }
+
+        // Maps one Qt::MouseButton (a single bit of the button mask).
+        inline MouseButton buttonFromButtonCode(u32 button) noexcept {
+            switch (button) {
+                case leftButton:
+                    return MouseButton::Left;
+                case rightButton:
+                    return MouseButton::Right;
+                case middleButton:
+                    return MouseButton::Middle;
+                case backButton:
+                    return MouseButton::X1;
+                case forwardButton:
+                    return MouseButton::X2;
+                default:
+                    return MouseButton::None;
+            }
+        }
+
+        // QWheelEvent::angleDelta() is in eighths of a degree; cx carries notches.
+        inline f32 wheelNotches(i32 angleDelta) noexcept {
+            return static_cast<f32>(angleDelta) / static_cast<f32>(angleDeltaPerNotch);
+        }
+
+        // Physical canvas size for a logical size at `dpiScale` (round to the
+        // nearest pixel, halved at the .5 boundary; a non-positive scale is 1).
+        inline Size canvasSize(Size logical, f32 dpiScale) noexcept {
+            const f32 scale = dpiScale > 0.0f ? dpiScale : 1.0f;
+            const f32 width = logical.w > 0.0f ? logical.w * scale : 0.0f;
+            const f32 height = logical.h > 0.0f ? logical.h * scale : 0.0f;
+
+            return Size{static_cast<f32>(static_cast<i32>(width + 0.5f)), static_cast<f32>(static_cast<i32>(height + 0.5f))};
+        }
+    }
+
+    // A QWidget-backed embed surface.
+    //
+    // Owns one top-level QWidget subclass (defined in mol/host/qt6.cpp; it has
+    // no Q_OBJECT, no signals and therefore needs no moc step) that paints an
+    // RGBA8 Canvas through a QImage wrapping the surface's own pixels, and
+    // translates Qt input events into cx::Event values for an EmbedHost.
+    //
+    // The embedder creates the QApplication (this class never does), parents or
+    // shows widget() as needed, and feeds frames through present(): the surface
+    // forwards them to the attached host, which copies the damaged pixels into
+    // canvas(), and then requests exactly one widget update(). No timer, no poll
+    // loop: with no event and no damage the surface is completely idle.
+    class Qt6Surface final {
+    public:
+        // Creates the widget when a QApplication (or QGuiApplication) already
+        // exists; otherwise the surface stays unavailable and every call is a
+        // no-op, exactly like SDL3Host without a display.
+        Qt6Surface();
+        ~Qt6Surface();
+
+        Qt6Surface(Qt6Surface const&) = delete;
+        Qt6Surface& operator=(Qt6Surface const&) = delete;
+
+        // True when this translation unit was compiled with Qt6.
+        static constexpr bool hasQt6() noexcept {
+            return CX_HOST_HAS_QT6 != 0;
+        }
+
+        // True when Qt6 is compiled in, a QApplication exists and the widget was
+        // created.
+        bool available() const noexcept;
+
+        // The widget the embedder parents. Null when !available().
+        QWidget* widget() const noexcept;
+
+        // Points the host at this surface: canvas(), size() and dpiScale() are
+        // installed and every translated event is pushed into `host`'s queue.
+        // Passing an already attached host replaces it.
+        void attach(EmbedHost& host) noexcept;
+        void detach() noexcept;
+
+        // The surface's own RGBA8 pixels; valid until the next resize().
+        Canvas canvas() const noexcept;
+
+        Size size() const noexcept;
+        f32 dpiScale() const noexcept;
+
+        // Shows the widget (a no-op offscreen) and sets its logical size. A size
+        // change reallocates the canvas and tells the attached host.
+        void show();
+        void resize(Size logicalSize);
+
+        // Presents a host frame: forwards to the attached EmbedHost (a
+        // damage-limited present copies only the damaged pixels into canvas())
+        // and requests one update(). Empty damage presents nothing.
+        void present(Canvas const& canvas);
+        void present(Canvas const& canvas, Damage const& damage);
+
+        // Processes pending Qt events once (QCoreApplication::processEvents).
+        // The surface itself never spins a loop.
+        void pump();
+
+        // Number of paint events the widget has served, and number of update()
+        // requests the surface has made. Idle means neither grows.
+        u64 paints() const noexcept;
+        u64 updates() const noexcept;
+
+        // Focus is tracked, not queued: cx::Event has no focus event type and
+        // this adapter does not add one (EmbedHost semantics stay frozen).
+        bool focused() const noexcept;
+
+    private:
+        // Defined in mol/host/qt6.cpp; opaque so this header stays toolkit-free.
+        [[maybe_unused]] Qt6SurfaceImpl* impl_ = nullptr;
+    };
+
+    // A Host whose backend is the Qt6 surface above: it owns an EmbedHost plus a
+    // Qt6Surface, forwards poll/wait/size/dpi to the embed host, and presents
+    // into the surface (which copies into its canvas and requests one repaint).
+    //
+    // The embedder constructs a QApplication first, then Qt6Embed, then uses it
+    // wherever a Host is expected; available() is false (and the host inert but
+    // still safe to poll/present) when Qt6 is absent or no QApplication exists.
+    class Qt6Embed final: public Host {
+    public:
+        Qt6Embed();
+        ~Qt6Embed() override;
+
+        Qt6Embed(Qt6Embed const&) = delete;
+        Qt6Embed& operator=(Qt6Embed const&) = delete;
+
+        static constexpr bool hasQt6() noexcept {
+            return CX_HOST_HAS_QT6 != 0;
+        }
+
+        bool available() const noexcept;
+
+        Size size() const noexcept override;
+        f32 dpiScale() const noexcept override;
+        bool poll(Event& event) override;
+        bool wait(u64 deadlineUs) override;
+        void present(Canvas const& canvas) override;
+        void present(Canvas const& canvas, Damage const& damage) override;
+
+        Qt6Surface& surface() noexcept;
+        Qt6Surface const& surface() const noexcept;
+
+        // Processes pending Qt events once; forwards to surface().pump().
+        void pump();
+
+        // The embedded event queue, for embedders that need to inject events
+        // from another source (a test, a remote driver).
+        EmbedHost& embedHost() noexcept;
+
+    private:
+        Qt6Surface surface_;
+        EmbedHost host_{};
+    };
+}
+
+// ---- inert stubs (no Qt6 at build time, or no QApplication) ----------------
+//
+// Same pattern as SDL3Host without SDL3: the classes exist and compile, report
+// available() == false, create nothing and never crash. The EmbedHost inside
+// Qt6Embed keeps working, so an app can still poll/present without a toolkit.
+
+#if !CX_HOST_HAS_QT6
+namespace cx {
+    inline Qt6Surface::Qt6Surface() = default;
+    inline Qt6Surface::~Qt6Surface() = default;
+
+    inline bool Qt6Surface::available() const noexcept {
+        return false;
+    }
+
+    inline QWidget* Qt6Surface::widget() const noexcept {
+        return nullptr;
+    }
+
+    inline void Qt6Surface::attach(EmbedHost&) noexcept {
+    }
+
+    inline void Qt6Surface::detach() noexcept {
+    }
+
+    inline Canvas Qt6Surface::canvas() const noexcept {
+        return Canvas{0, 0, 0, nullptr};
+    }
+
+    inline Size Qt6Surface::size() const noexcept {
+        return Size{0.0f, 0.0f};
+    }
+
+    inline f32 Qt6Surface::dpiScale() const noexcept {
+        return 1.0f;
+    }
+
+    inline void Qt6Surface::show() {
+    }
+
+    inline void Qt6Surface::resize(Size) {
+    }
+
+    inline void Qt6Surface::present(Canvas const&) {
+    }
+
+    inline void Qt6Surface::present(Canvas const&, Damage const&) {
+    }
+
+    inline void Qt6Surface::pump() {
+    }
+
+    inline u64 Qt6Surface::paints() const noexcept {
+        return 0;
+    }
+
+    inline u64 Qt6Surface::updates() const noexcept {
+        return 0;
+    }
+
+    inline bool Qt6Surface::focused() const noexcept {
+        return false;
+    }
+
+    inline Qt6Embed::Qt6Embed()
+        : surface_()
+        , host_() {
+    }
+
+    inline Qt6Embed::~Qt6Embed() = default;
+
+    inline bool Qt6Embed::available() const noexcept {
+        return false;
+    }
+
+    inline Size Qt6Embed::size() const noexcept {
+        return host_.size();
+    }
+
+    inline f32 Qt6Embed::dpiScale() const noexcept {
+        return host_.dpiScale();
+    }
+
+    inline bool Qt6Embed::poll(Event& event) {
+        return host_.poll(event);
+    }
+
+    inline bool Qt6Embed::wait(u64 deadlineUs) {
+        return host_.wait(deadlineUs);
+    }
+
+    inline void Qt6Embed::present(Canvas const& canvas) {
+        host_.present(canvas);
+    }
+
+    inline void Qt6Embed::present(Canvas const& canvas, Damage const& damage) {
+        host_.present(canvas, damage);
+    }
+
+    inline Qt6Surface& Qt6Embed::surface() noexcept {
+        return surface_;
+    }
+
+    inline Qt6Surface const& Qt6Embed::surface() const noexcept {
+        return surface_;
+    }
+
+    inline void Qt6Embed::pump() {
+    }
+
+    inline EmbedHost& Qt6Embed::embedHost() noexcept {
+        return host_;
+    }
+}
+#endif
