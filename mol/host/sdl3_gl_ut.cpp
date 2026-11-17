@@ -5,8 +5,13 @@
 
 #include <std/tst/ut.h>
 
+#if __has_include(<SDL3/SDL.h>)
+#include <SDL3/SDL.h>
+#endif
+
 using namespace stl;
 
+#if __has_include(<SDL3/SDL.h>)
 STD_TEST_SUITE(HostSdl3Gl) {
     STD_TEST(HostCreatesWindowGlAndRendersWithoutADisplay) {
         if (!cx::SDL3Host::hasSDL3()) {
@@ -45,3 +50,4 @@ STD_TEST_SUITE(HostSdl3Gl) {
         STD_INSIST(host.enableGl());
     }
 }
+#endif
