@@ -8,9 +8,10 @@ display list. No CSS, no runtime DOM, no golden screenshots: layout and paint
 are verified by invariants, display-list dumps, frame/allocation counters and a
 1440p benchmark.
 
-Status: **M1** — a todo app described entirely in `.view.tree` with real text,
-virtualized 10k-row lists, focus/keyboard/scroll interaction, and a mingw
-cross build whose tests run natively in WSL.
+Status: **M2** — the todo app from M1 plus a GPU renderer (one SDF/text shader,
+damage-scissored batches), damage tracking with partial present, and a Win32
+host with a WGL 3.3-core surface whose cross-built `.exe` runs natively in WSL
+(`test.exe`, `counter.exe`, `todo.exe`, and `todo.exe --compare/--bench4k`).
 
 ## Requirements
 
@@ -33,12 +34,14 @@ be mixed at runtime).
 ./dev/build.sh          # build + the whole suite
 ./.build/tst/test       # suite directly (filter: -f MolMem, -f AppTodo, ...)
 ./dev/accept.sh         # M0 + M1 acceptance gates (build, tests, todo, bench)
-./dev/win.sh            # Windows cross build; runs test.exe/counter.exe/todo.exe natively
+./dev/win.sh            # Windows cross build; runs test.exe/counter.exe/todo.exe --headless/--compare/--bench4k natively
 ./hello                 # prints hello from cxmol
 ./counter --headless    # M0 slice: click increments, 1 frame, 0 allocations idle
 ./todo --headless       # M1 slice: type/submit/add/toggle/delete through the UI
 ./counter               # real SDL3 window (needs a display)
 ./todo --bench          # 10k rows, 2560x1440, prints p50/p95 and verifies p95 <= 4 ms
+./todo --bench4k        # 3840x2160, per renderer (cpu, gl): p95 <= 16.6 ms
+./todo --compare        # same scene through CPU and GL, pixel comparison (cpu vs gl)
 bash tools/molc/selftest.sh   # codegen determinism and compile-fail gates
 ```
 
@@ -55,7 +58,9 @@ main worktree when run inside a linked worktree (see below).
 | `mol/raster` | CPU RGBA8 rasterizer: AA rects/rounds, clip, text through a `TextBackend`, opaque-rect fast paths |
 | `mol/text` | `TextBackend` interface, deterministic stub, line breaking |
 | `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend, A8 glyph atlas, committed DejaVuSans font |
-| `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host` |
+| `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`), WGL GL surface |
+| `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer, R8 glyph atlas, scissor-based damage |
+| `mol/paint/damage` | bounded dirty-rect list, pixel snapping, partial present and raster scissoring |
 | `mol/time` | frozen shared monotonic clock (`nowUs`, `foreverUs`, `noWaitUs`) |
 | `mol/layout` | flexbox subset (row/column, grow/shrink/basis, gap, align, justify, min/max), `MeasureCache` |
 | `mol/view` | view tree, manual bind, measure/arrange/paint, focus, keyboard/wheel/scroll, hover, clipping |
@@ -112,7 +117,14 @@ cd .wt/feature
 
 ## Known limits (post-M1)
 
-- Full-frame redraw: no damage tracking / partial present yet (M2).
+- Damage tracking is conservative (8 rects, touching rects merge to a bounding
+  box) and the interactive todo window still renders through the CPU path;
+  the Linux GL renderer is exercised through an EGL surfaceless surface, not an
+  SDL GL window, and Win32+GL runs headless (FBO + readback) because this
+  environment has no display.
+- The GL text atlas is keyed per code point (no kerning/ligatures) and filters
+  linearly, so GPU and CPU antialiasing differ on shape/text edges by design
+  (cross-check tolerance: mean ≤ 4/255, ≤ 3% edge pixels).
 - `metrics().advance` of the ttf backend is the nominal `M` advance, so the
   inherited line breaker is approximate on a proportional face; exact shaping
   and per-run breaking are a follow-up.
