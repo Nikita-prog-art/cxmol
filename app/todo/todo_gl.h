@@ -13,9 +13,11 @@
 
 #if defined(_WIN32)
 #include <mol/host/win32_gl.h>
+#else
+#include <mol/host/sdl3_gl.h>
 #endif
 
-#if defined(_WIN32) || CX_EGL_SURFACE_COMPILED_IN
+#if defined(_WIN32) || CX_SDL_GL_COMPILED_IN || CX_EGL_SURFACE_COMPILED_IN
 #define CX_TODO_GL 1
 #else
 #define CX_TODO_GL 0
@@ -38,6 +40,8 @@ namespace todo_gl {
     inline char const* rendererName() noexcept {
 #if defined(_WIN32)
         return "win32+gl";
+#elif CX_SDL_GL_COMPILED_IN
+        return "sdl+gl";
 #else
         return "gl";
 #endif
@@ -46,6 +50,8 @@ namespace todo_gl {
 #if CX_TODO_GL
 #if defined(_WIN32)
     using PlatformSurface = cx::Win32GlSurface;
+#elif CX_SDL_GL_COMPILED_IN
+    using PlatformSurface = cx::Sdl3GlSurface;
 #else
     using PlatformSurface = cx::gl::EglSurface;
 #endif
