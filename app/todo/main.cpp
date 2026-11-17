@@ -249,7 +249,7 @@ namespace {
         return true;
     }
 
-#if CX_EGL_SURFACE_COMPILED_IN
+#if CX_TODO_GL
     void glBenchPresent(void* ctx, cx::DrawList const& list, cx::Canvas&) {
         auto* target = static_cast<todo_gl::GlTarget*>(ctx);
 
@@ -272,7 +272,7 @@ namespace {
             status = 1;
         }
 
-#if CX_EGL_SURFACE_COMPILED_IN
+#if CX_TODO_GL
         if (status == 0 && fourK) {
             todo_gl::GlTarget target;
             const i32 width = static_cast<i32>(config.canvas.w);
@@ -293,7 +293,7 @@ namespace {
             }
 
             const TodoBenchResult glResult = runTodoBench(glConfig, TodoBenchPresenter{&glBenchPresent, &target});
-            if (!reportBench("gl", glResult)) {
+            if (!reportBench(todo_gl::rendererName(), glResult)) {
                 status = 1;
             }
         }
@@ -303,7 +303,7 @@ namespace {
     }
 
     int runCompare() {
-#if CX_EGL_SURFACE_COMPILED_IN
+#if CX_TODO_GL
         constexpr i32 width = 800;
         constexpr i32 height = 600;
         const cx::Size size{static_cast<float>(width), static_cast<float>(height)};
@@ -376,7 +376,8 @@ namespace {
         const double mean = sum / (static_cast<double>(pixels) * 4.0);
         const double fraction = static_cast<double>(differing) / static_cast<double>(pixels);
         printf(
-            "todo compare ok renderer=cpu,gl canvas=%dx%d pixels=%zu mean_abs_diff=%.3f diff_fraction=%.4f gl=%s\n",
+            "todo compare ok renderer=cpu,%s canvas=%dx%d pixels=%zu mean_abs_diff=%.3f diff_fraction=%.4f gl=%s\n",
+            todo_gl::rendererName(),
             width,
             height,
             pixels,
