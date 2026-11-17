@@ -211,6 +211,7 @@ STD_TEST_SUITE(HostWin32) {
 
         STD_INSIST(ready);
         STD_INSIST(elapsed < 1'000'000u);
+        printf("win32host: wait messageUs=%llu\n", (unsigned long long)elapsed);
 
         Event event;
 
@@ -262,6 +263,7 @@ STD_TEST_SUITE(HostWin32) {
         STD_INSIST(calls <= 3);
         STD_INSIST(elapsed >= 100'000u);
         STD_INSIST(elapsed < 2'000'000u);
+        printf("win32host: wait timeoutUs=%llu calls=%d\n", (unsigned long long)elapsed, calls);
 
         started = cx::nowUs();
         STD_INSIST(!host.wait(cx::noWaitUs));
@@ -274,6 +276,7 @@ STD_TEST_SUITE(HostWin32) {
 
         STD_INSIST(elapsed >= 180'000u);
         STD_INSIST(elapsed < 2'000'000u);
+        printf("win32host: wait idleUs=%llu\n", (unsigned long long)elapsed);
     }
 
     // present() copies the canvas into the retained top-down DIB (BGRA) and
