@@ -3,6 +3,7 @@
 #include <mol/gl/renderer.h>
 
 #include <mol/paint/draw_list.h>
+#include <mol/text/pango/pango.h>
 #include <mol/text/sdl_ttf/ttf.h>
 #include <mol/text/text.h>
 
@@ -178,6 +179,25 @@ STD_TEST(GlClipIsAppliedPerCommandGroup) {
 
     const cx::Color afterUnclip = fixture.at(5, 85);
     STD_INSIST(afterUnclip.g == 255 && afterUnclip.r == 0);
+}
+
+STD_TEST(GlTextPangoPaintsInk) {
+    Fixture fixture;
+    requireContext(fixture);
+
+    cx::PangoTextBackend backend;
+
+    if (!backend.valid()) {
+        return;
+    }
+    fixture.renderer.setTextBackend(&backend);
+    fixture.clear(cx::rgb(0, 0, 0));
+    cx::DrawList list;
+    list.text(cx::Point{6.0f, 40.0f}, u8"Hi", cx::rgb(255, 255, 255));
+    fixture.draw(list);
+
+    STD_INSIST(fixture.countInk(0, 16, 60, 48) > 10);
+    STD_INSIST(fixture.renderer.atlasGlyphs() >= 1u);
 }
 
 STD_TEST(GlDamageLeavesOutsideUntouched) {
