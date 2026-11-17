@@ -188,6 +188,13 @@ namespace cx {
         // validates the pointer against its live tree before acting.
         bool takeUiaAction(View const*& target) noexcept;
 
+        // One queued SetFocus target (IRawElementProviderFragment::SetFocus).
+        bool takeUiaFocus(View const*& target) noexcept;
+
+        // One queued IValueProvider::SetValue write. `text` receives the UTF-8
+        // copy; the caller applies it through View::a11ySetValue() on its loop.
+        bool takeUiaEdit(View const*& target, stl::Buffer& text) noexcept;
+
         // Opaque provider pointer for direct-provider tests and diagnostics.
         void* uiaProvider() const noexcept;
 

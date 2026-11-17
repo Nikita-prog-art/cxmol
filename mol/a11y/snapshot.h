@@ -59,6 +59,8 @@ namespace cx {
         u32 firstChild = 0;
         u32 nameOffset = 0;
         u32 nameLength = 0;
+        u32 valueOffset = 0;
+        u32 valueLength = 0;
         A11yRole role = A11yRole::Unknown;
         bool focused = false;
         bool enabled = true;
@@ -91,6 +93,21 @@ namespace cx {
             return stl::StringView(
                 static_cast<const u8*>(static_cast<const void*>(text + node.nameOffset)),
                 node.nameLength
+            );
+        }
+
+        // The mutable value channel (an entry's text); empty for containers.
+        // Name and value share the text arena but never overlap.
+        stl::StringView valueOf(u32 index) const noexcept {
+            if (index >= nodeCount) {
+                return stl::StringView();
+            }
+
+            const A11ySnapshotNode& node = nodes[index];
+
+            return stl::StringView(
+                static_cast<const u8*>(static_cast<const void*>(text + node.valueOffset)),
+                node.valueLength
             );
         }
 

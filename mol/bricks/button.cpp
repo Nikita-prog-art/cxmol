@@ -104,8 +104,12 @@ namespace cx {
         dumpTextProp(out, u8"label", Label());
     }
 
-    void Button::a11yText(stl::Buffer& out) const {
+    void Button::a11yName(stl::Buffer& out) const {
         stl::StringView text = Label();
         out.append(text.data(), text.length());
+    }
+
+    bool Button::a11yEnabled() const noexcept {
+        return !Disabled();
     }
 }

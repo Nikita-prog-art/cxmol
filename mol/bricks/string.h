@@ -58,7 +58,9 @@ namespace cx {
 
         char const* viewKind() const noexcept override;
         void dumpProps(stl::Buffer& out) const override;
-        void a11yText(stl::Buffer& out) const override;
+        void a11yName(stl::Buffer& out) const override;
+        void a11yValue(stl::Buffer& out) const override;
+        bool a11ySetValue(stl::StringView text) override;
 
         Cursor cursor() const override;
         bool onKeyDown(Event const& event) override;

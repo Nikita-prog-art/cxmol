@@ -36,6 +36,7 @@
 #include <mol/a11y/snapshot.h>
 #include <mol/view/view.h>
 
+#include <std/lib/buffer.h>
 #include <std/str/view.h>
 #include <std/sys/types.h>
 
@@ -61,8 +62,8 @@ namespace cx {
     };
 
     // The AT-SPI interface set a node exposes. Accessible and Component are on
-    // every node; Action is on buttons, Text on text fields, Application on the
-    // synthetic application root.
+    // every node; Action is on buttons, Text and EditableText on text fields,
+    // Application on the synthetic application root.
     enum class AtspiInterfaces : u32 {
         None = 0,
         Accessible = 1u << 0,
@@ -70,6 +71,7 @@ namespace cx {
         Action = 1u << 2,
         Text = 1u << 3,
         Application = 1u << 4,
+        EditableText = 1u << 5,
     };
 
     constexpr AtspiInterfaces operator|(AtspiInterfaces a, AtspiInterfaces b) noexcept {
@@ -106,7 +108,9 @@ namespace cx {
         return static_cast<AtspiState>(static_cast<u32>(a) | static_cast<u32>(b));
     }
 
-    AtspiState atspiStateOf(A11yRole role, bool focused) noexcept;
+    // `enabled` false drops ENABLED and SENSITIVE; the node still reports
+    // SHOWING/VISIBLE so a reader can announce the disabled control.
+    AtspiState atspiStateOf(A11yRole role, bool focused, bool enabled = true) noexcept;
 
 
 #if defined(CX_WITH_ATSPI)
@@ -175,6 +179,17 @@ namespace cx {
         // queue is deliberately tiny and coalesces: a screen reader double-click
         // cannot pile up unbounded work.
         bool takeAction(View const*& target) noexcept;
+
+        // App thread: one queued Component.GrabFocus target, or null. The
+        // caller validates the view against the live tree, then calls focus().
+        bool takeFocus(View const*& target) noexcept;
+
+        // App thread: one queued EditableText.SetTextContents write. `text`
+        // receives a copy of the requested UTF-8 value (truncated on a code
+        // point boundary); the caller validates the view against the live tree,
+        // then applies it through View::a11ySetValue() so the write is an
+        // ordinary one-frame state change, never a snapshot poke.
+        bool takeEdit(View const*& target, stl::Buffer& text) noexcept;
 
         // Number of D-Bus messages handled so far (tests, diagnostics).
         u64 handledMessages() const noexcept;
