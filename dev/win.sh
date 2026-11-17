@@ -3,9 +3,17 @@
 # the nix mingw-clang toolchain, cross-build this project into .build-win, then
 # run the produced .exe files natively (WSL interop; no wine, no emulator).
 #
-#   ./dev/win.sh                # full gate: build, test.exe, counter.exe
+#   ./dev/win.sh                # full gate: build, test.exe, counter.exe, todo.exe
 #   CX_NO_TEST=1 ./dev/win.sh   # build only, skip the native .exe runs
 #   JOBS=8 ./dev/win.sh         # override parallelism (default: nproc)
+#
+# The gate also exercises the DirectWrite text backend: it stages the committed
+# DejaVuSans.ttf at a Windows-visible path and exports CX_DWRITE_FONT, the
+# test.exe TextDWrite suite runs against it, `todo.exe --text=dwrite --headless`
+# must install the backend and pass the whole self-check, and the Win32
+# --win32-idle/--win32-shot gates run again with --text=dwrite so the captured
+# window shows real glyphs (the default cross build paints stub tofu).
+# An inherited CX_DWRITE_FONT (a path the Windows process can read) is used as is.
 #
 # The native .build* directories are never touched. stdwin's Windows library and
 # the toolchain are cached, so re-runs are incremental and need no network once
@@ -36,6 +44,7 @@ die() {
 
 command -v nix-shell >/dev/null 2>&1 || die "missing 'nix-shell' in PATH (provides the mingw-clang toolchain)"
 command -v python3 >/dev/null 2>&1 || die "missing 'python3' in PATH"
+command -v wslpath >/dev/null 2>&1 || die "missing 'wslpath' in PATH (WSL interop provides the Windows paths)"
 [ -d third_party/stdwin ] || die "third_party/stdwin is missing; run dev/wt.sh or 'git submodule update --init'"
 [ -x third_party/stdwin/build ] || die "third_party/stdwin/build is missing; the stdwin submodule is not initialized"
 
@@ -83,7 +92,41 @@ if [ "${CX_NO_TEST:-0}" = 1 ]; then
     exit 0
 fi
 
-say "step 3/3: running the Windows binaries natively (WSL interop)"
+say "step 3/4: staging the committed font for DirectWrite"
+# DirectWrite cannot use the "DejaVu Sans" family (Windows has none) and a .exe
+# started from WSL cannot rely on a Linux path, so the backend reads a
+# Windows-visible TTF named by CX_DWRITE_FONT. Stage a copy in the Windows temp
+# directory; when that directory is not writable from this shell (read-only
+# mount), fall back to the worktree's own UNC path, which a native Windows
+# process can open and the backend reads byte-for-byte. An inherited
+# CX_DWRITE_FONT wins: that is how a CI or a sandbox hosts the asset elsewhere.
+dwrite_font=${CX_DWRITE_FONT:-}
+if [ -n "$dwrite_font" ]; then
+    say "using the inherited CX_DWRITE_FONT"
+else
+    win_temp=$(cd /mnt/c 2>/dev/null && cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r' | tail -n 1) || win_temp=
+    if [ -n "${win_temp:-}" ]; then
+        unix_temp=$(wslpath -u "$win_temp" 2>/dev/null) || unix_temp=
+        if [ -n "${unix_temp:-}" ] && mkdir -p "$unix_temp/cxmol-dwrite" 2>/dev/null && cp mol/text/sdl_ttf/DejaVuSans.ttf "$unix_temp/cxmol-dwrite/DejaVuSans.ttf" 2>/dev/null; then
+            dwrite_font="$win_temp\\cxmol-dwrite\\DejaVuSans.ttf"
+        fi
+    fi
+    if [ -z "$dwrite_font" ]; then
+        dwrite_font=$(wslpath -w "$root/mol/text/sdl_ttf/DejaVuSans.ttf")
+        say "warning: no writable Windows temp directory; using the worktree font path directly"
+    fi
+fi
+export CX_DWRITE_FONT="$dwrite_font"
+# WSL interop only forwards variables named in WSLENV to a Windows process; the
+# value is a Windows path, so no /p translation flag.
+case "${WSLENV:-}" in
+    *CX_DWRITE_FONT*) ;;
+    "") export WSLENV=CX_DWRITE_FONT ;;
+    *) export WSLENV="$WSLENV:CX_DWRITE_FONT" ;;
+esac
+say "DirectWrite font: $CX_DWRITE_FONT"
+
+say "step 4/4: running the Windows binaries natively (WSL interop)"
 mkdir -p .tmp
 log=.tmp/win-test.log
 if ! "./$build_dir/tst/test.exe" >"$log" 2>&1; then
@@ -98,6 +141,9 @@ grep -q 'OK:' "$log" || die "test.exe printed no OK summary"
 # The Win32 host tests live in mol/host/win32_ut.cpp and are part of test.exe;
 # a gate that silently lost them (a stale object, a wrong guard) must not pass.
 grep -q 'HostWin32::' "$log" || die "test.exe did not run the HostWin32 suite"
+# The DirectWrite suite is the only place the Windows text backend is exercised;
+# a gate that silently skipped it must not pass.
+grep -q 'TextDWrite::' "$log" || die "test.exe did not run the TextDWrite suite"
 clean_log=$(tr -d '\033' <"$log" | sed 's/\[[0-9;]*m//g')
 say "test.exe: $(printf '%s\n' "$clean_log" | grep 'OK:' | tail -n 1)"
 printf '%s\n' "$clean_log" | grep '^win32host:' | while IFS= read -r line; do
@@ -113,6 +159,16 @@ if ! todo=$("./$build_dir/app/todo.exe" --headless); then
     die "todo.exe --headless failed"
 fi
 say "todo.exe: $todo"
+
+# The DirectWrite backend on the real tree: the app must install it (checked on
+# stderr) and the whole headless self-check must stay green with it.
+dwrite_log=.tmp/win-todo-dwrite.log
+if ! dwrite_todo=$("./$build_dir/app/todo.exe" --text=dwrite --headless 2>"$dwrite_log"); then
+    cat "$dwrite_log" >&2
+    die "todo.exe --text=dwrite --headless failed"
+fi
+grep -q 'text backend=dwrite' "$dwrite_log" || die "todo.exe --text=dwrite did not install the DirectWrite backend"
+say "todo.exe (dwrite): $dwrite_todo"
 
 # M2: the CPU and Win32+GL renderers must agree and both hold the 60 fps 4K gate.
 if [ -x "./$build_dir/app/todo.exe" ]; then
@@ -191,6 +247,53 @@ cp "$shot_src" "$shot_copy" || die "could not copy $shot_src into $shot_copy"
 shot_size=$(wc -c <"$shot_copy")
 [ "$shot_size" -gt 1000 ] || die "$shot_copy is implausibly small ($shot_size bytes)"
 say "win32-shot: $shot_copy (${shot_size} bytes, ${1}x${2} nonblank=${3})"
+
+# The same real window with the DirectWrite text backend. The cross build has no
+# SDL_ttf/Pango, so the default capture above paints the deterministic stub's
+# tofu boxes; this run must install DirectWrite and capture real glyphs.
+dwrite_idle_log=.tmp/win32-idle-dwrite.log
+if ! idle_dwrite=$("./$build_dir/app/todo.exe" --text=dwrite --win32-idle 2>"$dwrite_idle_log"); then
+    cat "$dwrite_idle_log" >&2
+    die "todo.exe --text=dwrite --win32-idle failed"
+fi
+say "todo.exe (dwrite): $idle_dwrite"
+printf '%s\n' "$idle_dwrite" | grep -q '^todo win32-idle ok ' || die "todo.exe --text=dwrite --win32-idle printed no gate line"
+printf '%s\n' "$idle_dwrite" | grep -q 'idle_frames=0' || die "todo.exe --text=dwrite --win32-idle ran idle frames"
+printf '%s\n' "$idle_dwrite" | grep -q 'idle_actions=0' || die "todo.exe --text=dwrite --win32-idle ran idle actions"
+printf '%s\n' "$idle_dwrite" | grep -q 'renderer=win32' || die "todo.exe --text=dwrite --win32-idle did not name the win32 renderer"
+grep -q 'text backend=dwrite' "$dwrite_idle_log" || die "todo.exe --text=dwrite --win32-idle did not install the DirectWrite backend"
+
+shot_win_dwrite="$shot_dir\\todo-shot-dwrite.bmp"
+dwrite_shot_log=.tmp/win32-shot-dwrite.log
+if ! shot_dwrite=$("./$build_dir/app/todo.exe" --text=dwrite --win32-shot="$shot_win_dwrite" 2>"$dwrite_shot_log"); then
+    cat "$dwrite_shot_log" >&2
+    die "todo.exe --text=dwrite --win32-shot failed"
+fi
+say "todo.exe (dwrite): $shot_dwrite"
+grep -q 'text backend=dwrite' "$dwrite_shot_log" || die "todo.exe --text=dwrite --win32-shot did not install the DirectWrite backend"
+printf '%s\n' "$shot_dwrite" | grep -q '^todo win32-shot ok path=' || die "todo.exe --text=dwrite --win32-shot printed no gate line"
+dwrite_path=$(printf '%s\n' "$shot_dwrite" | sed -n 's/.* path=\([^ ]*\) width=.*/\1/p')
+dwrite_dims=$(printf '%s\n' "$shot_dwrite" | sed -n 's/.* width=\([0-9][0-9]*\) height=\([0-9][0-9]*\) nonblank=\([0-9][0-9]*\).*/\1 \2 \3/p')
+[ -n "$dwrite_path" ] && [ -n "$dwrite_dims" ] || die "todo.exe --text=dwrite --win32-shot printed no path/dimensions"
+case "$dwrite_path" in
+    [A-Za-z]:\\*) ;;
+    *) die "todo.exe --text=dwrite --win32-shot reported a non-Windows path: $dwrite_path" ;;
+esac
+dwrite_drive=$(printf '%s' "$dwrite_path" | cut -c1 | tr 'A-Z' 'a-z')
+dwrite_tail=$(printf '%s' "$dwrite_path" | cut -c3- | tr '\\' '/')
+dwrite_src="/mnt/$dwrite_drive$dwrite_tail"
+[ -f "$dwrite_src" ] || die "the DirectWrite BMP is not visible from WSL: $dwrite_src"
+dwrite_copy=.tmp/win32-shot-dwrite.bmp
+cp "$dwrite_src" "$dwrite_copy" || die "could not copy $dwrite_src into $dwrite_copy"
+[ "$(dd if="$dwrite_copy" bs=1 count=2 2>/dev/null)" = "BM" ] || die "$dwrite_copy is not a BMP (missing BM header)"
+dwrite_size=$(wc -c <"$dwrite_copy")
+[ "$dwrite_size" -gt 1000 ] || die "$dwrite_copy is implausibly small ($dwrite_size bytes)"
+# The stub capture (tofu) and the DirectWrite capture (real glyphs) must not be
+# the same image: identical pixels mean --text=dwrite never reached the paint.
+if cmp -s "$shot_copy" "$dwrite_copy"; then
+    die "the DirectWrite capture is pixel-identical to the stub capture (the backend did not paint)"
+fi
+say "win32-shot (dwrite): $dwrite_copy (${dwrite_size} bytes, $dwrite_dims)"
 cmd.exe /c rmdir /s /q "$shot_dir" >/dev/null 2>&1 || true
 
 if [ -x "./$build_dir/app/hello.exe" ]; then

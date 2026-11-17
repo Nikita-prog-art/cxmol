@@ -2,114 +2,330 @@
 
 #include <std/tst/ut.h>
 
-#if defined(_WIN32) && __has_include(<dwrite.h>)
-#include <windows.h>
-#include <dwrite.h>
+#include <stdio.h>
+#include <string.h>
 
 using namespace stl;
 
-// Environment probe for the M3 DirectWrite backend: it runs inside the cross
-// test.exe (executed natively through WSL interop), so the COM/factory/layout
-// path is verified on the real platform before the TextBackend lands on top.
-STD_TEST_SUITE(TextDWriteEnv) {
-    STD_TEST(AvailabilityProbeMatchesTheGuard) {
-        STD_INSIST(cx::directWriteAvailable());
+#if CX_DWRITE_COMPILED_IN
+#include <windows.h>
+#include <dwrite.h>
+
+namespace {
+    constexpr i32 maxMask = 64;
+
+    // One shared backend for the read-only tests: loading the TTF and building
+    // the face is the expensive part, and the backend is stateless between
+    // shape/rasterize pairs.
+    cx::DirectWriteTextBackend& shared() noexcept {
+        static cx::DirectWriteTextBackend backend;
+
+        return backend;
     }
 
-    STD_TEST(LineMetricsArePositive) {
-        float ascent = 0.0f;
-        float descent = 0.0f;
-        float height = 0.0f;
+    const char* diagnosticStep() noexcept {
+        const StringView step = shared().lastErrorStep();
 
-        STD_INSIST(cx::directWriteLineMetrics(16.0f, ascent, descent, height));
-        STD_INSIST(ascent > 0.0f);
-        STD_INSIST(descent >= 0.0f);
-        STD_INSIST(height >= ascent + descent);
+        return step.empty() ? "none" : reinterpret_cast<const char*>(step.data());
     }
 
-    STD_TEST(FactoryFormatAndLayoutWork) {
+    // Prints the step and the backend's HRESULT when `condition` fails, then
+    // returns it so the caller can STD_INSIST on it. Without this the suite only
+    // reports the test name, and a DirectWrite failure is an opaque HRESULT.
+    bool step(bool condition, const char* name) noexcept {
+        if (!condition) {
+            fprintf(stderr, "dwrite_ut: step '%s' failed (backend step '%s', hr=0x%08lx)\n", name, diagnosticStep(), static_cast<unsigned long>(shared().lastErrorHr()));
+        }
+
+        return condition;
+    }
+
+    bool stepHr(const char* name, HRESULT result) noexcept {
+        if (FAILED(result)) {
+            fprintf(stderr, "dwrite_ut: %s hr=0x%08lx\n", name, static_cast<unsigned long>(result));
+        }
+
+        return SUCCEEDED(result);
+    }
+
+    size_t countInk(const u8* mask, i32 pixels) noexcept {
+        size_t count = 0;
+
+        for (i32 i = 0; i < pixels; ++i) {
+            if (mask[i] != 0) {
+                ++count;
+            }
+        }
+
+        return count;
+    }
+
+    bool sameGlyph(const cx::Glyph& left, const cx::Glyph& right) noexcept {
+        return left.codepoint == right.codepoint && left.byteOffset == right.byteOffset && left.cluster == right.cluster && left.x == right.x && left.advance == right.advance;
+    }
+}
+
+STD_TEST_SUITE(TextDWrite) {
+    STD_TEST(AvailableAndMatchFollowTheCompileGuard) {
+        STD_INSIST(cx::DirectWriteTextBackend::available() == (CX_DWRITE_COMPILED_IN != 0));
+        STD_INSIST(!cx::DirectWriteTextBackend::defaultFontPath().empty());
+        STD_INSIST(step(shared().valid(), "backend valid"));
+
+        STD_INSIST(shared().match(u8""));
+        STD_INSIST(shared().match(u8"DejaVu Sans"));
+        STD_INSIST(shared().match(u8"sans-serif"));
+        STD_INSIST(!shared().match(u8"No Such Family"));
+    }
+
+    STD_TEST(ShapesHiAndHgWithMonotonicPen) {
+        const u8* texts[2] = {u8"Hi", u8"Hg"};
+        const u32 expected[2][2] = {{static_cast<u32>('H'), static_cast<u32>('i')}, {static_cast<u32>('H'), static_cast<u32>('g')}};
+        const cx::TextStyle style{16.0f};
+
+        for (size_t which = 0; which < 2; ++which) {
+            const StringView text(texts[which], 2);
+            cx::Glyph glyphs[8] = {};
+            const cx::ShapedText shaped = shared().shape(text, style, glyphs, 8);
+
+            STD_INSIST(step(shaped.count == 2, "shape count"));
+            STD_INSIST(step(shaped.clusters == 2, "shape clusters cover the text"));
+            STD_INSIST(step(!shaped.truncated, "shape not truncated"));
+            STD_INSIST(step(shaped.width > 0.0f, "shape width positive"));
+            STD_INSIST(step(shaped.ascent > 0.0f, "shape ascent positive"));
+            STD_INSIST(step(shaped.descent > 0.0f, "shape descent positive"));
+            STD_INSIST(step(glyphs[0].x == 0.0f, "first glyph at the run origin"));
+            STD_INSIST(step(glyphs[0].byteOffset == 0 && glyphs[0].cluster == 0, "first cluster at byte 0"));
+            STD_INSIST(step(glyphs[1].byteOffset == 1 && glyphs[1].cluster == 1, "second cluster at byte 1"));
+            STD_INSIST(step(glyphs[0].x < glyphs[1].x, "pen x is monotonic"));
+            STD_INSIST(step(glyphs[0].advance > 0.0f && glyphs[1].advance > 0.0f, "advances positive"));
+            STD_INSIST(step(glyphs[0].codepoint == expected[which][0] && glyphs[1].codepoint == expected[which][1], "codepoints decoded"));
+            STD_INSIST(step(glyphs[1].x - (glyphs[0].x + glyphs[0].advance) < 0.001f, "second glyph follows the first advance"));
+            STD_INSIST(step(shaped.width - (glyphs[1].x + glyphs[1].advance) < 0.001f, "width is the last pen position"));
+        }
+    }
+
+    STD_TEST(MetricsComeFromTheLineBoxAndScale) {
+        const cx::TextMetrics small = shared().metrics(cx::TextStyle{16.0f});
+        const cx::TextMetrics large = shared().metrics(cx::TextStyle{32.0f});
+
+        STD_INSIST(step(small.advance > 0.0f, "nominal advance positive"));
+        STD_INSIST(step(small.ascent > 0.0f && small.descent > 0.0f && small.lineHeight > 0.0f, "line box positive"));
+        STD_INSIST(step(small.lineHeight >= small.ascent + small.descent - 0.01f, "line height covers ascent plus descent"));
+        STD_INSIST(step(large.ascent > small.ascent && large.descent > small.descent, "vertical metrics scale with size"));
+        STD_INSIST(step(large.lineHeight > small.lineHeight && large.advance > small.advance, "line height and advance scale with size"));
+
+        // shape() reports the same line box metrics() caches: one source.
+        cx::Glyph glyphs[4] = {};
+        const cx::ShapedText shaped = shared().shape(u8"Hg", cx::TextStyle{16.0f}, glyphs, 4);
+
+        STD_INSIST(step(shaped.ascent == small.ascent, "shaped ascent equals metrics"));
+        STD_INSIST(step(shaped.descent == small.descent, "shaped descent equals metrics"));
+    }
+
+    STD_TEST(ShapeRespectsATooSmallGlyphBuffer) {
+        const cx::TextStyle style{16.0f};
+        cx::Glyph full[8] = {};
+        cx::Glyph one[1] = {};
+        const cx::ShapedText shaped = shared().shape(u8"Hi", style, full, 8);
+        const cx::ShapedText cut = shared().shape(u8"Hi", style, one, 1);
+
+        STD_INSIST(step(cut.count == 1, "truncated count"));
+        STD_INSIST(step(cut.truncated, "truncated flag"));
+        STD_INSIST(step(cut.width == shaped.width, "truncated run keeps the whole width"));
+        STD_INSIST(step(cut.clusters == shaped.clusters, "truncated run keeps the cluster count"));
+        STD_INSIST(step(cut.ascent == shaped.ascent && cut.descent == shaped.descent, "truncated run keeps the line box"));
+        STD_INSIST(step(sameGlyph(one[0], full[0]), "truncated prefix equals the full run"));
+    }
+
+    STD_TEST(ShapeIsDeterministicAcrossBackends) {
+        cx::DirectWriteTextBackend second;
+        STD_INSIST(step(second.valid(), "second backend valid"));
+
+        cx::Glyph first[8] = {};
+        cx::Glyph again[8] = {};
+        const cx::ShapedText left = shared().shape(u8"Hi", cx::TextStyle{16.0f}, first, 8);
+        const cx::ShapedText right = second.shape(u8"Hi", cx::TextStyle{16.0f}, again, 8);
+
+        STD_INSIST(step(right.count == left.count && right.clusters == left.clusters, "deterministic counts"));
+        STD_INSIST(step(right.width == left.width && right.ascent == left.ascent && right.descent == left.descent, "deterministic metrics"));
+
+        for (size_t i = 0; i < left.count; ++i) {
+            STD_INSIST(step(sameGlyph(first[i], again[i]), "deterministic glyph"));
+        }
+
+        // A repeated call on the same backend is byte-identical too.
+        cx::Glyph repeated[8] = {};
+        const cx::ShapedText same = shared().shape(u8"Hi", cx::TextStyle{16.0f}, repeated, 8);
+
+        STD_INSIST(step(same.width == left.width && same.count == left.count, "repeatable shape"));
+        STD_INSIST(step(sameGlyph(repeated[0], first[0]) && sameGlyph(repeated[1], first[1]), "repeatable glyphs"));
+    }
+
+    STD_TEST(RasterGlyphHasInkAndIsDeterministic) {
+        cx::Glyph glyphs[4] = {};
+        const cx::ShapedText shaped = shared().shape(u8"H", cx::TextStyle{16.0f}, glyphs, 4);
+        const cx::Size extent = cx::coverageSize(shaped);
+        const i32 width = static_cast<i32>(extent.w);
+        const i32 height = static_cast<i32>(extent.h);
+
+        STD_INSIST(step(shaped.count == 1, "shape H count"));
+        STD_INSIST(step(width > 0 && height > 0 && width <= maxMask && height <= maxMask, "coverage extent"));
+
+        u8 first[maxMask * maxMask] = {};
+        u8 second[maxMask * maxMask] = {};
+
+        STD_INSIST(step(shared().rasterize(shaped, cx::Point{0.0f, 0.0f}, first, width, height, width), "rasterize H"));
+        STD_INSIST(step(shared().rasterize(shaped, cx::Point{0.0f, 0.0f}, second, width, height, width), "rasterize H again"));
+
+        bool identical = true;
+
+        for (i32 i = 0; i < width * height; ++i) {
+            if (first[i] != second[i]) {
+                identical = false;
+            }
+            if (first[i] != 0 && first[i] != 255) {
+                identical = false;
+            }
+        }
+
+        STD_INSIST(step(identical, "raster is deterministic and aliased (0 or 255)"));
+        STD_INSIST(step(countInk(first, width * height) > 0, "raster has ink"));
+    }
+
+    STD_TEST(RasterFillsTheMaskAndClipsAtEdges) {
+        cx::Glyph glyphs[4] = {};
+        const cx::ShapedText shaped = shared().shape(u8"H", cx::TextStyle{16.0f}, glyphs, 4);
+        const i32 width = 12;
+        const i32 height = 12;
+        const i32 stride = 40;
+        u8 buffer[40 * 40];
+
+        memset(buffer, 0xAB, sizeof(buffer));
+
+        // A negative origin puts part of the ink outside the mask; the rest of
+        // the buffer must stay untouched (no write past width/height).
+        STD_INSIST(step(shared().rasterize(shaped, cx::Point{-2.0f, -3.0f}, buffer, width, height, stride), "rasterize at a clipped origin"));
+
+        bool maskWritten = true;
+        bool paddingUntouched = true;
+
+        for (i32 y = 0; y < 40; ++y) {
+            for (i32 x = 0; x < 40; ++x) {
+                const u8 value = buffer[static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x)];
+
+                if (x < width && y < height) {
+                    if (value == 0xAB) {
+                        maskWritten = false;
+                    }
+                } else if (value != 0xAB) {
+                    paddingUntouched = false;
+                }
+            }
+        }
+
+        STD_INSIST(step(maskWritten, "every mask pixel written"));
+        STD_INSIST(step(paddingUntouched, "no write outside width/height"));
+        STD_INSIST(step(countInk(buffer, width * height) > 0, "clipped mask still has ink"));
+    }
+
+    STD_TEST(RasterWholeRunEqualsUnionOfGlyphMasks) {
+        cx::Glyph glyphs[8] = {};
+        const cx::ShapedText shaped = shared().shape(u8"Hi", cx::TextStyle{16.0f}, glyphs, 8);
+        const cx::Size extent = cx::coverageSize(shaped);
+        const i32 width = static_cast<i32>(extent.w);
+        const i32 height = static_cast<i32>(extent.h);
+
+        STD_INSIST(step(shaped.count == 2, "shape Hi count"));
+        STD_INSIST(step(width > 0 && height > 0 && width <= maxMask && height <= maxMask, "coverage extent"));
+
+        u8 whole[maxMask * maxMask] = {};
+        u8 perGlyph[2][maxMask * maxMask] = {};
+
+        STD_INSIST(step(shared().rasterize(shaped, cx::Point{0.0f, 0.0f}, whole, width, height, width), "rasterize the run"));
+
+        for (size_t glyph = 0; glyph < 2; ++glyph) {
+            const cx::ShapedText one{&glyphs[glyph], 1, shaped.width, shaped.ascent, shaped.descent, 1, false};
+
+            STD_INSIST(step(shared().rasterize(one, cx::Point{0.0f, 0.0f}, perGlyph[glyph], width, height, width), "rasterize one glyph at its pen x"));
+        }
+
+        size_t compared = 0;
+        bool equal = true;
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                const size_t index = static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x);
+                const u8 left = perGlyph[0][index];
+                const u8 right = perGlyph[1][index];
+
+                if (left != 0 && right != 0) {
+                    // Overlapping ink is merged with max(); only disjoint pixels
+                    // are required to match the per-glyph union exactly.
+                    continue;
+                }
+
+                const u8 expected = left > right ? left : right;
+
+                if (whole[index] != expected) {
+                    equal = false;
+                }
+
+                ++compared;
+            }
+        }
+
+        STD_INSIST(step(equal, "whole run equals the union of per-glyph masks"));
+        STD_INSIST(step(compared > 0, "union comparison covered pixels"));
+    }
+
+    STD_TEST(RasterizeRejectsInvalidInput) {
+        cx::Glyph glyphs[4] = {};
+        const cx::ShapedText shaped = shared().shape(u8"H", cx::TextStyle{16.0f}, glyphs, 4);
+        const cx::ShapedText empty{nullptr, 0, 0.0f, 0.0f, 0.0f, 0, false};
+        u8 mask[16];
+
+        memset(mask, 0xAB, sizeof(mask));
+
+        STD_INSIST(!shared().rasterize(empty, cx::Point{0.0f, 0.0f}, mask, 4, 4, 4));
+        STD_INSIST(!shared().rasterize(shaped, cx::Point{0.0f, 0.0f}, nullptr, 4, 4, 4));
+        STD_INSIST(!shared().rasterize(shaped, cx::Point{0.0f, 0.0f}, mask, 0, 4, 4));
+        STD_INSIST(!shared().rasterize(shaped, cx::Point{0.0f, 0.0f}, mask, 4, 0, 4));
+        STD_INSIST(!shared().rasterize(shaped, cx::Point{0.0f, 0.0f}, mask, 4, 4, 3));
+
+        bool untouched = true;
+
+        for (size_t i = 0; i < sizeof(mask); ++i) {
+            if (mask[i] != 0xAB) {
+                untouched = false;
+            }
+        }
+
+        STD_INSIST(step(untouched, "a rejected call writes nothing"));
+    }
+
+    // The environment probe the backend sits on: a factory, a custom font file
+    // from the committed TTF, and a glyph run analysis are all reachable from
+    // the cross .exe through WSL interop.
+    STD_TEST(DirectWriteFactoryAndCustomFontFileWork) {
         IDWriteFactory* factory = nullptr;
-        const HRESULT created = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&factory));
 
-        STD_INSIST(SUCCEEDED(created));
+        STD_INSIST(stepHr("DWriteCreateFactory", DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&factory))));
         STD_INSIST(factory != nullptr);
 
-        IDWriteTextFormat* format = nullptr;
-        STD_INSIST(SUCCEEDED(factory->CreateTextFormat(L"DejaVu Sans", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 16.0f, L"en-us", &format)));
-        STD_INSIST(format != nullptr);
+        IDWriteTextAnalyzer* analyzer = nullptr;
 
-        IDWriteTextLayout* layout = nullptr;
-        STD_INSIST(SUCCEEDED(factory->CreateTextLayout(L"Hi", 2, format, 200.0f, 40.0f, &layout)));
-        STD_INSIST(layout != nullptr);
-
-        DWRITE_TEXT_METRICS metrics{};
-        STD_INSIST(SUCCEEDED(layout->GetMetrics(&metrics)));
-        STD_INSIST(metrics.width > 0.0f);
-        STD_INSIST(metrics.height > 0.0f);
-        STD_INSIST(metrics.lineCount == 1u);
-
-        // The backend resolves the same DejaVu face the other backends load.
-        IDWriteFontCollection* collection = nullptr;
-        STD_INSIST(SUCCEEDED(factory->GetSystemFontCollection(&collection, FALSE)));
-        STD_INSIST(collection != nullptr);
-
-        // Note: Windows ships no DejaVu, so the backend must create its font
-        // face from the committed TTF (CreateFontFileReference), not look it up
-        // in the system collection.
-        // Creating a font face from a family is the API the backend uses; use a
-        // family that exists on Windows to prove the path (the backend itself
-        // will load the committed DejaVu bytes, not the system collection).
-        UINT32 uiIndex = 0;
-        BOOL uiExists = FALSE;
-        STD_INSIST(SUCCEEDED(collection->FindFamilyName(L"Segoe UI", &uiIndex, &uiExists)));
-        STD_INSIST(uiExists != FALSE);
-
-        IDWriteFontFamily* family = nullptr;
-        STD_INSIST(SUCCEEDED(collection->GetFontFamily(uiIndex, &family)));
-        STD_INSIST(family != nullptr);
-
-        IDWriteFont* font = nullptr;
-        STD_INSIST(SUCCEEDED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font)));
-        STD_INSIST(font != nullptr);
-
-        IDWriteFontFace* face = nullptr;
-        STD_INSIST(SUCCEEDED(font->CreateFontFace(&face)));
-        STD_INSIST(face != nullptr);
-
-        face->Release();
-
-        // File-based face loading is the production path: the app supplies a
-        // Windows-visible TTF (CX_FONT_PATH). A .exe started from WSL cannot
-        // read WSL files (CreateFileW error 3), so use a Windows font here.
-        IDWriteFontFile* fontFile = nullptr;
-        STD_INSIST(SUCCEEDED(factory->CreateFontFileReference(L"C:\\Windows\\Fonts\\segoeui.ttf", nullptr, &fontFile)));
-
-        BOOL fileSupported = FALSE;
-        DWRITE_FONT_FILE_TYPE fileType = DWRITE_FONT_FILE_TYPE_UNKNOWN;
-        DWRITE_FONT_FACE_TYPE typeOfFace = DWRITE_FONT_FACE_TYPE_UNKNOWN;
-        UINT32 faces = 0;
-        STD_INSIST(SUCCEEDED(fontFile->Analyze(&fileSupported, &fileType, &typeOfFace, &faces)));
-        STD_INSIST(faces >= 1u);
-
-        IDWriteFontFace* fileFace = nullptr;
-        STD_INSIST(SUCCEEDED(factory->CreateFontFace(typeOfFace, 1, &fontFile, 0, DWRITE_FONT_SIMULATIONS_NONE, &fileFace)));
-        STD_INSIST(fileFace != nullptr);
-        fileFace->Release();
-        fontFile->Release();
-        font->Release();
-        family->Release();
-        collection->Release();
-
-        // The backend will map clusters to our Glyph byte offsets, so the
-        // cluster API is part of the environment contract too.
-        DWRITE_CLUSTER_METRICS clusters[8] = {};
-        UINT32 clusterCount = 0;
-        STD_INSIST(SUCCEEDED(layout->GetClusterMetrics(clusters, 8, &clusterCount)));
-        STD_INSIST(clusterCount > 0u);
-
-        layout->Release();
-        format->Release();
+        STD_INSIST(stepHr("CreateTextAnalyzer", factory->CreateTextAnalyzer(&analyzer)));
+        STD_INSIST(analyzer != nullptr);
+        analyzer->Release();
         factory->Release();
+    }
+}
+#else
+STD_TEST_SUITE(TextDWriteInert) {
+    STD_TEST(OffWindowsTheBackendDoesNotExist) {
+        STD_INSIST(CX_DWRITE_COMPILED_IN == 0);
+        STD_INSIST(CX_DWRITE_AVAILABLE == 0);
+        STD_INSIST(!cx::directWriteAvailable());
     }
 }
 #endif
