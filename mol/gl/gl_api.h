@@ -119,6 +119,7 @@ namespace cx::gl {
         void (*Clear)(GLbitfield) = nullptr;
         void (*ClearColor)(GLfloat, GLfloat, GLfloat, GLfloat) = nullptr;
         void (*DrawElements)(GLenum, GLsizei, GLenum, const void*) = nullptr;
+        void (*Finish)() = nullptr;
         GLenum (*GetError)() = nullptr;
         const GLubyte* (*GetString)(GLenum) = nullptr;
         void (*GetIntegerv)(GLenum, GLint*) = nullptr;

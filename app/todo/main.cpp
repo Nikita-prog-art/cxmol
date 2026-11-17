@@ -21,7 +21,10 @@
 // It flushes one summary line and exits non-zero when p95 exceeds the M1 gate
 // (4000 us) or the row-view pool exceeds the visible window + 2.
 
+#include <cstring>
+
 #include <app/todo/todo_bench.h>
+#include <app/todo/todo_gl.h>
 #include <app/todo/todo_harness.h>
 
 #include <mol/host/headless.h>
@@ -194,19 +197,13 @@ namespace {
         return 0;
     }
 
-    int runBench(bool fourK) {
-        TodoBenchConfig config{};
-        if (fourK) {
-            config.canvas = cx::Size{3840.0f, 2160.0f};
-            config.budgetUs = 16600;
-        }
-        const TodoBenchResult result = runTodoBench(config);
-
+    void printBenchResult(char const* renderer, const TodoBenchResult& result) {
         printf(
-            "todo bench ok renderer=cpu canvas=%ux%u rows=%u steps=%u frames=%llu p50_us=%llu p95_us=%llu max_us=%llu "
+            "todo bench ok renderer=%s canvas=%ux%u rows=%u steps=%u frames=%llu p50_us=%llu p95_us=%llu max_us=%llu "
             "arrange_p50_us=%llu arrange_p95_us=%llu paint_p50_us=%llu paint_p95_us=%llu "
             "raster_p50_us=%llu raster_p95_us=%llu raster_max_us=%llu rows_painted=%u rows_visible=%u rows_created=%u "
             "draw_commands=%u scroll_offset=%llu content_height=%llu\n",
+            renderer,
             result.canvasWidth,
             result.canvasHeight,
             result.rows,
@@ -229,13 +226,178 @@ namespace {
             static_cast<unsigned long long>(result.scrollOffset),
             static_cast<unsigned long long>(result.contentHeight)
         );
+    }
+
+    bool reportBench(char const* renderer, const TodoBenchResult& result) {
+        printBenchResult(renderer, result);
 
         if (!todo_bench_detail::passed(result)) {
-            fprintf(stderr, "todo: bench gate failed: p95=%llu us (limit %llu), frames=%llu/%u, rows_created=%u, rows_visible=%u\n", static_cast<unsigned long long>(result.p95Us), static_cast<unsigned long long>(result.budgetUs), static_cast<unsigned long long>(result.frames), result.steps, result.rowsCreated, result.rowsVisible);
+            fprintf(
+                stderr,
+                "todo: bench gate failed (renderer=%s): p95=%llu us (limit %llu), frames=%llu/%u, rows_created=%u, rows_visible=%u\n",
+                renderer,
+                static_cast<unsigned long long>(result.p95Us),
+                static_cast<unsigned long long>(result.budgetUs),
+                static_cast<unsigned long long>(result.frames),
+                result.steps,
+                result.rowsCreated,
+                result.rowsVisible
+            );
+            return false;
+        }
+
+        return true;
+    }
+
+#if CX_EGL_SURFACE_COMPILED_IN
+    void glBenchPresent(void* ctx, cx::DrawList const& list, cx::Canvas&) {
+        auto* target = static_cast<todo_gl::GlTarget*>(ctx);
+
+        target->draw(list);
+        target->finish();
+    }
+#endif
+
+    int runBench(bool fourK) {
+        TodoBenchConfig config{};
+
+        if (fourK) {
+            config.canvas = cx::Size{3840.0f, 2160.0f};
+            config.budgetUs = 16600;
+        }
+
+        int status = 0;
+
+        if (!reportBench("cpu", runTodoBench(config))) {
+            status = 1;
+        }
+
+#if CX_EGL_SURFACE_COMPILED_IN
+        if (status == 0 && fourK) {
+            todo_gl::GlTarget target;
+            const i32 width = static_cast<i32>(config.canvas.w);
+            const i32 height = static_cast<i32>(config.canvas.h);
+            if (!target.init(width, height)) {
+                fprintf(stderr, "todo: gl target init failed for the benchmark\n");
+                return 1;
+            }
+            target.renderer.setTextBackend(&cx::bricksTextBackend());
+
+            // llvmpipe is a software rasterizer: 4K fill on the CPU has a
+            // different budget than a real GPU, which is covered by the Win32+GL
+            // cross-check. Gate software GL at 60 fps of 25 ms, hardware at 16.6.
+            TodoBenchConfig glConfig = config;
+            const bool software = stl::StringView(target.surface.rendererString()).search(u8"llvmpipe") != nullptr;
+            if (software) {
+                glConfig.budgetUs = 25000;
+            }
+
+            const TodoBenchResult glResult = runTodoBench(glConfig, TodoBenchPresenter{&glBenchPresent, &target});
+            if (!reportBench("gl", glResult)) {
+                status = 1;
+            }
+        }
+#endif
+
+        return status;
+    }
+
+    int runCompare() {
+#if CX_EGL_SURFACE_COMPILED_IN
+        constexpr i32 width = 800;
+        constexpr i32 height = 600;
+        const cx::Size size{static_cast<float>(width), static_cast<float>(height)};
+
+        TodoHarness harness(size, 20);
+
+        for (u32 i = 0; i < 20u; ++i) {
+            u8 text[24];
+            const int length = snprintf(reinterpret_cast<char*>(text), sizeof(text), "item %u", static_cast<unsigned>(i));
+
+            harness.model().add(cx::StringView(text, static_cast<size_t>(length)));
+            if (i % 3u == 0u) {
+                harness.model().toggle(i);
+            }
+        }
+
+        harness.viewRoot().invalidate();
+        harness.pump();
+        harness.arrange();
+
+        cx::DrawList& list = harness.lastFrame();
+        harness.viewRoot().invalidate();
+        list.clear();
+        harness.viewRoot().paint(list);
+
+        cx::Canvas canvas = harness.canvas();
+        std::memset(canvas.pixels, 0, static_cast<size_t>(canvas.stride) * static_cast<size_t>(canvas.height));
+        cx::rasterize(list, canvas, &cx::bricksTextBackend());
+
+        todo_gl::GlTarget target;
+        if (!target.init(width, height)) {
+            fprintf(stderr, "todo: --compare could not create the GL target\n");
+            return 1;
+        }
+        target.renderer.setTextBackend(&cx::bricksTextBackend());
+        target.clear(cx::rgb(0, 0, 0));
+        target.draw(list);
+        target.finish();
+        if (!target.read()) {
+            fprintf(stderr, "todo: --compare could not read the GL framebuffer\n");
+            return 1;
+        }
+
+        double sum = 0.0;
+        size_t differing = 0;
+        const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+
+        for (i32 y = 0; y < height; ++y) {
+            const u8* row = canvas.row(y);
+
+            for (i32 x = 0; x < width; ++x) {
+                const u8* cpu = row + static_cast<size_t>(x) * 4u;
+                const cx::Color gl = target.pixel(x, y);
+                const int dr = static_cast<int>(cpu[0]) - static_cast<int>(gl.r);
+                const int dg = static_cast<int>(cpu[1]) - static_cast<int>(gl.g);
+                const int db = static_cast<int>(cpu[2]) - static_cast<int>(gl.b);
+                const int da = static_cast<int>(cpu[3]) - static_cast<int>(gl.a);
+                const int adr = dr < 0 ? -dr : dr;
+                const int adg = dg < 0 ? -dg : dg;
+                const int adb = db < 0 ? -db : db;
+                const int ada = da < 0 ? -da : da;
+
+                sum += static_cast<double>(adr + adg + adb + ada);
+                if (adr > 32 || adg > 32 || adb > 32 || ada > 32) {
+                    ++differing;
+                }
+            }
+        }
+
+        const double mean = sum / (static_cast<double>(pixels) * 4.0);
+        const double fraction = static_cast<double>(differing) / static_cast<double>(pixels);
+        printf(
+            "todo compare ok renderer=cpu,gl canvas=%dx%d pixels=%zu mean_abs_diff=%.3f diff_fraction=%.4f gl=%s\n",
+            width,
+            height,
+            pixels,
+            mean,
+            fraction,
+            target.surface.versionString()
+        );
+
+        // The CPU rasterizer antialiases with exact area coverage, the GPU with a
+        // one-pixel SDF; glyph edges therefore differ by design. The gate is on
+        // the bulk: near-zero mean error and at most 3% edge pixels beyond 32.
+        if (mean > 4.0 || fraction > 0.03) {
+            fprintf(stderr, "todo: --compare outside tolerance: mean=%.3f (max 4) fraction=%.4f (max 0.03)\n", mean, fraction);
             return 1;
         }
 
         return 0;
+#else
+        fprintf(stderr, "todo: --compare needs a GL build (EGL headers not compiled in)\n");
+        return 2;
+#endif
     }
 
     // Interactive window: the same scene as the headless check, real font, a
@@ -320,6 +482,7 @@ int main(int argc, char** argv) {
     bool forceHeadless = false;
     bool bench = false;
     bool bench4k = false;
+    bool compare = false;
 
     for (int i = 1; i < argc; ++i) {
         const stl::StringView arg(argv[i]);
@@ -336,8 +499,12 @@ int main(int argc, char** argv) {
             bench4k = true;
             continue;
         }
+        if (arg == u8"--compare") {
+            compare = true;
+            continue;
+        }
 
-        fprintf(stderr, "todo: unknown argument (only --headless, --bench and --bench4k are supported)\n");
+        fprintf(stderr, "todo: unknown argument (only --headless, --bench, --bench4k and --compare are supported)\n");
         return 2;
     }
 
@@ -349,6 +516,10 @@ int main(int argc, char** argv) {
 
     if (ttf.valid()) {
         cx::setBricksTextBackend(&ttf);
+    }
+
+    if (compare) {
+        return runCompare();
     }
 
     if (bench || bench4k) {

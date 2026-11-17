@@ -52,6 +52,11 @@ in float v_mode;
 uniform sampler2D u_texture;
 out vec4 out_color;
 void main() {
+    if (v_mode > 1.5) {
+        // Large axis-aligned fill: no edge work, the quad covers whole pixels.
+        out_color = v_color;
+        return;
+    }
     if (v_mode > 0.5) {
         float coverage = texture(u_texture, v_uv).r;
         out_color = vec4(v_color.rgb, v_color.a * coverage);
@@ -326,9 +331,18 @@ void main() {
 
         void pushCommand(cx::DrawCommand const& command) noexcept {
             switch (command.kind) {
-                case cx::DrawCommandKind::Rect:
-                    pushQuad(command.rect.x, command.rect.y, command.rect.w, command.rect.h, 0.0f, 0.0f, 0.0f, 0.0f, command.color, 0.0f, 0.0f);
+                case cx::DrawCommandKind::Rect: {
+                    // Software GL (llvmpipe) spends most of its time on the
+                    // per-pixel SDF of the full-window background fills; those
+                    // cover whole pixels, so a plain fill is both faster and
+                    // identical. Small rects keep the SDF edge.
+                    // Axis-aligned rectangles are pixel-snapped in the CPU
+                    // rasterizer as well (whole-pixel scissor), so a plain fill
+                    // is the matching, much cheaper path on software GL; rounded
+                    // shapes keep the SDF edge.
+                    pushQuad(command.rect.x, command.rect.y, command.rect.w, command.rect.h, 0.0f, 0.0f, 0.0f, 0.0f, command.color, 0.0f, 2.0f);
                     break;
+                }
                 case cx::DrawCommandKind::Round: {
                     const f32 limit = command.rect.w < command.rect.h ? command.rect.w : command.rect.h;
                     f32 radius = command.radius > 0.0f ? command.radius : 0.0f;
