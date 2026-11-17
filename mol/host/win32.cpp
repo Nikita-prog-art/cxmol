@@ -302,6 +302,21 @@ namespace cx {
                 out[len] = 0;
             }
         }
+
+        // BMP headers are little-endian regardless of the host; the Windows
+        // target is little-endian too, but writing bytes keeps the file
+        // independent of struct packing.
+        void putLittleU16(u8* out, u16 value) noexcept {
+            out[0] = (u8)(value & 0xffu);
+            out[1] = (u8)((value >> 8) & 0xffu);
+        }
+
+        void putLittleU32(u8* out, u32 value) noexcept {
+            out[0] = (u8)(value & 0xffu);
+            out[1] = (u8)((value >> 8) & 0xffu);
+            out[2] = (u8)((value >> 16) & 0xffu);
+            out[3] = (u8)((value >> 24) & 0xffu);
+        }
     }
 
     struct Win32Host::Impl {
@@ -354,6 +369,7 @@ namespace cx {
         void emit(Event const& event) noexcept;
         void emitResize();
         void blit(HDC dc);
+        bool blitTo(HDC dc, i32 width, i32 height);
         void paint();
         bool ensureDib(i32 width, i32 height);
         void deleteDib();
@@ -437,6 +453,25 @@ namespace cx {
         emit(event);
     }
 
+    bool Win32Host::Impl::blitTo(HDC dc, i32 width, i32 height) {
+        if (!dc || !memDc || !dib || width <= 0 || height <= 0) {
+            return false;
+        }
+
+        if (dibWidth == width && dibHeight == height) {
+            return BitBlt(dc, 0, 0, width, height, memDc, 0, 0, SRCCOPY) != FALSE;
+        }
+
+        // The canvas is size() logical pixels; the window is dpiScale() times
+        // larger. Scale only in that case, so the 100% path stays a pure
+        // BitBlt and wave 2 can add partial copies without touching the scale
+        // branch.
+        SetStretchBltMode(dc, COLORONCOLOR);
+        SetBrushOrgEx(dc, 0, 0, nullptr);
+
+        return StretchBlt(dc, 0, 0, width, height, memDc, 0, 0, dibWidth, dibHeight, SRCCOPY) != FALSE;
+    }
+
     void Win32Host::Impl::blit(HDC dc) {
         if (!dc || !memDc || !dib) {
             return;
@@ -448,25 +483,7 @@ namespace cx {
             return;
         }
 
-        int width = rect.right - rect.left;
-        int height = rect.bottom - rect.top;
-
-        if (width <= 0 || height <= 0) {
-            return;
-        }
-
-        if (dibWidth == width && dibHeight == height) {
-            BitBlt(dc, 0, 0, width, height, memDc, 0, 0, SRCCOPY);
-            return;
-        }
-
-        // The canvas is size() logical pixels; the window is dpiScale() times
-        // larger. Scale only in that case, so the 100% path stays a pure
-        // BitBlt and wave 2 can add partial copies without touching the scale
-        // branch.
-        SetStretchBltMode(dc, COLORONCOLOR);
-        SetBrushOrgEx(dc, 0, 0, nullptr);
-        StretchBlt(dc, 0, 0, width, height, memDc, 0, 0, dibWidth, dibHeight, SRCCOPY);
+        blitTo(dc, rect.right - rect.left, rect.bottom - rect.top);
     }
 
     void Win32Host::Impl::paint() {
@@ -1130,6 +1147,192 @@ namespace cx {
 
     Size Win32Host::pixelSize() const noexcept {
         return impl_ ? impl_->pixels : Size{};
+    }
+
+    void Win32Host::show() noexcept {
+        if (!impl_ || !impl_->hwnd || impl_->destroyed) {
+            return;
+        }
+
+        ShowWindow(impl_->hwnd, SW_SHOWNORMAL);
+        UpdateWindow(impl_->hwnd);
+    }
+
+    void Win32Host::showNoActivate() noexcept {
+        if (!impl_ || !impl_->hwnd || impl_->destroyed) {
+            return;
+        }
+
+        ShowWindow(impl_->hwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(impl_->hwnd);
+    }
+
+    Win32Host::Capture Win32Host::captureClientArea(stl::Buffer& rgba, bool preferWindow) noexcept {
+        Capture capture;
+
+        if (!impl_ || !impl_->hwnd || impl_->destroyed || !impl_->windowDc) {
+            return capture;
+        }
+
+        RECT client;
+
+        if (!GetClientRect(impl_->hwnd, &client)) {
+            return capture;
+        }
+
+        const i32 width = client.right - client.left;
+        const i32 height = client.bottom - client.top;
+
+        if (width <= 0 || height <= 0) {
+            return capture;
+        }
+
+        // Scratch top-down 32bpp DIB: GDI readback, then BGRA -> RGBA decode.
+        BITMAPINFO info{};
+
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height; // top-down
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+
+        void* bits = nullptr;
+        HBITMAP scratch = CreateDIBSection(impl_->windowDc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+
+        if (!scratch || !bits) {
+            if (scratch) {
+                DeleteObject(scratch);
+            }
+
+            return capture;
+        }
+
+        HDC scratchDc = CreateCompatibleDC(impl_->windowDc);
+
+        if (!scratchDc) {
+            DeleteObject(scratch);
+            return capture;
+        }
+
+        HGDIOBJ old = SelectObject(scratchDc, scratch);
+        bool copied = false;
+
+        if (preferWindow) {
+            copied = BitBlt(scratchDc, 0, 0, width, height, impl_->windowDc, 0, 0, SRCCOPY) != FALSE;
+            capture.fromWindow = copied;
+        }
+
+        if (!copied) {
+            copied = impl_->blitTo(scratchDc, width, height);
+            capture.fromWindow = false;
+        }
+
+        if (copied) {
+            rgba.zero((size_t)width * (size_t)height * 4u);
+
+            u8* dst = static_cast<u8*>(rgba.mutData());
+            const u8* src = static_cast<const u8*>(bits);
+            const u8* first = src;
+            bool varied = false;
+
+            for (i32 y = 0; y < height; ++y) {
+                for (i32 x = 0; x < width; ++x) {
+                    dst[0] = src[2];
+                    dst[1] = src[1];
+                    dst[2] = src[0];
+                    dst[3] = src[3];
+
+                    if (!varied && (src[0] != first[0] || src[1] != first[1] || src[2] != first[2])) {
+                        varied = true;
+                    }
+
+                    dst += 4;
+                    src += 4;
+                }
+            }
+
+            capture.canvas = Canvas{width, height, width * 4, static_cast<u8*>(rgba.mutData())};
+            capture.varied = varied;
+        }
+
+        SelectObject(scratchDc, old);
+        DeleteDC(scratchDc);
+        DeleteObject(scratch);
+
+        return capture;
+    }
+
+    bool Win32Host::writeBmp(stl::StringView utf8Path, Canvas const& canvas) noexcept {
+        if (utf8Path.empty() || canvas.empty()) {
+            return false;
+        }
+
+        wchar_t path[1024];
+        const int length = MultiByteToWideChar(CP_UTF8, 0, (char const*)utf8Path.data(), (int)utf8Path.length(), path, 1023);
+
+        if (length <= 0) {
+            return false;
+        }
+
+        path[length] = 0;
+
+        const i32 width = canvas.width;
+        const i32 height = canvas.height;
+        const u32 rowBytes = (u32)width * 3u;
+        const u32 stride = (rowBytes + 3u) & ~3u;
+        const u32 imageBytes = stride * (u32)height;
+        const u32 fileBytes = 54u + imageBytes;
+
+        u8 header[54] = {};
+
+        header[0] = (u8)'B';
+        header[1] = (u8)'M';
+        putLittleU32(header + 2, fileBytes);
+        putLittleU32(header + 10, 54u);          // pixel data offset
+        putLittleU32(header + 14, 40u);          // BITMAPINFOHEADER
+        putLittleU32(header + 18, (u32)width);
+        putLittleU32(header + 22, (u32)height);  // positive: bottom-up rows
+        putLittleU16(header + 26, 1u);           // planes
+        putLittleU16(header + 28, 24u);          // bits per pixel
+        putLittleU32(header + 34, imageBytes);
+        putLittleU32(header + 38, 2835u);        // 72 dpi
+        putLittleU32(header + 42, 2835u);
+
+        HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+        if (file == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+
+        DWORD written = 0;
+        bool ok = WriteFile(file, header, 54, &written, nullptr) != FALSE && written == 54u;
+
+        stl::Buffer row;
+
+        row.zero(stride);
+
+        for (i32 y = height - 1; ok && y >= 0; --y) {
+            u8* out = static_cast<u8*>(row.mutData());
+            const u8* src = canvas.row(y);
+
+            for (i32 x = 0; x < width; ++x) {
+                out[(size_t)x * 3u + 0u] = src[2];
+                out[(size_t)x * 3u + 1u] = src[1];
+                out[(size_t)x * 3u + 2u] = src[0];
+                src += 4;
+            }
+
+            ok = WriteFile(file, out, stride, &written, nullptr) != FALSE && written == stride;
+        }
+
+        CloseHandle(file);
+
+        if (!ok) {
+            DeleteFileW(path);
+        }
+
+        return ok;
     }
 
     f32 Win32Host::dpiScale() const noexcept {
