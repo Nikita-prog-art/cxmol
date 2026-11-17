@@ -129,6 +129,22 @@ say "todo bench (2560x1440, 10k rows, virtualized, p95 <= 4.5 ms)"
 fi
 
 if [ -x ./todo ]; then
+    say "todo pango bench (2560x1440, shaping cache, p95 <= 4.5 ms)"
+    pango_bench=$(./todo --text=pango --bench) || fail "todo --text=pango --bench exited non-zero (budget or virtualization violation)"
+    pb() {
+        printf '%s\n' "$pango_bench" | sed -n "s/.* $1=\([0-9-]*\).*/\1/p" | tail -1
+    }
+    pango_p95=$(pb p95_us)
+    [ -n "$pango_p95" ] && [ "$pango_p95" -le 4500 ] || fail "todo pango bench p95 ${pango_p95:-?} us exceeds 4500 us"
+    pango_painted=$(pb rows_painted)
+    pango_visible=$(pb rows_visible)
+    pango_created=$(pb rows_created)
+    [ "$pango_painted" -le $((pango_visible + 2)) ] || fail "todo pango bench paints $pango_painted rows for $pango_visible visible"
+    [ "$pango_created" -le $((pango_visible + 2)) ] || fail "todo pango bench created $pango_created row views for $pango_visible visible"
+    say "ok: $(printf '%s' "$pango_bench" | sed 's/^todo bench ok //')"
+fi
+
+if [ -x ./todo ]; then
     say "todo bench4k (3840x2160, 60 fps gate: p95 <= 16.6 ms per renderer)"
     bench4k=$(./todo --bench4k) || fail "todo --bench4k exited non-zero"
     printf '%s\n' "$bench4k" | grep -q 'todo bench ok' || fail "todo --bench4k printed no result"
