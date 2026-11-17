@@ -27,7 +27,7 @@ three separable tracks; gates stay `./dev/accept.sh` → `M0 ACCEPTED` /
   A field/button distinction (name vs value) needs a second virtual and is
   deferred with the UIA/AT-SPI adapters.
 
-## 8. Platform text backends (compile-time, not testable here)
+## 8. Platform text backends (DirectWrite testable via WSL interop)
 
 - `mol/text/dwrite` (Windows): `DirectWriteTextBackend` behind `_WIN32` +
   `__has_include(<dwrite.h>)`, using `IDWriteTextAnalyzer`/`IDWriteTextLayout`
@@ -39,6 +39,13 @@ three separable tracks; gates stay `./dev/accept.sh` → `M0 ACCEPTED` /
 - Both must compile only on their platform, keep `mol/text/text.h` untouched,
   and land with a unit test that is `#if`-guarded to that platform plus a native
   "guard is inert" test (the class does not exist / `available()` false).
+- Environment facts (verified): the nix mingw-w64 headers ship `dwrite.h`
+  (`mingw_w64-headers-14.0.0`), and `dev/win.sh` runs `test.exe` natively through
+  WSL interop, so the DirectWrite backend can be shaped/rasterized **and tested
+  in the cross `.exe`**, not merely compiled. CoreText stays macOS-only.
+  `/mnt/c` has Qt 5.12.12 (not Qt6) plus MSVC 18 and Windows Kits 10, so a
+  Qt5 embedding adapter and a native-MSVC Windows build are also possible
+  without new downloads.
 - No new dependencies in `build.py` for other platforms; Windows links
   `dwrite`/`d2d1` only in the Windows branch, macOS frameworks only on macOS.
 
