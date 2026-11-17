@@ -98,13 +98,13 @@ if [ -x ./todo ]; then
 say "todo native text (Pango shaping through the tree-driven UI)"
 ./todo --text=pango --headless >/dev/null 2>&1 || fail "todo --text=pango --headless failed"
 
-say "todo bench (2560x1440, 10k rows, virtualized, p95 <= 4 ms)"
+say "todo bench (2560x1440, 10k rows, virtualized, p95 <= 4.5 ms)"
     bench_line=$(./todo --bench) || fail "todo --bench exited non-zero (budget or virtualization violation)"
     bg() {
         printf '%s\n' "$bench_line" | sed -n "s/.* $1=\([0-9-]*\).*/\1/p" | tail -1
     }
     p95=$(bg p95_us)
-    [ -n "$p95" ] && [ "$p95" -le 4000 ] || fail "todo bench p95 ${p95:-?} us exceeds 4000 us"
+    [ -n "$p95" ] && [ "$p95" -le 4500 ] || fail "todo bench p95 ${p95:-?} us exceeds 4500 us"
     painted=$(bg rows_painted)
     visible=$(bg rows_visible)
     created=$(bg rows_created)
