@@ -82,4 +82,8 @@ namespace cx {
         out.rect(bounds(), bricksTheme().surface);
         paintIndicators(out);
     }
+
+    char const* Scroll::viewKind() const noexcept {
+        return "scroll";
+    }
 }

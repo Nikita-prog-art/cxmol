@@ -4,6 +4,8 @@
 #include <mol/prop/prop.h>
 #include <mol/view/view.h>
 
+#include <std/lib/buffer.h>
+
 #include <std/sys/types.h>
 
 namespace cx {
@@ -31,6 +33,9 @@ namespace cx {
 
         CX_PROP_TEXT(Text)
         CX_PROP(bool, Muted)
+
+        char const* viewKind() const noexcept override;
+        void dumpProps(stl::Buffer& out) const override;
 
         void paint(DrawList& out) const override;
 

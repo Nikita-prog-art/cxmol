@@ -194,4 +194,22 @@ namespace cx {
 
         visible_ = needed;
     }
+
+    char const* ListRow::viewKind() const noexcept {
+        return "list-row";
+    }
+
+    void ListRow::dumpProps(stl::Buffer& out) const {
+        dumpIntProp(out, u8"row", static_cast<u64>(rowIndex_));
+    }
+
+    char const* List::viewKind() const noexcept {
+        return "list";
+    }
+
+    void List::dumpProps(stl::Buffer& out) const {
+        dumpIntProp(out, u8"rows", static_cast<u64>(rowCount()));
+        out.append(u8" ", 1);
+        dumpNumberProp(out, u8"rowHeight", RowHeight());
+    }
 }

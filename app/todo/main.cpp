@@ -7,7 +7,11 @@
 //                       window can be created, otherwise the headless
 //                       self-check;
 //   ./todo --headless   always the headless self-check, no display needed;
-//   ./todo --bench      the 10k-row scroll benchmark (2560x1440, no window).
+//   ./todo --bench      the 10k-row scroll benchmark (2560x1440, no window);
+//   ./todo --theme=K    K is `light` (default) or `dark`; applies to every mode;
+//   ./todo --inspector  arrange the default scene and print its view-tree dump
+//                       (no window needed), then exit 0; combines with
+//                       --headless and --theme.
 //
 // The self-check drives one `cx::HeadlessHost`: it focuses the input, types a
 // phrase through Key events, submits with Enter, clicks Add (the draft is
@@ -27,6 +31,7 @@
 #include <app/todo/todo_gl.h>
 #include <app/todo/todo_harness.h>
 
+#include <mol/bricks/theme.h>
 #include <mol/host/headless.h>
 #include <mol/host/host.h>
 #include <mol/host/sdl3.h>
@@ -74,6 +79,22 @@ namespace {
 
     bool withinInteractionBudget(u64 frames) {
         return frames >= 1u && frames <= 2u;
+    }
+
+    // `--inspector`: build the default todo scene, settle it through the
+    // window-less harness (arrange + paint, no host window, no display) and
+    // print the inspector dump of the arranged tree. Exits 0 after the dump.
+    int runInspector() {
+        TodoHarness harness;
+
+        stl::Buffer dump;
+        cx::dumpViewTree(harness.app(), dump);
+
+        if (dump.length() != 0u) {
+            fwrite(dump.data(), 1, dump.length(), stdout);
+        }
+
+        return 0;
     }
 
     int runHeadlessCheck() {
@@ -484,15 +505,37 @@ namespace {
 
 int main(int argc, char** argv) {
     bool forceHeadless = false;
+    bool inspector = false;
     bool bench = false;
     bool bench4k = false;
     bool compare = false;
+    cx::ThemeKind theme = cx::ThemeKind::Light;
 
     for (int i = 1; i < argc; ++i) {
         const stl::StringView arg(argv[i]);
 
         if (arg == u8"--headless") {
             forceHeadless = true;
+            continue;
+        }
+        if (arg == u8"--inspector") {
+            inspector = true;
+            continue;
+        }
+        const stl::StringView themePrefix(u8"--theme=");
+
+        if (arg.startsWith(themePrefix)) {
+            // suffix(n) is the last n bytes, so take everything after the prefix.
+            const stl::StringView value = arg.suffix(arg.length() - themePrefix.length());
+
+            if (value == u8"light") {
+                theme = cx::ThemeKind::Light;
+            } else if (value == u8"dark") {
+                theme = cx::ThemeKind::Dark;
+            } else {
+                fprintf(stderr, "todo: --theme must be light or dark\n");
+                return 2;
+            }
             continue;
         }
         if (arg == u8"--bench") {
@@ -508,9 +551,13 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (only --headless, --bench, --bench4k and --compare are supported)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --bench, --bench4k, --compare)\n");
         return 2;
     }
+
+    // The theme before any tree is built: bricks read the tokens (padding, gap,
+    // text style, colors) while constructing and painting.
+    cx::setTheme(theme);
 
     // The real font when this build and host have SDL_ttf; the deterministic
     // stub otherwise (a missing font file also keeps the stub). This must happen
@@ -520,6 +567,10 @@ int main(int argc, char** argv) {
 
     if (ttf.valid()) {
         cx::setBricksTextBackend(&ttf);
+    }
+
+    if (inspector) {
+        return runInspector();
     }
 
     if (compare) {

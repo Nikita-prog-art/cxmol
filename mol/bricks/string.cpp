@@ -153,4 +153,14 @@ namespace cx {
 
         out.rect(Rect{caretX, origin.y - metrics.ascent + 2.0f, 1.0f, caretHeight > 0.0f ? caretHeight : 0.0f}, theme.text);
     }
+
+    char const* String::viewKind() const noexcept {
+        return "string";
+    }
+
+    void String::dumpProps(stl::Buffer& out) const {
+        dumpTextProp(out, u8"value", Value());
+        out.append(u8" ", 1);
+        dumpTextProp(out, u8"hint", Hint());
+    }
 }
