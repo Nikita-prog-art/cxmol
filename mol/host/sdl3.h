@@ -3,6 +3,10 @@
 #include <mol/host/host.h>
 
 namespace cx {
+    namespace gl {
+        class GlSurface;
+    }
+
 #if __has_include(<SDL3/SDL.h>)
     inline constexpr bool sdl3Compiled = true;
 #else
@@ -36,6 +40,15 @@ namespace cx {
         bool poll(Event& event) override;
         bool wait(u64 deadlineUs) override;
         void present(Canvas const& canvas) override;
+
+        // M3: an interactive GL path on this host's window. enableGl() creates a
+        // GLES 3.0 (fallback 3.3 core) context, makes it current and returns a
+        // GlSurface whose framebuffer is the window; failures degrade to false
+        // and the CPU present path keeps working. The surface is owned by the
+        // host and lives until destruction.
+        bool enableGl() noexcept;
+        gl::GlSurface* glSurface() noexcept;
+        bool glReady() const noexcept;
 
         // This backend has no partial blit path: forward to the full present.
         void present(Canvas const& canvas, Damage const& damage) override;

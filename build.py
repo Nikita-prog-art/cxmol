@@ -61,6 +61,7 @@ else:
         pkg_config("egl", required=False),
         pkg_config("glesv2", required=False),
         pkg_config("pango", required=False),
+        pkg_config("pangoft2", required=False),
     ]
 
 

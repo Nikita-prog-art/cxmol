@@ -65,7 +65,7 @@ namespace cx {
         if (context_ != nullptr) {
             SDL_GL_DestroyContext(static_cast<SDL_GLContext>(context_));
         }
-        if (window_ != nullptr) {
+        if (ownsWindow_ && window_ != nullptr) {
             SDL_DestroyWindow(static_cast<SDL_Window*>(window_));
         }
     }
@@ -106,6 +106,7 @@ namespace cx {
 
         window_ = window;
         context_ = context;
+        ownsWindow_ = true;
 
         if (!gl::ensureLoaded(&sdlProc)) {
             return false;
@@ -132,8 +133,45 @@ namespace cx {
         return true;
     }
 
+    bool Sdl3GlSurface::initFromWindow(void* window, i32 width, i32 height) noexcept {
+        if (window == nullptr || width <= 0 || height <= 0) {
+            return false;
+        }
+
+        SDL_Window* sdlWindow = static_cast<SDL_Window*>(window);
+        setEs30Profile();
+        SDL_GLContext context = SDL_GL_CreateContext(sdlWindow);
+        if (context == nullptr) {
+            setCore33Profile();
+            context = SDL_GL_CreateContext(sdlWindow);
+        }
+        if (context == nullptr) {
+            return false;
+        }
+        if (!SDL_GL_MakeCurrent(sdlWindow, context)) {
+            SDL_GL_DestroyContext(context);
+
+            return false;
+        }
+
+        window_ = window;
+        context_ = context;
+        ownsWindow_ = false;
+
+        if (!gl::ensureLoaded(&sdlProc)) {
+            return false;
+        }
+
+        width_ = width;
+        height_ = height;
+        version_ = reinterpret_cast<const char*>(gl::api().GetString(gl::Version));
+        renderer_ = reinterpret_cast<const char*>(gl::api().GetString(gl::Renderer));
+
+        return true;
+    }
+
     bool Sdl3GlSurface::valid() const noexcept {
-        return context_ != nullptr && fbo_ != 0u;
+        return context_ != nullptr;
     }
 
     bool Sdl3GlSurface::makeCurrent() {
