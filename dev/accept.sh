@@ -75,9 +75,42 @@ if [ -x tools/molc/selftest.sh ]; then
     bash tools/molc/selftest.sh >/dev/null 2>&1 || fail "molc selftest failed"
 fi
 
+if [ -x ./todo ]; then
+    say "todo headless self-check (tree-driven UI, model mutations, idle)"
+    todo_line=$(./todo --headless) || fail "todo --headless exited non-zero"
+    tg() {
+        printf '%s\n' "$todo_line" | sed -n "s/.* $1=\([0-9-]*\).*/\1/p" | tail -1
+    }
+    [ "$(tg rows)" -ge 1 ] || fail "todo: add did not create a row"
+    [ "$(tg deleted)" -ge 1 ] || fail "todo: delete did not remove a row"
+    [ "$(tg pool_alloc_delta)" = 0 ] || fail "todo: interaction allocated pool blocks"
+    [ "$(tg idle_frames)" = 0 ] || fail "todo: idle frames must be 0, got $(tg idle_frames)"
+    [ "$(tg idle_actions)" = 0 ] || fail "todo: idle actions must be 0"
+    [ "$(tg idle_pool_alloc_delta)" = 0 ] || fail "todo: idle allocated pool blocks"
+    for step in focus type submit add toggle delete; do
+        frames=$(tg "${step}_frames")
+        [ "$frames" -ge 1 ] && [ "$frames" -le 2 ] || fail "todo: ${step} took $frames frames (want 1..2)"
+    done
+
+    say "todo bench (2560x1440, 10k rows, virtualized, p95 <= 4 ms)"
+    bench_line=$(./todo --bench) || fail "todo --bench exited non-zero (budget or virtualization violation)"
+    bg() {
+        printf '%s\n' "$bench_line" | sed -n "s/.* $1=\([0-9-]*\).*/\1/p" | tail -1
+    }
+    p95=$(bg p95_us)
+    [ -n "$p95" ] && [ "$p95" -le 4000 ] || fail "todo bench p95 ${p95:-?} us exceeds 4000 us"
+    painted=$(bg rows_painted)
+    visible=$(bg rows_visible)
+    created=$(bg rows_created)
+    [ "$painted" -le $((visible + 2)) ] || fail "todo bench paints $painted rows for $visible visible"
+    [ "$created" -le $((visible + 2)) ] || fail "todo bench created $created row views for $visible visible"
+    say "ok: $(printf '%s' "$bench_line" | sed 's/^todo bench ok //')"
+fi
+
 if [ "${CX_CROSS:-0}" = 1 ]; then
     say "Windows cross build and native .exe run"
     ./dev/win.sh >/dev/null 2>&1 || fail "cross-build gate failed"
 fi
 
 say "M0 ACCEPTED"
+say "M1 ACCEPTED"
