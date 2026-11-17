@@ -1,5 +1,6 @@
 #include <mol/a11y/atspi.h>
 
+#include <mol/a11y/events.h>
 #include <mol/a11y/snapshot.h>
 
 #include <std/lib/buffer.h>
@@ -84,7 +85,7 @@ namespace cx {
                 result = result | AtspiInterfaces::Action;
                 break;
             case A11yRole::TextField:
-                result = result | AtspiInterfaces::Text;
+                result = result | AtspiInterfaces::Text | AtspiInterfaces::EditableText;
                 break;
             default:
                 break;
@@ -93,8 +94,12 @@ namespace cx {
         return result;
     }
 
-    AtspiState atspiStateOf(A11yRole role, bool focused) noexcept {
-        AtspiState state = AtspiState::Enabled | AtspiState::Sensitive | AtspiState::Showing | AtspiState::Visible;
+    AtspiState atspiStateOf(A11yRole role, bool focused, bool enabled) noexcept {
+        AtspiState state = AtspiState::Showing | AtspiState::Visible;
+
+        if (enabled) {
+            state = state | AtspiState::Enabled | AtspiState::Sensitive;
+        }
 
         if (focused) {
             state = state | AtspiState::Focused;
@@ -103,7 +108,9 @@ namespace cx {
         switch (role) {
             case A11yRole::Button:
             case A11yRole::TextField:
-                state = state | AtspiState::Focusable;
+                if (enabled) {
+                    state = state | AtspiState::Focusable;
+                }
 
                 if (role == A11yRole::TextField) {
                     state = state | AtspiState::Editable | AtspiState::SingleLine;
@@ -138,6 +145,8 @@ namespace cx {
         constexpr char const* componentIface = "org.a11y.atspi.Component";
         constexpr char const* actionIface = "org.a11y.atspi.Action";
         constexpr char const* textIface = "org.a11y.atspi.Text";
+        constexpr char const* editableTextIface = "org.a11y.atspi.EditableText";
+        constexpr char const* eventObjectIface = "org.a11y.atspi.Event.Object";
         constexpr char const* applicationIface = "org.a11y.atspi.Application";
         constexpr char const* socketIface = "org.a11y.atspi.Socket";
         constexpr char const* propertiesIface = "org.freedesktop.DBus.Properties";
@@ -154,6 +163,10 @@ namespace cx {
         constexpr u32 layerWidget = 1u;
 
         constexpr u32 appRootNode = 0xFFFFFFFEu;
+
+        // Longest accessible write accepted from a client (EditableText); longer
+        // requests are truncated on a code point boundary, like names.
+        constexpr u32 editMaxText = 1024u;
 
         i32 roundToI32(f32 value) noexcept {
             if (!(value > -1.0e9f && value < 1.0e9f)) {
@@ -408,7 +421,13 @@ namespace cx {
         DBusConnection* conn = nullptr;
         std::mutex mutex;
 
+        // `snapshot` is what clients read; `next` is the freshly built copy and
+        // `previous` the last published one, kept only to diff events.
         A11ySnapshot snapshot;
+        A11ySnapshot next;
+        A11ySnapshot previous;
+        A11yEventList events;
+        bool hasSnapshot = false;
         stl::Buffer scratch;
 
         char busAddress[512]{};
@@ -425,6 +444,13 @@ namespace cx {
         std::atomic<bool> stopRequested{false};
         std::atomic<u64> handled{0};
         std::atomic<View const*> pendingAction{nullptr};
+        std::atomic<View const*> pendingFocus{nullptr};
+        std::atomic<View const*> pendingEdit{nullptr};
+
+        // Accessible writes carry text, so the queue has one fixed slot under
+        // its own mutex; a burst coalesces to the latest request.
+        std::mutex editMutex;
+        char editText[editMaxText]{};
 
         std::thread dispatcher;
         bool dispatcherStarted = false;
@@ -434,6 +460,7 @@ namespace cx {
         AtspiRole wireRole(u32 node) const noexcept;
         Rect boundsOf(u32 node) const noexcept;
         stl::StringView nameOf(u32 node) const noexcept;
+        stl::StringView valueOf(u32 node) const noexcept;
         u32 childCountOf(u32 node) const noexcept;
         u32 childAt(u32 node, u32 slot) const noexcept;
         u32 parentOf(u32 node) const noexcept;
@@ -445,11 +472,22 @@ namespace cx {
         void dispatchComponent(DBusConnection* connection, DBusMessage* call, u32 node, char const* member);
         void dispatchAction(DBusConnection* connection, DBusMessage* call, u32 node, char const* member);
         void dispatchText(DBusConnection* connection, DBusMessage* call, u32 node, char const* member);
+        void dispatchEditableText(DBusConnection* connection, DBusMessage* call, u32 node, char const* member);
         void dispatchApplication(DBusConnection* connection, DBusMessage* call, char const* member);
         void dispatchProperties(DBusConnection* connection, DBusMessage* call, u32 node, char const* member);
         void dispatchIntrospect(DBusConnection* connection, DBusMessage* call, u32 node);
         bool appendProperty(DBusMessageIter* iter, char const* interface, char const* property, u32 node);
+        bool focusable(u32 node) const noexcept;
         void enqueueAction(u32 node) noexcept;
+        void enqueueFocus(u32 node) noexcept;
+        void enqueueEdit(u32 node, char const* text) noexcept;
+
+        // Signal emitters. `node` is a snapshot index (or a11yNoNode for a null
+        // reference); they run on the app thread from publish(), never from a
+        // client thread.
+        void emitEventString(char const* member, u32 node, char const* detail, i32 arg1, i32 arg2, char const* text, u32 nodeCount) noexcept;
+        void emitEventRef(char const* member, u32 node, char const* detail, i32 arg1, i32 arg2, u32 child, u32 nodeCount) noexcept;
+        void emitEvents(A11yEventList const& events, A11ySnapshot const& before, A11ySnapshot const& after) noexcept;
 
         static u32 pumpMessages(Impl& impl, u32 maxMessages, i32 waitMs) noexcept;
         static DBusHandlerResult filter(DBusConnection* connection, DBusMessage* message, void* data) noexcept;
@@ -611,6 +649,7 @@ namespace cx {
                 {AtspiInterfaces::Component, componentIface},
                 {AtspiInterfaces::Action, actionIface},
                 {AtspiInterfaces::Text, textIface},
+                {AtspiInterfaces::EditableText, editableTextIface},
                 {AtspiInterfaces::Application, applicationIface},
             };
 
@@ -722,10 +761,18 @@ namespace cx {
         return snapshot.nameOf(node);
     }
 
+    stl::StringView AtspiProvider::Impl::valueOf(u32 node) const noexcept {
+        if (node == appRootNode) {
+            return stl::StringView();
+        }
+
+        return snapshot.valueOf(node);
+    }
+
     stl::StringView AtspiProvider::Impl::textOf(u32 node) const noexcept {
-        // The mirror has one text channel (M3c), so a text field's Text content
-        // is the same text that names it.
-        return nameOf(node);
+        // Text content is the value channel; the name (the entry's hint) stays
+        // separate since M5b, so typing no longer changes Accessible.Name.
+        return valueOf(node);
     }
 
     u32 AtspiProvider::Impl::childCountOf(u32 node) const noexcept {
@@ -763,7 +810,18 @@ namespace cx {
     }
 
     bool AtspiProvider::Impl::actionable(u32 node) const noexcept {
-        return node != appRootNode && node < snapshot.nodeCount && snapshot.nodes[node].role == A11yRole::Button && snapshot.nodes[node].view != nullptr;
+        return node != appRootNode && node < snapshot.nodeCount && snapshot.nodes[node].role == A11yRole::Button
+            && snapshot.nodes[node].enabled && snapshot.nodes[node].view != nullptr;
+    }
+
+    bool AtspiProvider::Impl::focusable(u32 node) const noexcept {
+        if (node == appRootNode || node >= snapshot.nodeCount || !snapshot.nodes[node].enabled) {
+            return false;
+        }
+
+        const A11yRole role = snapshot.nodes[node].role;
+
+        return (role == A11yRole::Button || role == A11yRole::TextField) && snapshot.nodes[node].view != nullptr;
     }
 
     void AtspiProvider::Impl::enqueueAction(u32 node) noexcept {
@@ -773,6 +831,161 @@ namespace cx {
 
         View const* expected = nullptr;
         pendingAction.compare_exchange_strong(expected, snapshot.nodes[node].view);
+    }
+
+    void AtspiProvider::Impl::enqueueFocus(u32 node) noexcept {
+        if (!focusable(node)) {
+            return;
+        }
+
+        View const* expected = nullptr;
+        pendingFocus.compare_exchange_strong(expected, snapshot.nodes[node].view);
+    }
+
+    void AtspiProvider::Impl::enqueueEdit(u32 node, char const* text) noexcept {
+        if (node == appRootNode || node >= snapshot.nodeCount || !snapshot.nodes[node].enabled
+            || snapshot.nodes[node].role != A11yRole::TextField || snapshot.nodes[node].view == nullptr || text == nullptr) {
+            return;
+        }
+
+        std::lock_guard<std::mutex> lock(editMutex);
+        copyName(editText, sizeof(editText), stl::StringView(text));
+
+        View const* expected = nullptr;
+        pendingEdit.compare_exchange_strong(expected, snapshot.nodes[node].view);
+    }
+
+    namespace {
+        // Copies `text` from character offset `charOffset` into a NUL-terminated
+        // buffer, truncating on a code point boundary (event payloads are libdbus
+        // C strings).
+        void copyTextSuffix(char* out, size_t capacity, stl::StringView text, u32 charOffset) noexcept {
+            const u32 byte = textByteOfChar(text, charOffset);
+
+            copyName(out, capacity, stl::StringView(text.data() + byte, text.length() - byte));
+        }
+    }
+
+    void AtspiProvider::Impl::emitEventString(char const* member, u32 node, char const* detail, i32 arg1, i32 arg2, char const* text, u32 nodeCount) noexcept {
+        if (conn == nullptr || node == a11yNoNode || node >= nodeCount) {
+            return;
+        }
+
+        char path[64];
+        snprintf(path, sizeof(path), "%s%u", nodePathPrefix, static_cast<unsigned>(node));
+
+        DBusMessage* signal = dbus_message_new_signal(path, eventObjectIface, member);
+
+        if (signal == nullptr) {
+            return;
+        }
+
+        DBusMessageIter iter;
+        DBusMessageIter variant;
+        dbus_message_iter_init_append(signal, &iter);
+
+        char const* detailWire = detail != nullptr ? detail : "";
+        dbus_int32_t first = arg1;
+        dbus_int32_t second = arg2;
+        dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &detailWire);
+        dbus_message_iter_append_basic(&iter, DBUS_TYPE_INT32, &first);
+        dbus_message_iter_append_basic(&iter, DBUS_TYPE_INT32, &second);
+        dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, "s", &variant);
+        char const* textWire = text != nullptr ? text : "";
+        dbus_message_iter_append_basic(&variant, DBUS_TYPE_STRING, &textWire);
+        dbus_message_iter_close_container(&iter, &variant);
+
+        // The signal's source accessible reference, as libatspi resolves it.
+        appendRef(&iter, uniqueName, node);
+
+        // Queue only: the dispatcher thread's read_write() writes pending
+        // messages on its next wake-up. Flushing here would block the app thread
+        // on the socket whenever the accessibility bus is busy delivering the
+        // previous event to the client.
+        dbus_connection_send(conn, signal, nullptr);
+        dbus_message_unref(signal);
+    }
+
+    void AtspiProvider::Impl::emitEventRef(char const* member, u32 node, char const* detail, i32 arg1, i32 arg2, u32 child, u32 nodeCount) noexcept {
+        if (conn == nullptr || node == a11yNoNode || node >= nodeCount) {
+            return;
+        }
+
+        char path[64];
+        snprintf(path, sizeof(path), "%s%u", nodePathPrefix, static_cast<unsigned>(node));
+
+        DBusMessage* signal = dbus_message_new_signal(path, eventObjectIface, member);
+
+        if (signal == nullptr) {
+            return;
+        }
+
+        DBusMessageIter iter;
+        DBusMessageIter variant;
+        dbus_message_iter_init_append(signal, &iter);
+
+        char const* detailWire = detail != nullptr ? detail : "";
+        dbus_int32_t first = arg1;
+        dbus_int32_t second = arg2;
+        dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &detailWire);
+        dbus_message_iter_append_basic(&iter, DBUS_TYPE_INT32, &first);
+        dbus_message_iter_append_basic(&iter, DBUS_TYPE_INT32, &second);
+        dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, "(so)", &variant);
+
+        // add: the new child; remove: the AT-SPI null reference.
+        appendRef(&variant, uniqueName, child);
+        dbus_message_iter_close_container(&iter, &variant);
+        appendRef(&iter, uniqueName, node);
+
+        dbus_connection_send(conn, signal, nullptr);
+        dbus_connection_flush(conn);
+        dbus_message_unref(signal);
+    }
+
+    void AtspiProvider::Impl::emitEvents(A11yEventList const& events, A11ySnapshot const& before, A11ySnapshot const& after) noexcept {
+        char text[1024];
+        const u32 nodeCount = after.nodeCount;
+
+        for (u32 i = 0; i < events.count; ++i) {
+            const A11yEvent& event = events.items[i];
+
+            switch (event.kind) {
+                case A11yEventKind::FocusLost:
+                    emitEventString("StateChanged", event.node, "focused", 0, 0, "", nodeCount);
+                    break;
+                case A11yEventKind::FocusGained:
+                    emitEventString("StateChanged", event.node, "focused", 1, 0, "", nodeCount);
+                    break;
+                case A11yEventKind::NameChanged:
+                    copyName(text, sizeof(text), after.nameOf(event.node));
+                    emitEventString("PropertyChange", event.node, "accessible-name", 0, 0, text, nodeCount);
+                    break;
+                case A11yEventKind::ValueChanged:
+                    copyName(text, sizeof(text), after.valueOf(event.node));
+                    emitEventString("PropertyChange", event.node, "accessible-value", 0, 0, text, nodeCount);
+                    break;
+                case A11yEventKind::TextInserted:
+                    copyTextSuffix(text, sizeof(text), after.valueOf(event.node), event.offset);
+                    emitEventString("TextChanged", event.node, "insert", static_cast<i32>(event.offset), static_cast<i32>(event.length), text, nodeCount);
+                    break;
+                case A11yEventKind::TextDeleted:
+                    copyTextSuffix(text, sizeof(text), before.valueOf(event.child), event.offset);
+                    emitEventString("TextChanged", event.node, "delete", static_cast<i32>(event.offset), static_cast<i32>(event.length), text, nodeCount);
+                    break;
+                case A11yEventKind::EnabledChanged:
+                    emitEventString("StateChanged", event.node, "enabled", 1, 0, "", nodeCount);
+                    break;
+                case A11yEventKind::DisabledChanged:
+                    emitEventString("StateChanged", event.node, "enabled", 0, 0, "", nodeCount);
+                    break;
+                case A11yEventKind::ChildAdded:
+                    emitEventRef("ChildrenChanged", event.node, "add", static_cast<i32>(event.offset), 0, event.child, nodeCount);
+                    break;
+                case A11yEventKind::ChildRemoved:
+                    emitEventRef("ChildrenChanged", event.node, "remove", static_cast<i32>(event.offset), 0, a11yNoNode, nodeCount);
+                    break;
+            }
+        }
     }
 
     void AtspiProvider::Impl::dispatch(DBusConnection* connection, DBusMessage* call) {
@@ -846,6 +1059,8 @@ namespace cx {
             dispatchAction(connection, call, node, member);
         } else if (strcmp(interface, textIface) == 0) {
             dispatchText(connection, call, node, member);
+        } else if (strcmp(interface, editableTextIface) == 0) {
+            dispatchEditableText(connection, call, node, member);
         } else if (strcmp(interface, applicationIface) == 0) {
             dispatchApplication(connection, call, member);
         } else if (strcmp(interface, socketIface) == 0) {
@@ -969,7 +1184,7 @@ namespace cx {
             if (node == appRootNode) {
                 state = AtspiState::Enabled | AtspiState::Sensitive | AtspiState::Showing | AtspiState::Visible;
             } else {
-                state = atspiStateOf(snapshot.nodes[node].role, snapshot.nodes[node].focused);
+                state = atspiStateOf(snapshot.nodes[node].role, snapshot.nodes[node].focused, snapshot.nodes[node].enabled);
             }
 
             DBusMessage* reply = dbus_message_new_method_return(call);
@@ -1196,9 +1411,17 @@ namespace cx {
         }
 
         if (strcmp(member, "GrabFocus") == 0) {
-            // Focus is app state; the provider reports it but does not move it
-            // (see dev/M4d-a11y.md).
-            sendBool(connection, call, false);
+            // Focus stays app state: queue the target and let the app thread
+            // call View::focus(). Reporting success before the app has drained
+            // it would be a lie, so the reply is true only when it was queued
+            // and the resulting StateChanged event is the observable proof.
+            if (!focusable(node)) {
+                sendBool(connection, call, false);
+                return;
+            }
+
+            enqueueFocus(node);
+            sendBool(connection, call, true);
             return;
         }
 
@@ -1465,6 +1688,50 @@ namespace cx {
             dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "iisv", &array);
             dbus_message_iter_close_container(&iter, &array);
             sendReply(connection, reply);
+            return;
+        }
+
+        sendError(connection, call, DBUS_ERROR_UNKNOWN_METHOD);
+    }
+
+    void AtspiProvider::Impl::dispatchEditableText(DBusConnection* connection, DBusMessage* call, u32 node, char const* member) {
+        const bool writable = node != appRootNode && node < snapshot.nodeCount
+            && snapshot.nodes[node].role == A11yRole::TextField && snapshot.nodes[node].enabled
+            && snapshot.nodes[node].view != nullptr;
+
+        if (strcmp(member, "SetTextContents") == 0) {
+            char const* text = nullptr;
+
+            if (!getStringArgAt(call, 0, text)) {
+                sendError(connection, call, DBUS_ERROR_INVALID_ARGS);
+                return;
+            }
+
+            if (!writable) {
+                sendBool(connection, call, false);
+                return;
+            }
+
+            // Queued for the app thread, which applies it through
+            // View::a11ySetValue(): one ordinary state change, one frame.
+            enqueueEdit(node, text);
+            sendBool(connection, call, true);
+            return;
+        }
+
+        if (strcmp(member, "GetTextContents") == 0) {
+            char buffer[1024];
+            copyName(buffer, sizeof(buffer), valueOf(node));
+            sendString(connection, call, buffer);
+            return;
+        }
+
+        if (strcmp(member, "InsertText") == 0 || strcmp(member, "DeleteText") == 0 || strcmp(member, "CopyText") == 0
+            || strcmp(member, "CutText") == 0 || strcmp(member, "PasteText") == 0 || strcmp(member, "SetAttributes") == 0) {
+            // Only whole-value writes are implemented; partial edits would need
+            // a caret/selection model the mirror does not have (M5b documents
+            // this).
+            sendBool(connection, call, false);
             return;
         }
 
@@ -1812,6 +2079,20 @@ namespace cx {
             "<method name=\"GetCharacterAtOffset\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"out\"/></method>"
             "<method name=\"GetNSelections\"><arg type=\"i\" direction=\"out\"/></method>"
             "</interface>";
+        static char const* const editableTextXml =
+            "<interface name=\"org.a11y.atspi.EditableText\">"
+            "<method name=\"SetTextContents\"><arg type=\"s\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method>"
+            "<method name=\"GetTextContents\"><arg type=\"s\" direction=\"out\"/></method>"
+            "<method name=\"InsertText\"><arg type=\"i\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method>"
+            "<method name=\"DeleteText\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method>"
+            "</interface>";
+        static char const* const eventXml =
+            "<interface name=\"org.a11y.atspi.Event.Object\">"
+            "<signal name=\"StateChanged\"><arg type=\"s\"/><arg type=\"i\"/><arg type=\"i\"/><arg type=\"v\"/><arg type=\"(so)\"/></signal>"
+            "<signal name=\"PropertyChange\"><arg type=\"s\"/><arg type=\"i\"/><arg type=\"i\"/><arg type=\"v\"/><arg type=\"(so)\"/></signal>"
+            "<signal name=\"TextChanged\"><arg type=\"s\"/><arg type=\"i\"/><arg type=\"i\"/><arg type=\"v\"/><arg type=\"(so)\"/></signal>"
+            "<signal name=\"ChildrenChanged\"><arg type=\"s\"/><arg type=\"i\"/><arg type=\"i\"/><arg type=\"v\"/><arg type=\"(so)\"/></signal>"
+            "</interface>";
         static char const* const applicationXml =
             "<interface name=\"org.a11y.atspi.Application\">"
             "<property name=\"ToolkitName\" type=\"s\" access=\"read\"/>"
@@ -1825,12 +2106,14 @@ namespace cx {
             xml,
             sizeof(xml),
             "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">"
-            "<node>%s%s%s%s%s</node>",
+            "<node>%s%s%s%s%s%s%s</node>",
             accessibleXml,
             componentXml,
             hasInterface(interfaces, AtspiInterfaces::Action) ? actionXml : "",
             hasInterface(interfaces, AtspiInterfaces::Text) ? textXml : "",
-            hasInterface(interfaces, AtspiInterfaces::Application) ? applicationXml : ""
+            hasInterface(interfaces, AtspiInterfaces::EditableText) ? editableTextXml : "",
+            hasInterface(interfaces, AtspiInterfaces::Application) ? applicationXml : "",
+            eventXml
         );
 
         sendString(connection, call, xml);
@@ -2045,6 +2328,9 @@ namespace cx {
         impl->socketName[0] = '\0';
         impl->socketPath[0] = '\0';
         impl->busAddress[0] = '\0';
+        impl->hasSnapshot = false;
+        impl->pendingFocus.store(nullptr);
+        impl->pendingEdit.store(nullptr);
         impl->running.store(false);
     }
 
@@ -2085,8 +2371,31 @@ namespace cx {
             return;
         }
 
-        std::lock_guard<std::mutex> lock(impl->mutex);
-        buildA11ySnapshot(root, impl->snapshot, impl->scratch);
+        A11yEventList events;
+        bool hadSnapshot = false;
+
+        {
+            std::lock_guard<std::mutex> lock(impl->mutex);
+            buildA11ySnapshot(root, impl->next, impl->scratch);
+            hadSnapshot = impl->hasSnapshot;
+
+            if (hadSnapshot) {
+                diffA11ySnapshots(impl->previous, impl->next, events);
+            }
+
+            impl->snapshot = impl->next;
+        }
+
+        // Emit without holding the snapshot mutex: a client method call that
+        // dispatches while we flush must not wait on it (and we must not wait
+        // for the dispatcher's connection lock while it waits for the mutex).
+        // The first publish is a baseline, not "everything appeared" events.
+        if (hadSnapshot) {
+            impl->emitEvents(events, impl->previous, impl->snapshot);
+        }
+
+        impl->previous = impl->next;
+        impl->hasSnapshot = true;
     }
 
     bool AtspiProvider::takeAction(View const*& target) noexcept {
@@ -2101,6 +2410,42 @@ namespace cx {
         }
 
         target = pending;
+
+        return true;
+    }
+
+    bool AtspiProvider::takeFocus(View const*& target) noexcept {
+        if (impl_ == nullptr) {
+            return false;
+        }
+
+        View const* pending = impl_->pendingFocus.exchange(nullptr);
+
+        if (pending == nullptr) {
+            return false;
+        }
+
+        target = pending;
+
+        return true;
+    }
+
+    bool AtspiProvider::takeEdit(View const*& target, stl::Buffer& text) noexcept {
+        if (impl_ == nullptr) {
+            return false;
+        }
+
+        std::lock_guard<std::mutex> lock(impl_->editMutex);
+
+        View const* pending = impl_->pendingEdit.exchange(nullptr);
+
+        if (pending == nullptr) {
+            return false;
+        }
+
+        target = pending;
+        text.reset();
+        text.append(impl_->editText, strlen(impl_->editText));
 
         return true;
     }

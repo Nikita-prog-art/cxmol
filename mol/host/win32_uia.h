@@ -11,6 +11,7 @@
 
 #include <mol/paint/geom.h>
 
+#include <std/lib/buffer.h>
 #include <std/sys/types.h>
 
 namespace cx {
@@ -41,6 +42,15 @@ namespace cx {
     // App thread: one queued IInvokeProvider::Invoke target, or null. The caller
     // validates the view against its live tree before acting.
     View const* win32UiaTakeAction(Win32UiaProvider* provider) noexcept;
+
+    // App thread: one queued IRawElementProviderFragment::SetFocus target, or
+    // null. The caller validates the view then calls View::focus().
+    View const* win32UiaTakeFocus(Win32UiaProvider* provider) noexcept;
+
+    // App thread: one queued IValueProvider::SetValue write, or null. `text`
+    // receives the requested UTF-8 value; the caller validates the view then
+    // applies it through View::a11ySetValue().
+    View const* win32UiaTakeEdit(Win32UiaProvider* provider, stl::Buffer& text) noexcept;
 
     // Borrowed IRawElementProviderSimple* for the root node, as void* so this
     // header stays free of the COM headers. Null without a snapshot. Test and
