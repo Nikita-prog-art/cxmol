@@ -5,6 +5,8 @@
 #include <mol/prop/prop.h>
 #include <mol/view/view.h>
 
+#include <std/lib/buffer.h>
+
 #include <std/sys/types.h>
 
 namespace cx {
@@ -27,6 +29,8 @@ namespace cx {
         }
 
         CX_PROP(f32, Gap)
+
+        char const* viewKind() const noexcept override;
 
     protected:
         Size measureContent(Constraints constraints) const override;

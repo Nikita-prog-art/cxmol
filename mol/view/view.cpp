@@ -1,6 +1,7 @@
 #include <mol/view/view.h>
 
 #include <std/dbg/insist.h>
+#include <std/str/fmt.h>
 
 using namespace stl;
 
@@ -1022,5 +1023,198 @@ namespace cx {
         damage_.clear();
         dirty_ = false;
         frameScheduled_ = false;
+    }
+
+    namespace {
+        // The line encoding of dumpViewTree(): literals, base-10 integers,
+        // rounded coordinates and the exact decimal-2 float form of
+        // DrawList::toText(). Everything writes into the caller's buffer, so a
+        // warmed buffer makes a dump allocation-free.
+        void appendLiteral(stl::Buffer& out, StringView text) {
+            out.append(text.data(), text.length());
+        }
+
+        void appendU64(stl::Buffer& out, u64 value) {
+            u8 buffer[20];
+            u8* end = static_cast<u8*>(formatU64Base10(value, buffer));
+
+            out.append(buffer, static_cast<size_t>(end - buffer));
+        }
+
+        void appendI64(stl::Buffer& out, i64 value) {
+            u8 buffer[24];
+            u8* end = static_cast<u8*>(formatI64Base10(value, buffer));
+
+            out.append(buffer, static_cast<size_t>(end - buffer));
+        }
+
+        // Nearest integer, half away from zero. Non-finite coordinates are
+        // clamped instead of undefined: a dump must stay printable.
+        i64 roundedCoordinate(f32 value) {
+            const double asDouble = static_cast<double>(value);
+
+            if (__builtin_isnan(asDouble)) {
+                return 0;
+            }
+            if (asDouble > 9.0e15) {
+                return 9000000000000000ll;
+            }
+            if (asDouble < -9.0e15) {
+                return -9000000000000000ll;
+            }
+
+            return static_cast<i64>(asDouble < 0.0 ? asDouble - 0.5 : asDouble + 0.5);
+        }
+
+        void appendRect(stl::Buffer& out, Rect rect) {
+            appendI64(out, roundedCoordinate(rect.x));
+            appendLiteral(out, u8",");
+            appendI64(out, roundedCoordinate(rect.y));
+            appendLiteral(out, u8",");
+            appendI64(out, roundedCoordinate(rect.w));
+            appendLiteral(out, u8",");
+            appendI64(out, roundedCoordinate(rect.h));
+        }
+
+        void dumpViewLine(View const& view, stl::Buffer& out, u32 depth) {
+            for (u32 level = 0; level < depth; ++level) {
+                appendLiteral(out, u8"  ");
+            }
+
+            appendLiteral(out, StringView(view.viewKind()));
+            appendLiteral(out, u8" bounds=");
+            appendRect(out, view.bounds());
+
+            if (view.arranged()) {
+                appendLiteral(out, u8" arranged");
+            }
+            if (view.dirty()) {
+                appendLiteral(out, u8" dirty");
+            }
+            if (view.focused()) {
+                appendLiteral(out, u8" focused");
+            }
+            if (view.root() != nullptr && view.root()->hovered() == &view) {
+                appendLiteral(out, u8" hovered");
+            }
+            if (view.clipsChildren()) {
+                appendLiteral(out, u8" clipping");
+            }
+
+            appendLiteral(out, u8" children=");
+            appendU64(out, static_cast<u64>(view.childCount()));
+
+            // Call the hook after one separator and drop both when it wrote
+            // nothing, so an empty dumpProps() leaves no trailing space.
+            const size_t beforeProps = out.length();
+
+            appendLiteral(out, u8" ");
+            view.dumpProps(out);
+            if (out.length() == beforeProps + 1) {
+                out.seekAbsolute(beforeProps);
+            }
+
+            appendLiteral(out, u8"\n");
+
+            for (size_t index = 0; index < view.childCount(); ++index) {
+                dumpViewLine(*view.child(index), out, depth + 1);
+            }
+        }
+    }
+
+    char const* View::viewKind() const noexcept {
+        return "view";
+    }
+
+    void View::dumpProps(stl::Buffer& out) const {
+        (void)out;
+    }
+
+    void dumpViewTree(View const& root, stl::Buffer& out) {
+        dumpViewLine(root, out, 0);
+    }
+
+    void dumpQuotedText(stl::Buffer& out, StringView text) {
+        static constexpr u8 hex[] = u8"0123456789abcdef";
+
+        appendLiteral(out, u8"\"");
+        for (u8 ch : text) {
+            switch (ch) {
+                case u8'"':
+                    appendLiteral(out, u8"\\\"");
+                    break;
+                case u8'\\':
+                    appendLiteral(out, u8"\\\\");
+                    break;
+                case u8'\n':
+                    appendLiteral(out, u8"\\n");
+                    break;
+                case u8'\r':
+                    appendLiteral(out, u8"\\r");
+                    break;
+                case u8'\t':
+                    appendLiteral(out, u8"\\t");
+                    break;
+                default:
+                    if (ch >= 0x20 && ch < 0x7f) {
+                        out.append(&ch, 1);
+                    } else {
+                        const u8 escaped[4] = {u8'\\', u8'x', hex[(ch >> 4) & 0xf], hex[ch & 0xf]};
+
+                        out.append(escaped, 4);
+                    }
+                    break;
+            }
+        }
+        appendLiteral(out, u8"\"");
+    }
+
+    void dumpFixed2(stl::Buffer& out, f32 value) {
+        const double asDouble = static_cast<double>(value);
+
+        if (__builtin_isnan(asDouble)) {
+            appendLiteral(out, u8"nan");
+            return;
+        }
+        if (__builtin_isinf(asDouble)) {
+            appendLiteral(out, StringView(asDouble < 0.0 ? "-inf" : "inf"));
+            return;
+        }
+        if (!(asDouble > -1.0e15 && asDouble < 1.0e15)) {
+            appendLiteral(out, StringView(asDouble < 0.0 ? "-inf" : "inf"));
+            return;
+        }
+
+        const bool negative = asDouble < 0.0;
+        const double magnitude = negative ? -asDouble : asDouble;
+        const u64 scaled = static_cast<u64>(magnitude * 100.0 + 0.5);
+
+        if (negative && scaled != 0) {
+            appendLiteral(out, u8"-");
+        }
+        appendU64(out, scaled / 100);
+        appendLiteral(out, u8".");
+        const u8 fraction = static_cast<u8>(scaled % 100);
+        const char digits[2] = {static_cast<char>('0' + fraction / 10), static_cast<char>('0' + fraction % 10)};
+
+        out.append(digits, 2);
+    }
+
+    void dumpTextProp(stl::Buffer& out, StringView name, StringView value) {
+        appendLiteral(out, name);
+        appendLiteral(out, u8"=");
+        dumpQuotedText(out, value);
+    }
+
+    void dumpNumberProp(stl::Buffer& out, StringView name, f32 value) {
+        appendLiteral(out, name);
+        appendLiteral(out, u8"=");
+        dumpFixed2(out, value);
+    }
+
+    void dumpIntProp(stl::Buffer& out, StringView name, u64 value) {
+        appendLiteral(out, name);
+        appendLiteral(out, u8"=");
+        appendU64(out, value);
     }
 }

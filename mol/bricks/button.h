@@ -4,6 +4,8 @@
 #include <mol/prop/prop.h>
 #include <mol/view/view.h>
 
+#include <std/lib/buffer.h>
+
 #include <std/sys/types.h>
 
 namespace cx {
@@ -34,6 +36,9 @@ namespace cx {
         CX_PROP_TEXT(Label)
         CX_PROP(bool, Disabled)
         CX_PROP_ACTION(Click)
+
+        char const* viewKind() const noexcept override;
+        void dumpProps(stl::Buffer& out) const override;
 
         Cursor cursor() const override;
         bool onEvent(Event const& event) override;

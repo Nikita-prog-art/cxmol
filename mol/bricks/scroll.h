@@ -4,6 +4,8 @@
 #include <mol/prop/prop.h>
 #include <mol/view/view.h>
 
+#include <std/lib/buffer.h>
+
 #include <std/sys/types.h>
 
 namespace cx {
@@ -36,6 +38,8 @@ namespace cx {
         // Optional explicit content height; 0 (the default) means "computed from
         // the children".
         CX_PROP(f32, ContentHeight)
+
+        char const* viewKind() const noexcept override;
 
         bool growsInFlex() const override;
 

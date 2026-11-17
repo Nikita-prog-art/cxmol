@@ -95,4 +95,12 @@ namespace cx {
 
         out.text(origin, Label(), labelColor);
     }
+
+    char const* Button::viewKind() const noexcept {
+        return "button";
+    }
+
+    void Button::dumpProps(stl::Buffer& out) const {
+        dumpTextProp(out, u8"label", Label());
+    }
 }

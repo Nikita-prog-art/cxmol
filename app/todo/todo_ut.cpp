@@ -460,6 +460,39 @@ STD_TEST_SUITE(AppTodo) {
 
     // The benchmark smoke run: the real loop at a small size must paint every
     // step, keep the row pool inside visible + 2 and stay far below the gate.
+    // The `--inspector` payload: the arranged todo tree dumped with the runtime
+    // inspector. Deterministic, no addresses and no platform text, and the
+    // on-screen structure (page, buttons, string, list) is all present.
+    STD_TEST(InspectorDumpIsDeterministicAndPointerFree) {
+        TodoHarness harness;
+        Buffer dump;
+
+        cx::dumpViewTree(harness.app(), dump);
+
+        Buffer again;
+        cx::dumpViewTree(harness.app(), again);
+        STD_INSIST(StringView(dump) == StringView(again));
+
+        STD_INSIST(containsText(dump, u8"page bounds="));
+        STD_INSIST(containsText(dump, u8"button bounds="));
+        STD_INSIST(containsText(dump, u8"string bounds="));
+        STD_INSIST(containsText(dump, u8"list bounds="));
+        STD_INSIST(containsText(dump, u8"title=\"Todos\""));
+        STD_INSIST(containsText(dump, u8"label=\"Add\""));
+
+        // No addresses, no display-list colors and no platform words.
+        STD_INSIST(!containsText(dump, u8"0x"));
+        STD_INSIST(!containsText(dump, u8"rgba"));
+        STD_INSIST(!containsText(dump, u8"SDL"));
+        STD_INSIST(!containsText(dump, u8"EGL"));
+
+        // Every byte is printable ASCII or a newline: no platform text and no
+        // unescaped control bytes can reach the terminal.
+        for (u8 ch : StringView(dump)) {
+            STD_INSIST(ch == u8'\n' || (ch >= 0x20 && ch < 0x7f));
+        }
+    }
+
     STD_TEST(BenchSmokeAtSmallSize) {
         TodoBenchConfig config;
 

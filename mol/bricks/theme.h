@@ -6,6 +6,15 @@
 #include <std/sys/types.h>
 
 namespace cx {
+    // The two built-in looks. The token names are identical (`Theme` fields);
+    // only the values differ, so no CSS, no style map and no per-brick branch
+    // is involved in switching. `setTheme()` installs a preset; the bricks read
+    // the installed Theme on every measure/paint.
+    enum class ThemeKind : u8 {
+        Light,
+        Dark,
+    };
+
     // ---- design tokens ------------------------------------------------------
     //
     // The M1 brick set has exactly one look: a flat dark page with a raised
@@ -52,12 +61,32 @@ namespace cx {
         TextStyle textStyle = defaultTextStyle();
     };
 
-    // The one process-wide theme. Never null, never reallocated.
+    // The two presets. Both keep every typed token name of `Theme`; the dark
+    // preset is the M1 look (flat dark page) and is what the process starts
+    // with, the light preset is the same layout on a light page. They only
+    // differ in colors, so switching one for the other never changes geometry.
+    Theme lightTheme();
+    Theme darkTheme();
+
+    // The one process-wide theme. Never null, never reallocated. Starts as
+    // `darkTheme()` so a brick set created without any theme call keeps the M1
+    // look; app/todo installs the light preset by default.
     Theme const& bricksTheme();
 
-    // Replaces the process-wide theme. Values are plain data, so this is a
-    // struct copy.
+    // Replaces the process-wide theme with custom values. Values are plain
+    // data, so this is a struct copy; the preset kind reported by themeKind()
+    // is left unchanged (a custom theme is neither preset).
     void setBricksTheme(Theme const& theme);
+
+    // Installs `lightTheme()` or `darkTheme()` as the process-wide theme and
+    // records the kind for themeKind(). Does not invalidate any tree: a caller
+    // that changes the theme while a tree is visible calls invalidate() (or
+    // waits for the next scheduled frame).
+    void setTheme(ThemeKind kind);
+
+    // The preset installed by the last setTheme() call, or Dark before the
+    // first one (the bricks' M1 default look).
+    ThemeKind themeKind() noexcept;
 
     // Linear color blend used for hover/pressed/disabled tones. `t` is clamped
     // to [0, 1] and the blend is integer-rounded, so the result is identical on
