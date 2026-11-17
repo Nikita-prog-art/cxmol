@@ -5,6 +5,21 @@
 #include <std/lib/buffer.h>
 #include <std/lib/vector.h>
 
+// Large opaque fills use non-temporal stores when the target supports them
+// (x86-64 always has SSE2). The canvas background and a full-width list panel
+// are several megabytes per frame; a normal store has to read every cache line
+// for ownership before overwriting it, which roughly doubles the memory traffic.
+// Non-temporal stores skip that read. Only large spans qualify: below a few
+// hundred bytes the streaming setup costs more than it saves. The result bytes
+// are identical, and rasterize() fences before returning so every later read
+// (the next command, a test, present()) sees the data.
+#if defined(__SSE2__)
+    #include <emmintrin.h>
+    #define CX_RASTER_NONTEMPORAL 1
+#else
+    #define CX_RASTER_NONTEMPORAL 0
+#endif
+
 namespace cx {
     namespace {
         // 8x8 coverage samples per pixel: cheap enough to stay allocation-free
@@ -132,6 +147,26 @@ namespace cx {
 
             const u32 destAlpha = pixel[3];
             const u32 keep = 255 - sourceAlpha;
+
+            if (destAlpha == 255) {
+                // Opaque destination fast path (the common case: a page
+                // background was painted first). The general formula below
+                // yields outAlpha == 255 here, so the denominator is the
+                // constant 255*255 and the three divisions become
+                // multiplications; the arithmetic and its rounding are
+                // unchanged, so the output bytes are identical.
+                constexpr u32 denominator = 255u * 255u;
+                constexpr u32 half = denominator / 2;
+                const u32 sourceWeight = sourceAlpha * 255u;
+                const u32 destWeight = keep * 255u;
+
+                pixel[0] = static_cast<u8>((static_cast<u32>(color.r) * sourceWeight + static_cast<u32>(pixel[0]) * destWeight + half) / denominator);
+                pixel[1] = static_cast<u8>((static_cast<u32>(color.g) * sourceWeight + static_cast<u32>(pixel[1]) * destWeight + half) / denominator);
+                pixel[2] = static_cast<u8>((static_cast<u32>(color.b) * sourceWeight + static_cast<u32>(pixel[2]) * destWeight + half) / denominator);
+                pixel[3] = static_cast<u8>(255);
+                return;
+            }
+
             const u32 outAlpha = sourceAlpha + (destAlpha * keep + 127) / 255;
             const u32 sourceWeight = sourceAlpha * 255;
             const u32 destWeight = destAlpha * keep;
@@ -142,6 +177,178 @@ namespace cx {
             pixel[1] = static_cast<u8>((static_cast<u32>(color.g) * sourceWeight + static_cast<u32>(pixel[1]) * destWeight + half) / denominator);
             pixel[2] = static_cast<u8>((static_cast<u32>(color.b) * sourceWeight + static_cast<u32>(pixel[2]) * destWeight + half) / denominator);
             pixel[3] = static_cast<u8>(outAlpha);
+        }
+
+        // ---- opaque-span fast path ----------------------------------------
+        //
+        // A fully covered pixel is a straight 4-byte store: the general path
+        // blends, but blendPixel() with coverage 255 and alpha 255 already
+        // writes the source bytes unchanged, so this is the exact same result
+        // with none of the per-pixel arithmetic. Full rows are filled in
+        // 64-byte (16 pixel) chunks, which the compiler turns into wide vector
+        // stores; the tail falls back to 16- and 4-byte copies. The 16-byte
+        // pattern is built byte by byte, so the code is endian-independent.
+        void fillOpaqueSpan(u8* row, i32 begin, i32 end, Color color) {
+            if (begin >= end) {
+                return;
+            }
+
+            const u8 repeated[16] = {
+                color.r,
+                color.g,
+                color.b,
+                color.a,
+                color.r,
+                color.g,
+                color.b,
+                color.a,
+                color.r,
+                color.g,
+                color.b,
+                color.a,
+                color.r,
+                color.g,
+                color.b,
+                color.a,
+            };
+            u8* dest = row + static_cast<size_t>(begin) * 4;
+            size_t pixels = static_cast<size_t>(end - begin);
+
+            while (pixels >= 16) {
+                __builtin_memcpy(dest, repeated, 16);
+                __builtin_memcpy(dest + 16, repeated, 16);
+                __builtin_memcpy(dest + 32, repeated, 16);
+                __builtin_memcpy(dest + 48, repeated, 16);
+                dest += 64;
+                pixels -= 16;
+            }
+
+            while (pixels >= 4) {
+                __builtin_memcpy(dest, repeated, 16);
+                dest += 16;
+                pixels -= 4;
+            }
+
+            while (pixels > 0) {
+                __builtin_memcpy(dest, repeated, 4);
+                dest += 4;
+                --pixels;
+            }
+        }
+
+        // Smallest span (in pixels) that is worth a non-temporal store: below
+        // this a normal store wins.
+        constexpr i32 nontemporalMinPixels = 128;
+
+        // Fills one row span with non-temporal stores. The head pads to a
+        // 16-byte boundary with ordinary stores (the address must be aligned
+        // for the streaming instruction), the bulk streams 64 bytes at a time
+        // and the tail falls back to ordinary stores.
+        void fillOpaqueSpanNontemporal(u8* row, i32 begin, i32 end, Color color) {
+#if CX_RASTER_NONTEMPORAL
+            if (begin >= end) {
+                return;
+            }
+
+            const u8 repeated[16] = {
+                color.r,
+                color.g,
+                color.b,
+                color.a,
+                color.r,
+                color.g,
+                color.b,
+                color.a,
+                color.r,
+                color.g,
+                color.b,
+                color.a,
+                color.r,
+                color.g,
+                color.b,
+                color.a,
+            };
+            const __m128i value = _mm_loadu_si128(reinterpret_cast<const __m128i*>(repeated));
+            u8* dest = row + static_cast<size_t>(begin) * 4;
+            size_t pixels = static_cast<size_t>(end - begin);
+
+            while (pixels > 0 && (reinterpret_cast<size_t>(dest) & 15u) != 0u) {
+                __builtin_memcpy(dest, repeated, 4);
+                dest += 4;
+                --pixels;
+            }
+
+            while (pixels >= 16) {
+                _mm_stream_si128(reinterpret_cast<__m128i*>(dest), value);
+                _mm_stream_si128(reinterpret_cast<__m128i*>(dest + 16), value);
+                _mm_stream_si128(reinterpret_cast<__m128i*>(dest + 32), value);
+                _mm_stream_si128(reinterpret_cast<__m128i*>(dest + 48), value);
+                dest += 64;
+                pixels -= 16;
+            }
+
+            while (pixels >= 4) {
+                __builtin_memcpy(dest, repeated, 16);
+                dest += 16;
+                pixels -= 4;
+            }
+
+            while (pixels > 0) {
+                __builtin_memcpy(dest, repeated, 4);
+                dest += 4;
+                --pixels;
+            }
+#else
+            fillOpaqueSpan(row, begin, end, color);
+#endif
+        }
+
+        // Makes streamed stores visible to every later read on this core (the
+        // next draw command, a test reading the canvas, present()).
+        void flushNontemporalStores() {
+#if CX_RASTER_NONTEMPORAL
+            _mm_sfence();
+#endif
+        }
+
+        // A span where every pixel is fully covered. Opaque colors take the
+        // direct store path; anything else still needs the alpha blend, with
+        // coverage fixed at 255.
+        void fillFullSpan(u8* row, i32 begin, i32 end, Color color, bool opaque) {
+            if (begin >= end) {
+                return;
+            }
+            if (opaque) {
+                fillOpaqueSpan(row, begin, end, color);
+                return;
+            }
+
+            u8* dest = row + static_cast<size_t>(begin) * 4;
+
+            for (i32 px = begin; px < end; ++px, dest += 4) {
+                blendPixel(dest, color, 255);
+            }
+        }
+
+        // Pixels whose column is only partially covered (a fractional right or
+        // left edge). `verticalCoverage` is the row's exact y overlap: 1 for a
+        // whole row, a fraction on the first/last row.
+        void fillPartialColumns(u8* row, i32 begin, i32 end, f32 x0, f32 x1, Color color, f32 verticalCoverage) {
+            for (i32 px = begin; px < end; ++px) {
+                const f32 columnLeft = static_cast<f32>(px);
+                const f32 columnRight = columnLeft + 1.0f;
+                const f32 overlapX = minValue(x1, columnRight) - maxValue(x0, columnLeft);
+
+                if (overlapX <= 0.0f) {
+                    continue;
+                }
+
+                const u32 coverage = static_cast<u32>(overlapX * verticalCoverage * 255.0f + 0.5f);
+
+                if (coverage != 0) {
+                    blendPixel(row + static_cast<size_t>(px) * 4, color, coverage);
+                }
+            }
         }
 
         void fillRect(Canvas& canvas, PixelRect bounds, Rect rect, Color color) {
@@ -167,6 +374,17 @@ namespace cx {
             const i32 px1 = minValue(bounds.x1, ceilToI32(clampValue(x1, boundX0, boundX1)));
             const i32 py1 = minValue(bounds.y1, ceilToI32(clampValue(y1, boundY0, boundY1)));
 
+            // Pixels wholly inside the rectangle on both axes: straight fill.
+            // Everything else keeps the exact per-pixel area coverage of the
+            // M0 path, so edge pixels still rasterize byte for byte as before.
+            const i32 ix0 = maxValue(px0, ceilToI32(x0));
+            const i32 ix1 = minValue(px1, floorToI32(x1));
+            const i32 iy0 = maxValue(py0, ceilToI32(y0));
+            const i32 iy1 = minValue(py1, floorToI32(y1));
+            const bool opaque = color.a == 255;
+            const bool hasInterior = ix0 < ix1 && iy0 < iy1;
+            const bool streaming = opaque && hasInterior && ix1 - ix0 >= nontemporalMinPixels;
+
             for (i32 py = py0; py < py1; ++py) {
                 const f32 rowTop = static_cast<f32>(py);
                 const f32 rowBottom = rowTop + 1.0f;
@@ -178,21 +396,23 @@ namespace cx {
 
                 u8* row = canvas.row(py);
 
-                for (i32 px = px0; px < px1; ++px) {
-                    const f32 columnLeft = static_cast<f32>(px);
-                    const f32 columnRight = columnLeft + 1.0f;
-                    const f32 overlapX = minValue(x1, columnRight) - maxValue(x0, columnLeft);
+                if (hasInterior && py >= iy0 && py < iy1) {
+                    fillPartialColumns(row, px0, ix0, x0, x1, color, 1.0f);
 
-                    if (overlapX <= 0.0f) {
-                        continue;
+                    if (streaming) {
+                        fillOpaqueSpanNontemporal(row, ix0, ix1, color);
+                    } else {
+                        fillFullSpan(row, ix0, ix1, color, opaque);
                     }
 
-                    const u32 coverage = static_cast<u32>(overlapX * overlapY * 255.0f + 0.5f);
-
-                    if (coverage != 0) {
-                        blendPixel(row + static_cast<size_t>(px) * 4, color, coverage);
-                    }
+                    fillPartialColumns(row, ix1, px1, x0, x1, color, 1.0f);
+                } else {
+                    fillPartialColumns(row, px0, px1, x0, x1, color, overlapY);
                 }
+            }
+
+            if (streaming) {
+                flushNontemporalStores();
             }
         }
 
@@ -203,6 +423,75 @@ namespace cx {
             const f32 dy = py - cy;
 
             return dx * dx + dy * dy <= radius * radius;
+        }
+
+        // One row span of a rounded rectangle, sampled on the 8x8 grid. Only
+        // pixels the shape may partially cover are passed here.
+        //
+        // A pixel that lies entirely outside the rounded shape's inner
+        // rectangle (both axes) sees one corner centre only, so its coverage is
+        // decided exactly by the box-to-circle distance test below: wholly
+        // inside or wholly outside pixels skip the 64 samples, and only the
+        // band that crosses the arc is sampled. The resulting coverage values
+        // are the same as sampling every pixel.
+        void sampleRoundSpan(u8* row, i32 begin, i32 end, i32 py, f32 x0, f32 y0, f32 x1, f32 y1, f32 corner, Color color, bool opaque) {
+            const f32 innerX0 = x0 + corner;
+            const f32 innerY0 = y0 + corner;
+            const f32 innerX1 = x1 - corner;
+            const f32 innerY1 = y1 - corner;
+            const f32 radiusSquared = corner * corner;
+
+            for (i32 px = begin; px < end; ++px) {
+                const f32 px0 = static_cast<f32>(px);
+                const f32 px1 = px0 + 1.0f;
+                const f32 py0 = static_cast<f32>(py);
+                const f32 py1 = py0 + 1.0f;
+
+                // Only a pixel strictly outside the inner rectangle on both axes
+                // has a single corner centre for all of its samples.
+                if ((px1 <= innerX0 || px0 >= innerX1) && (py1 <= innerY0 || py0 >= innerY1)) {
+                    const f32 cx = clampValue((px0 + px1) * 0.5f, innerX0, innerX1);
+                    const f32 cy = clampValue((py0 + py1) * 0.5f, innerY0, innerY1);
+                    const f32 nearX = cx - clampValue(cx, px0, px1);
+                    const f32 nearY = cy - clampValue(cy, py0, py1);
+                    const f32 farX = maxValue(cx - px0, px1 - cx);
+                    const f32 farY = maxValue(cy - py0, py1 - cy);
+                    const f32 farSquared = farX * farX + farY * farY;
+
+                    if (farSquared <= radiusSquared) {
+                        fillFullSpan(row, px, px + 1, color, opaque);
+                        continue;
+                    }
+
+                    const f32 nearSquared = nearX * nearX + nearY * nearY;
+
+                    if (nearSquared > radiusSquared) {
+                        continue;
+                    }
+                }
+
+                u32 hits = 0;
+
+                for (i32 sampleY = 0; sampleY < aaGrid; ++sampleY) {
+                    const f32 sy = static_cast<f32>(py) + (static_cast<f32>(sampleY) + 0.5f) * aaStep;
+
+                    for (i32 sampleX = 0; sampleX < aaGrid; ++sampleX) {
+                        const f32 sx = static_cast<f32>(px) + (static_cast<f32>(sampleX) + 0.5f) * aaStep;
+
+                        if (insideRound(sx, sy, x0, y0, x1, y1, corner)) {
+                            ++hits;
+                        }
+                    }
+                }
+
+                if (hits == 0) {
+                    continue;
+                }
+
+                const u32 coverage = (hits * 255 + static_cast<u32>(aaSamples / 2)) / static_cast<u32>(aaSamples);
+
+                blendPixel(row + static_cast<size_t>(px) * 4, color, coverage);
+            }
         }
 
         void fillRound(Canvas& canvas, PixelRect bounds, Rect rect, f32 radius, Color color) {
@@ -243,32 +532,53 @@ namespace cx {
             const i32 px1 = minValue(bounds.x1, ceilToI32(clampValue(x1, boundX0, boundX1)));
             const i32 py1 = minValue(bounds.y1, ceilToI32(clampValue(y1, boundY0, boundY1)));
 
+            // The rounded shape is a rectangle with a corner square per corner:
+            // every pixel outside the four corner squares is fully covered, so
+            // only the corners need the 8x8 sample grid. A pixel column right of
+            // the left corner square is inside the shape at every y (and vice
+            // versa for rows below the top corners), which is why a row can be
+            // split into [sample][straight fill][sample].
+            const i32 ix0 = maxValue(px0, ceilToI32(x0));
+            const i32 ix1 = minValue(px1, floorToI32(x1));
+            const i32 iy0 = maxValue(py0, ceilToI32(y0));
+            const i32 iy1 = minValue(py1, floorToI32(y1));
+            // A capsule (width == 2 * corner) makes the two straight-edge
+            // bounds collapse; rounding can even cross them by one ULP. Keep
+            // the straight span empty rather than negative: an inverted span
+            // would sample the same pixels on both sides and blend twice.
+            const auto clampSpan = [](i32& begin, i32& end, i32 low, i32 high) {
+                begin = begin < low ? low : (begin > high ? high : begin);
+                end = end < low ? low : (end > high ? high : end);
+
+                if (end < begin) {
+                    end = begin;
+                }
+            };
+            i32 bx0 = maxValue(ix0, ceilToI32(x0 + corner));
+            i32 bx1 = minValue(ix1, floorToI32(x1 - corner));
+            i32 by0 = maxValue(iy0, ceilToI32(y0 + corner));
+            i32 by1 = minValue(iy1, floorToI32(y1 - corner));
+
+            clampSpan(bx0, bx1, ix0, ix1);
+            clampSpan(by0, by1, iy0, iy1);
+            const bool opaque = color.a == 255;
+            const bool hasInterior = ix0 < ix1 && iy0 < iy1;
+
             for (i32 py = py0; py < py1; ++py) {
                 u8* row = canvas.row(py);
 
-                for (i32 px = px0; px < px1; ++px) {
-                    u32 hits = 0;
-
-                    for (i32 sampleY = 0; sampleY < aaGrid; ++sampleY) {
-                        const f32 sy = static_cast<f32>(py) + (static_cast<f32>(sampleY) + 0.5f) * aaStep;
-
-                        for (i32 sampleX = 0; sampleX < aaGrid; ++sampleX) {
-                            const f32 sx = static_cast<f32>(px) + (static_cast<f32>(sampleX) + 0.5f) * aaStep;
-
-                            if (insideRound(sx, sy, x0, y0, x1, y1, corner)) {
-                                ++hits;
-                            }
-                        }
-                    }
-
-                    if (hits == 0) {
-                        continue;
-                    }
-
-                    const u32 coverage = (hits * 255 + static_cast<u32>(aaSamples / 2)) / static_cast<u32>(aaSamples);
-
-                    blendPixel(row + static_cast<size_t>(px) * 4, color, coverage);
+                if (!hasInterior || py < iy0 || py >= iy1) {
+                    sampleRoundSpan(row, px0, px1, py, x0, y0, x1, y1, corner, color, opaque);
+                    continue;
                 }
+
+                const bool wide = py >= by0 && py < by1;
+                const i32 straight0 = wide ? ix0 : bx0;
+                const i32 straight1 = wide ? ix1 : bx1;
+
+                sampleRoundSpan(row, px0, straight0, py, x0, y0, x1, y1, corner, color, opaque);
+                fillFullSpan(row, straight0, straight1, color, opaque);
+                sampleRoundSpan(row, straight1, px1, py, x0, y0, x1, y1, corner, color, opaque);
             }
         }
 

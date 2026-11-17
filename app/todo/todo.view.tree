@@ -1,0 +1,10 @@
+$TodoView $TodoBase
+    title @ \Todos
+    <= Input $cx_string
+        hint @ \What needs doing?
+        submit? => add
+    <= Add $cx_button
+        label @ \Add
+        click? => add
+    <= Items $todo_list
+        rows? <=> Rows
