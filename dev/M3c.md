@@ -45,7 +45,10 @@ three separable tracks; gates stay `./dev/accept.sh` → `M0 ACCEPTED` /
   in the cross `.exe`**, not merely compiled. CoreText stays macOS-only.
   `/mnt/c` has Qt 5.12.12 (not Qt6) plus MSVC 18 and Windows Kits 10, so a
   Qt5 embedding adapter and a native-MSVC Windows build are also possible
-  without new downloads.
+  without new downloads. DirectWrite was probed from this checkout: a mingw
+  `.exe` created the shared factory, a "DejaVu Sans 16" text format and a text
+  layout for "Hi" and read `DWRITE_TEXT_METRICS` (width 15.23, height 21.28,
+  1 line) — the API is live under WSL, so the backend plan is sound.
 - No new dependencies in `build.py` for other platforms; Windows links
   `dwrite`/`d2d1` only in the Windows branch, macOS frameworks only on macOS.
 
