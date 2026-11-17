@@ -52,6 +52,7 @@ if target_is_windows:
         "-lopengl32",
         "-lgdi32",
         "-limm32",
+        "-ldwrite",
         "-luser32",
     ]
 else:
