@@ -7,8 +7,10 @@
 #include <mol/paint/draw_list.h>
 #include <mol/paint/geom.h>
 
+#include <std/lib/buffer.h>
 #include <std/lib/vector.h>
 #include <std/mem/obj_pool.h>
+#include <std/str/view.h>
 #include <std/sys/types.h>
 
 namespace cx {
@@ -259,6 +261,20 @@ namespace cx {
 
         bool dirty() const noexcept;
 
+        // ---- introspection ----------------------------------------------
+
+        // Stable, lower-case name of this node's type, used by the inspector
+        // dump (`cx::dumpViewTree`). Bricks override it with their tree-facing
+        // names: "page", "row", "button", "string", "label", "scroll", "list",
+        // "list-row". Deterministic, never localized, never a platform name.
+        virtual char const* viewKind() const noexcept;
+
+        // Appends this node's interesting properties to the inspector dump as
+        // space-separated `name=value` tokens, one line at most. The default
+        // appends nothing; bricks dump their text and number properties with
+        // `dumpQuotedText`/`dumpFixed2` so the encoding stays uniform.
+        virtual void dumpProps(stl::Buffer& out) const;
+
         // ---- manual bind ------------------------------------------------
 
         // Manual wiring hook: the app overrides this to connect Mem/Action
@@ -325,6 +341,56 @@ namespace cx {
         bool clipsChildren_ = false;
         bool hasContentSize_ = false;
     };
+
+    // ---- introspection -----------------------------------------------------
+    //
+    // The runtime inspector: a deterministic, allocation-free text dump of a
+    // view tree. One line per view, in pre-order (the node, then its children
+    // in insertion order):
+    //
+    //     <indent><kind> bounds=<x>,<y>,<w>,<h>[ <flag>]... children=<n>[ <props>]
+    //
+    //   * <indent> is two spaces per depth level;
+    //   * <kind> is View::viewKind() (never localized);
+    //   * bounds are the arranged rectangle, every component rounded to the
+    //     nearest integer (half away from zero); a stored geometry of
+    //     `Rect{0.5f, 1.5f, 2.25f, 100.0f}` prints `bounds=1,2,2,100`;
+    //   * the flags are printed in this fixed order when set: `arranged`,
+    //     `dirty`, `focused`, `hovered`, `clipping`; a view with no flag prints
+    //     none, so the token before `children=` is `children=` itself;
+    //   * children is the direct child count;
+    //   * props are View::dumpProps() output, appended after one space when the
+    //     override writes anything.
+    //
+    // Examples (two nodes, root and a child):
+    //
+    //     page bounds=0,0,1000,700 arranged children=1 title="Todos"
+    //       button bounds=16,48,120,32 arranged focused children=0 label="Add"
+    //
+    // The dump contains no addresses, no pointer values, no locale-dependent
+    // formatting and no platform text, so it is stable across runs and hosts.
+    // `out` is appended to (never cleared); after it has warmed up, dumping the
+    // same tree writes no allocation and produces byte-identical bytes.
+    void dumpViewTree(View const& root, stl::Buffer& out);
+
+    // Appends `text` as a double-quoted single-line token: printable ASCII is
+    // copied verbatim, '"' and '\\' are backslash-escaped, '\n'/'\r'/'\t' become
+    // their escapes and every other byte becomes `\xNN`. The inspector uses it
+    // so a property value can never break the one-line-per-view format.
+    void dumpQuotedText(stl::Buffer& out, stl::StringView text);
+
+    // Appends a float with exactly two decimals, half away from zero and no
+    // locale: the same encoding as `DrawList::toText()`. Non-finite values
+    // print `nan`/`inf`/`-inf`.
+    void dumpFixed2(stl::Buffer& out, f32 value);
+
+    // The three property encodings used by dumpProps() overrides: `name=` plus
+    // a quoted text, a two-decimal number or a base-10 unsigned integer. One
+    // call writes one token; a caller with several properties separates them
+    // with a single space. No allocation beyond the buffer growth itself.
+    void dumpTextProp(stl::Buffer& out, stl::StringView name, stl::StringView value);
+    void dumpNumberProp(stl::Buffer& out, stl::StringView name, f32 value);
+    void dumpIntProp(stl::Buffer& out, stl::StringView name, u64 value);
 
     // Owns the top node, the node pool and the single cx::Frame.
     //

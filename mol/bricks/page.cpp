@@ -86,4 +86,12 @@ namespace cx {
 
         out.text(Point{box.x, box.y + metrics.ascent}, Title(), theme.text);
     }
+
+    char const* Page::viewKind() const noexcept {
+        return "page";
+    }
+
+    void Page::dumpProps(stl::Buffer& out) const {
+        dumpTextProp(out, u8"title", Title());
+    }
 }

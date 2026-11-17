@@ -31,4 +31,8 @@ namespace cx {
     void Row::arrangeContent(Rect content) {
         flex_.arrange(*this, content, Size{content.w, content.h}, rowStyle(Gap()));
     }
+
+    char const* Row::viewKind() const noexcept {
+        return "row";
+    }
 }

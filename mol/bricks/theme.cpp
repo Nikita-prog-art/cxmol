@@ -6,7 +6,43 @@ namespace cx {
         // function-local static would add a guard check to every paint call.
         StubTextBackend stubBackend;
         TextBackend* activeBackend = &stubBackend;
-        Theme activeTheme{};
+        ThemeKind activeKind = ThemeKind::Dark;
+        Theme activeTheme = darkTheme();
+    }
+
+    Theme lightTheme() {
+        Theme theme;
+
+        theme.pageBackground = rgb(245, 246, 250);
+        theme.surface = rgb(255, 255, 255);
+        theme.text = rgb(24, 28, 36);
+        theme.muted = rgb(110, 118, 132);
+        theme.accent = rgb(48, 96, 200);
+        theme.focusRing = rgb(40, 90, 220);
+
+        return theme;
+    }
+
+    Theme darkTheme() {
+        Theme theme;
+
+        theme.pageBackground = rgb(18, 20, 26);
+        theme.surface = rgb(32, 36, 46);
+        theme.text = rgb(235, 240, 255);
+        theme.muted = rgb(128, 136, 152);
+        theme.accent = rgb(64, 110, 210);
+        theme.focusRing = rgb(120, 170, 255);
+
+        return theme;
+    }
+
+    void setTheme(ThemeKind kind) {
+        activeKind = kind;
+        activeTheme = kind == ThemeKind::Light ? lightTheme() : darkTheme();
+    }
+
+    ThemeKind themeKind() noexcept {
+        return activeKind;
     }
 
     Theme const& bricksTheme() {

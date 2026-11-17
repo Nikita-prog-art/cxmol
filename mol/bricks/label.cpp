@@ -39,4 +39,12 @@ namespace cx {
         out.text(Point{box.x, lineTop + metrics.ascent}, value, Muted() ? theme.muted : theme.text);
         out.unclip();
     }
+
+    char const* Label::viewKind() const noexcept {
+        return "label";
+    }
+
+    void Label::dumpProps(stl::Buffer& out) const {
+        dumpTextProp(out, u8"text", Text());
+    }
 }
