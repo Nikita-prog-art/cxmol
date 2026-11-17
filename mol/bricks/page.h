@@ -5,6 +5,8 @@
 #include <mol/prop/prop.h>
 #include <mol/view/view.h>
 
+#include <std/lib/buffer.h>
+
 #include <std/str/view.h>
 #include <std/sys/types.h>
 
@@ -49,6 +51,9 @@ namespace cx {
         }
 
         CX_PROP(f32, Gap)
+
+        char const* viewKind() const noexcept override;
+        void dumpProps(stl::Buffer& out) const override;
 
         void paint(DrawList& out) const override;
 

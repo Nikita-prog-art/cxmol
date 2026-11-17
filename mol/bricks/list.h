@@ -5,6 +5,8 @@
 #include <mol/prop/prop.h>
 #include <mol/view/view.h>
 
+#include <std/lib/buffer.h>
+
 #include <std/lib/vector.h>
 #include <std/sys/types.h>
 
@@ -39,6 +41,9 @@ namespace cx {
         virtual void bindRow(u32 index) = 0;
 
         u32 rowIndex() const noexcept;
+
+        char const* viewKind() const noexcept override;
+        void dumpProps(stl::Buffer& out) const override;
 
         // Rectangle of the last placement, in the list's content coordinates.
         Rect slot() const noexcept;
@@ -105,6 +110,9 @@ namespace cx {
 
         CX_PROP_MEM(u32, Rows)
         CX_PROP(f32, RowHeight)
+
+        char const* viewKind() const noexcept override;
+        void dumpProps(stl::Buffer& out) const override;
 
         // Installs the row factory. Set it before the first arrange: the pool is
         // created on the first arrange that sees a factory and is grown (never
