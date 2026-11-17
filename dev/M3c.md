@@ -67,6 +67,12 @@ three separable tracks; gates stay `./dev/accept.sh` → `M0 ACCEPTED` /
   `renderingMode`/`measuringMode` (not a texture type). The probe was reverted to
   keep the cross gate green; the backend must scale advances and then request
   `DWRITE_TEXTURE_ALIASED_1x1` bounds.
+  Follow-up: a standalone `.exe` now succeeds end to end with
+  `DWRITE_MEASURING_MODE_GDI_CLASSIC` (`createGlyphRunAnalysis` OK, bounds
+  1,-11,10,0 for "H" at 16pt, gi=43, upem=2048) — so `NATURAL` was the failing
+  mode. The same code inside the test suite still fails for an unknown reason;
+  the next attempt must print the failing step/HRESULT (the suite only reports
+  the test name), then move the working sequence into the backend.
 - No new dependencies in `build.py` for other platforms; Windows links
   `dwrite`/`d2d1` only in the Windows branch, macOS frameworks only on macOS.
 
