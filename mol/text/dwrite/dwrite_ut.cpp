@@ -31,6 +31,17 @@ STD_TEST_SUITE(TextDWriteEnv) {
         STD_INSIST(metrics.height > 0.0f);
         STD_INSIST(metrics.lineCount == 1u);
 
+        // The backend resolves the same DejaVu face the other backends load.
+        IDWriteFontCollection* collection = nullptr;
+        STD_INSIST(SUCCEEDED(factory->GetSystemFontCollection(&collection, FALSE)));
+        STD_INSIST(collection != nullptr);
+
+        UINT32 familyIndex = 0;
+        BOOL familyExists = FALSE;
+        STD_INSIST(SUCCEEDED(collection->FindFamilyName(L"DejaVu Sans", &familyIndex, &familyExists)));
+        STD_INSIST(familyExists != FALSE);
+        collection->Release();
+
         // The backend will map clusters to our Glyph byte offsets, so the
         // cluster API is part of the environment contract too.
         DWRITE_CLUSTER_METRICS clusters[8] = {};
