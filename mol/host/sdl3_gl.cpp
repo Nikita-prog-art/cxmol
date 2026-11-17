@@ -1,6 +1,11 @@
 #include <mol/host/sdl3_gl.h>
 
-#if CX_SDL_GL_COMPILED_IN
+#if !CX_SDL_GL_COMPILED_IN
+namespace cx {
+    void sdl3glPreferOffscreen() noexcept {
+    }
+}
+#else
 #include <mol/gl/gl_api.h>
 
 #include <SDL3/SDL.h>

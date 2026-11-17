@@ -8,17 +8,16 @@
 #define CX_SDL_GL_COMPILED_IN 0
 #endif
 
-#if CX_SDL_GL_COMPILED_IN
 namespace cx {
-    // SDL3 window + GL context rendered into an RGBA8 FBO. On this box the
-    // window is created with the "offscreen" video driver when no display is
-    // set, so the same code path works headless (tests, --compare, --bench4k)
-    // and with a real window (interactive). The surface presents by swapping
-    // the GL window; the FBO readback is what the cross-checks use.
     // Forces the offscreen SDL video driver before the first SDL_InitSubSystem,
-    // so headless renderers never touch X11/Wayland/dconf. No-op otherwise.
+    // so headless renderers never touch X11/Wayland/dconf. A no-op when SDL3 is
+    // not compiled in.
     void sdl3glPreferOffscreen() noexcept;
 
+#if CX_SDL_GL_COMPILED_IN
+    // SDL3 window + GL context rendered into an RGBA8 FBO. The window works
+    // headless (offscreen video driver) and with a real display; the FBO
+    // readback is what the cross-checks use.
     class Sdl3GlSurface final : public gl::GlSurface {
     public:
         Sdl3GlSurface() noexcept;
@@ -52,5 +51,5 @@ namespace cx {
         const char* version_ = "";
         const char* renderer_ = "";
     };
-}
 #endif
+}
