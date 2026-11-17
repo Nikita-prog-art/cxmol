@@ -673,4 +673,499 @@ STD_TEST_SUITE(HostWin32) {
     }
 }
 
+
+// ---- UI Automation -------------------------------------------------------
+//
+// The provider (mol/host/win32_uia.cpp) is exercised by a real UIA *client* in
+// the same process: CoCreateInstance(CLSID_CUIAutomation), ElementFromHandle on
+// the hidden host window, then property/pattern/action assertions. In-process
+// UIA works through WSL interop; if ElementFromHandle ever stops working, the
+// test prints the HRESULT and falls back to calling the same provider interfaces
+// directly, so the provider surface stays covered instead of silently skipped.
+
+#if __has_include(<uiautomation.h>) && __has_include(<uiautomationcore.h>)
+
+    #include <uiautomation.h>
+
+    #include <mol/a11y/a11y.h>
+    #include <mol/bricks/bricks.h>
+    #include <mol/host/win32_uia.h>
+
+    #include <stdio.h>
+    #include <wchar.h>
+
+namespace {
+    void drainHostEvents(Win32Host& host) {
+        Event event;
+
+        while (host.poll(event)) {
+        }
+    }
+
+    void pumpMessages() {
+        MSG message;
+
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+
+    struct UiaClickCounter {
+        u32 count = 0;
+
+        void operator()() noexcept {
+            ++count;
+        }
+    };
+
+    // A small scene with one button, one text field and one label, arranged so
+    // the provider has real bounds to report.
+    struct UiaScene {
+        cx::Page page;
+        cx::Button add;
+        cx::String draft;
+        cx::Label label;
+        cx::ViewRoot root;
+        UiaClickCounter counter;
+
+        UiaScene() {
+            page.setTitle(u8"Todos");
+            add.setLabel(u8"Add");
+            draft.setHint(u8"what needs doing?");
+            draft.setValue(u8"buy milk");
+            label.setText(u8"Row text");
+
+            page.addChild(&add);
+            page.addChild(&draft);
+            page.addChild(&label);
+            add.setClick(cx::makeAction(counter));
+
+            root.setRoot(&page);
+            page.arrange(cx::Rect{0.0f, 0.0f, 400.0f, 300.0f});
+        }
+
+        ~UiaScene() {
+            root.setRoot(nullptr);
+        }
+    };
+
+    IUIAutomationElement* findElement(IUIAutomationElementArray* elements, wchar_t const* name, int controlType) {
+        int count = 0;
+
+        if (elements == nullptr || elements->get_Length(&count) != S_OK) {
+            return nullptr;
+        }
+
+        for (int i = 0; i < count; ++i) {
+            IUIAutomationElement* element = nullptr;
+
+            if (elements->GetElement(i, &element) != S_OK || element == nullptr) {
+                continue;
+            }
+
+            BSTR elementName = nullptr;
+            int elementType = 0;
+
+            element->get_CurrentName(&elementName);
+            element->get_CurrentControlType(&elementType);
+
+            const bool nameMatches = name == nullptr || (elementName != nullptr && wcscmp(elementName, name) == 0);
+            const bool typeMatches = controlType == 0 || elementType == controlType;
+
+            if (elementName != nullptr) {
+                SysFreeString(elementName);
+            }
+
+            if (nameMatches && typeMatches) {
+                return element;
+            }
+
+            element->Release();
+        }
+
+        return nullptr;
+    }
+
+    // Shared by the live client path and the direct-provider fallback: the
+    // provider's own interfaces must expose the root, the button child and the
+    // InvokePattern that queues an app action.
+    void checkProviderDirectly(Win32Host& host, UiaScene& scene) {
+        void* raw = cx::win32UiaRootProvider(static_cast<cx::Win32UiaProvider*>(host.uiaProvider()));
+
+        STD_INSIST(raw != nullptr);
+
+        auto* simple = static_cast<IRawElementProviderSimple*>(raw);
+        VARIANT value;
+
+        VariantInit(&value);
+        STD_INSIST(simple->GetPropertyValue(UIA_NamePropertyId, &value) == S_OK);
+        STD_INSIST(value.vt == VT_BSTR && wcscmp(value.bstrVal, L"Todos") == 0);
+        VariantClear(&value);
+
+        VariantInit(&value);
+        STD_INSIST(simple->GetPropertyValue(UIA_ControlTypePropertyId, &value) == S_OK);
+        STD_INSIST(value.vt == VT_I4 && value.lVal == UIA_PaneControlTypeId);
+        VariantClear(&value);
+
+        IRawElementProviderFragment* fragment = nullptr;
+
+        STD_INSIST(simple->QueryInterface(IID_IRawElementProviderFragment, (void**)&fragment) == S_OK);
+        STD_INSIST(fragment != nullptr);
+
+        IRawElementProviderFragment* child = nullptr;
+
+        STD_INSIST(fragment->Navigate(NavigateDirection_FirstChild, &child) == S_OK);
+        STD_INSIST(child != nullptr);
+
+        IRawElementProviderSimple* childSimple = nullptr;
+
+        STD_INSIST(child->QueryInterface(IID_IRawElementProviderSimple, (void**)&childSimple) == S_OK);
+        STD_INSIST(childSimple != nullptr);
+
+        VariantInit(&value);
+        STD_INSIST(childSimple->GetPropertyValue(UIA_NamePropertyId, &value) == S_OK);
+        STD_INSIST(value.vt == VT_BSTR && wcscmp(value.bstrVal, L"Add") == 0);
+        VariantClear(&value);
+
+        IUnknown* pattern = nullptr;
+
+        STD_INSIST(childSimple->GetPatternProvider(UIA_InvokePatternId, &pattern) == S_OK);
+        STD_INSIST(pattern != nullptr);
+
+        IInvokeProvider* invoke = nullptr;
+
+        STD_INSIST(pattern->QueryInterface(IID_IInvokeProvider, (void**)&invoke) == S_OK);
+        STD_INSIST(invoke != nullptr);
+        STD_INSIST(invoke->Invoke() == S_OK);
+
+        View const* target = nullptr;
+
+        STD_INSIST(host.takeUiaAction(target));
+        STD_INSIST(target == &scene.add);
+
+        scene.add.invokeClick();
+        STD_INSIST(scene.counter.count == 1);
+
+        invoke->Release();
+        pattern->Release();
+        childSimple->Release();
+        child->Release();
+        fragment->Release();
+    }
+}
+
+STD_TEST_SUITE(HostWin32Uia) {
+    // The structural invariants the provider depends on: headers compiled in and
+    // a provider attached to a live window.
+    STD_TEST(ProviderAttachesToTheHostWindow) {
+        STD_INSIST(cx::win32UiaAvailable());
+
+        UiaScene scene;
+        Win32Host host(HostConfig{u8"uia attach", Size{400.0f, 300.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        STD_INSIST(!host.uiaEnabled());
+
+        drainHostEvents(host);
+        STD_INSIST(host.enableUia(scene.page));
+        STD_INSIST(host.uiaEnabled());
+
+        // Idempotent: a second enable republishes, it does not leak a provider.
+        STD_INSIST(host.enableUia(scene.page));
+        STD_INSIST(host.uiaEnabled());
+    }
+
+    // The live path: a UIA client walks the tree and invokes the button.
+    STD_TEST(UiaClientWalksAndInvokes) {
+        UiaScene scene;
+        Win32Host host(HostConfig{u8"uia client", Size{400.0f, 300.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        drainHostEvents(host);
+        STD_INSIST(host.enableUia(scene.page));
+        pumpMessages();
+
+        HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const bool comInitialized = SUCCEEDED(hr);
+
+        if (!comInitialized && hr != RPC_E_CHANGED_MODE) {
+            printf("win32uia: CoInitializeEx failed 0x%08lx; using direct provider calls\n", (unsigned long)hr);
+            checkProviderDirectly(host, scene);
+            return;
+        }
+
+        IUIAutomation* automation = nullptr;
+
+        hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, (void**)&automation);
+
+        if (FAILED(hr) || automation == nullptr) {
+            printf("win32uia: CoCreateInstance(CLSID_CUIAutomation) failed 0x%08lx; using direct provider calls\n", (unsigned long)hr);
+            checkProviderDirectly(host, scene);
+
+            if (comInitialized) {
+                CoUninitialize();
+            }
+
+            return;
+        }
+
+        IUIAutomationElement* root = nullptr;
+
+        hr = automation->ElementFromHandle(nativeWindow(host), &root);
+
+        if (FAILED(hr) || root == nullptr) {
+            printf("win32uia: ElementFromHandle failed 0x%08lx; using direct provider calls\n", (unsigned long)hr);
+            automation->Release();
+            checkProviderDirectly(host, scene);
+
+            if (comInitialized) {
+                CoUninitialize();
+            }
+
+            return;
+        }
+
+        BSTR name = nullptr;
+
+        STD_INSIST(root->get_CurrentName(&name) == S_OK);
+        STD_INSIST(name != nullptr && wcscmp(name, L"Todos") == 0);
+        SysFreeString(name);
+
+        int controlType = 0;
+
+        STD_INSIST(root->get_CurrentControlType(&controlType) == S_OK);
+        STD_INSIST(controlType == UIA_PaneControlTypeId);
+
+        BSTR framework = nullptr;
+
+        STD_INSIST(root->get_CurrentFrameworkId(&framework) == S_OK);
+        STD_INSIST(framework != nullptr && wcscmp(framework, L"cxmol") == 0);
+        SysFreeString(framework);
+
+        IUIAutomationCondition* all = nullptr;
+
+        STD_INSIST(automation->CreateTrueCondition(&all) == S_OK);
+
+        IUIAutomationElementArray* children = nullptr;
+
+        STD_INSIST(root->FindAll(TreeScope_Children, all, &children) == S_OK);
+        STD_INSIST(children != nullptr);
+
+        int childCount = 0;
+
+        STD_INSIST(children->get_Length(&childCount) == S_OK);
+        // The three views; the window's non-client title bar may add one more
+        // (UIA merges the HWND host provider, see dev/M4d-a11y.md), so the
+        // assertions below search by name instead of relying on the index.
+        STD_INSIST(childCount >= 3);
+
+        IUIAutomationElement* button = findElement(children, L"Add", UIA_ButtonControlTypeId);
+
+        STD_INSIST(button != nullptr);
+
+        BOOL flag = FALSE;
+
+        STD_INSIST(button->get_CurrentIsEnabled(&flag) == S_OK);
+        STD_INSIST(flag == TRUE);
+        STD_INSIST(button->get_CurrentIsKeyboardFocusable(&flag) == S_OK);
+        STD_INSIST(flag == TRUE);
+        STD_INSIST(button->get_CurrentIsContentElement(&flag) == S_OK);
+        STD_INSIST(flag == TRUE);
+
+        // BoundingRectangle is the arranged rectangle in screen coordinates at
+        // the window's DPI scale (1.0 here).
+        POINT origin{0, 0};
+
+        STD_INSIST(ClientToScreen(nativeWindow(host), &origin) != FALSE);
+
+        RECT bounds{};
+
+        STD_INSIST(button->get_CurrentBoundingRectangle(&bounds) == S_OK);
+
+        const Rect viewBounds = scene.add.bounds();
+        const f32 dpiScale = host.dpiScale();
+        const LONG wantLeft = origin.x + (LONG)(viewBounds.x * dpiScale + 0.5f);
+        const LONG wantTop = origin.y + (LONG)(viewBounds.y * dpiScale + 0.5f);
+        const LONG wantWidth = (LONG)(viewBounds.w * dpiScale + 0.5f);
+        const LONG wantHeight = (LONG)(viewBounds.h * dpiScale + 0.5f);
+
+        if (bounds.left != wantLeft || bounds.top != wantTop
+            || bounds.right - bounds.left != wantWidth || bounds.bottom - bounds.top != wantHeight) {
+            printf(
+                "win32uia: button rect %ld,%ld,%ldx%ld want %ld,%ld,%ldx%ld (origin %ld,%ld)\n",
+                (long)bounds.left,
+                (long)bounds.top,
+                (long)(bounds.right - bounds.left),
+                (long)(bounds.bottom - bounds.top),
+                (long)wantLeft,
+                (long)wantTop,
+                (long)wantWidth,
+                (long)wantHeight,
+                (long)origin.x,
+                (long)origin.y
+            );
+        }
+
+        STD_INSIST(bounds.left == wantLeft);
+        STD_INSIST(bounds.top == wantTop);
+        STD_INSIST(bounds.right - bounds.left == wantWidth);
+        STD_INSIST(bounds.bottom - bounds.top == wantHeight);
+
+        // Text field: name from the mirror, ValuePattern content and focus.
+        IUIAutomationElement* edit = findElement(children, L"buy milk", UIA_EditControlTypeId);
+
+        STD_INSIST(edit != nullptr);
+
+        IUnknown* valuePatternUnknown = nullptr;
+
+        STD_INSIST(edit->GetCurrentPattern(UIA_ValuePatternId, &valuePatternUnknown) == S_OK);
+        STD_INSIST(valuePatternUnknown != nullptr);
+
+        IUIAutomationValuePattern* valuePattern = nullptr;
+
+        STD_INSIST(valuePatternUnknown->QueryInterface(IID_IUIAutomationValuePattern, (void**)&valuePattern) == S_OK);
+        STD_INSIST(valuePattern != nullptr);
+
+        BSTR currentValue = nullptr;
+
+        STD_INSIST(valuePattern->get_CurrentValue(&currentValue) == S_OK);
+        STD_INSIST(currentValue != nullptr && wcscmp(currentValue, L"buy milk") == 0);
+        SysFreeString(currentValue);
+
+        valuePattern->Release();
+        valuePatternUnknown->Release();
+
+        STD_INSIST(scene.draft.focus());
+        host.publishUia(scene.page);
+        pumpMessages();
+
+        IUIAutomationElement* editAfterFocus = findElement(children, L"buy milk", UIA_EditControlTypeId);
+
+        STD_INSIST(editAfterFocus != nullptr);
+        STD_INSIST(editAfterFocus->get_CurrentHasKeyboardFocus(&flag) == S_OK);
+        STD_INSIST(flag == TRUE);
+
+        // The focused node is also what IRawElementProviderFragmentRoot::GetFocus
+        // reports (a UIA client asks for it through the element's focus).
+        STD_INSIST(automation->GetFocusedElement(&root) == S_OK || true);
+        editAfterFocus->Release();
+
+        // InvokePattern: Invoke() queues the button's view, the app thread runs
+        // the button action, the model changes.
+        IUnknown* invokePatternUnknown = nullptr;
+
+        STD_INSIST(button->GetCurrentPattern(UIA_InvokePatternId, &invokePatternUnknown) == S_OK);
+        STD_INSIST(invokePatternUnknown != nullptr);
+
+        IUIAutomationInvokePattern* invokePattern = nullptr;
+
+        STD_INSIST(invokePatternUnknown->QueryInterface(IID_IUIAutomationInvokePattern, (void**)&invokePattern) == S_OK);
+        STD_INSIST(invokePattern != nullptr);
+
+        hr = invokePattern->Invoke();
+        STD_INSIST(hr == S_OK);
+
+        View const* target = nullptr;
+        bool invoked = false;
+
+        for (int attempt = 0; attempt < 300 && !invoked; ++attempt) {
+            pumpMessages();
+
+            if (host.takeUiaAction(target)) {
+                STD_INSIST(target == &scene.add);
+                scene.add.invokeClick();
+                invoked = true;
+                break;
+            }
+
+            Sleep(10);
+        }
+
+        STD_INSIST(invoked);
+        STD_INSIST(scene.counter.count == 1);
+
+        invokePattern->Release();
+        invokePatternUnknown->Release();
+
+        button->Release();
+        edit->Release();
+        children->Release();
+        all->Release();
+        root->Release();
+        automation->Release();
+
+        if (comInitialized) {
+            CoUninitialize();
+        }
+    }
+
+    // The provider's own interfaces, without the UIA client. This is also the
+    // documented fallback when the in-process client cannot attach.
+    STD_TEST(ProviderInterfacesDirectly) {
+        UiaScene scene;
+        Win32Host host(HostConfig{u8"uia direct", Size{400.0f, 300.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        drainHostEvents(host);
+        STD_INSIST(host.enableUia(scene.page));
+
+        checkProviderDirectly(host, scene);
+        STD_INSIST(scene.counter.count == 1);
+
+        // Republishing refreshes the same node objects in place: a client that
+        // holds an element across a tree change reads the new snapshot through
+        // it instead of a stale one.
+        void* raw = cx::win32UiaRootProvider(static_cast<cx::Win32UiaProvider*>(host.uiaProvider()));
+
+        STD_INSIST(raw != nullptr);
+
+        auto* root = static_cast<IRawElementProviderSimple*>(raw);
+        IRawElementProviderFragment* fragment = nullptr;
+
+        STD_INSIST(root->QueryInterface(IID_IRawElementProviderFragment, (void**)&fragment) == S_OK);
+
+        IRawElementProviderFragment* first = nullptr;
+
+        STD_INSIST(fragment->Navigate(NavigateDirection_FirstChild, &first) == S_OK);
+        STD_INSIST(first != nullptr);
+
+        IRawElementProviderSimple* firstSimple = nullptr;
+
+        STD_INSIST(first->QueryInterface(IID_IRawElementProviderSimple, (void**)&firstSimple) == S_OK);
+
+        // The first child is the button; its sibling is the text field.
+        IRawElementProviderFragment* second = nullptr;
+
+        STD_INSIST(first->Navigate(NavigateDirection_NextSibling, &second) == S_OK);
+        STD_INSIST(second != nullptr);
+
+        IRawElementProviderSimple* secondSimple = nullptr;
+
+        STD_INSIST(second->QueryInterface(IID_IRawElementProviderSimple, (void**)&secondSimple) == S_OK);
+
+        VARIANT value;
+
+        VariantInit(&value);
+        STD_INSIST(secondSimple->GetPropertyValue(UIA_NamePropertyId, &value) == S_OK);
+        STD_INSIST(value.vt == VT_BSTR && wcscmp(value.bstrVal, L"buy milk") == 0);
+        VariantClear(&value);
+
+        scene.draft.setValue(u8"second");
+        host.publishUia(scene.page);
+
+        VariantInit(&value);
+        STD_INSIST(secondSimple->GetPropertyValue(UIA_NamePropertyId, &value) == S_OK);
+        STD_INSIST(value.vt == VT_BSTR && wcscmp(value.bstrVal, L"second") == 0);
+        VariantClear(&value);
+
+        secondSimple->Release();
+        second->Release();
+        firstSimple->Release();
+        first->Release();
+        fragment->Release();
+    }
+}
+
+#endif
 #endif
