@@ -33,6 +33,37 @@ namespace cx {
 
         TextMetrics metrics(TextStyle style) const noexcept override;
 
+        // Per-instance shaping/metrics cache diagnostics. The cache is bounded
+        // and preallocated: `capacity` entries of fixed size, LRU eviction,
+        // nothing is allocated on a hit. `allocations` counts the Pango/GLib
+        // objects this backend created (font descriptions, font metrics, items,
+        // glyph strings, layouts); a fully warm cache never grows it.
+        struct CacheStats {
+            u64 hits;
+            u64 misses;
+            u64 evictions;
+            u64 allocations;
+            u32 entries;
+            u32 capacity;
+            u64 bytes; // fixed preallocated footprint of shape + metrics cache
+
+            u64 metricsHits;
+            u64 metricsMisses;
+            u64 metricsEvictions;
+            u32 metricsEntries;
+            u32 metricsCapacity;
+        };
+
+        // Deterministic snapshot; never allocates.
+        CacheStats cacheStats() const noexcept;
+
+        // Drops every cached shape and metric but keeps the counters. The next
+        // call for each key is a cold miss that recomputes the uncached result.
+        void clearCache() noexcept;
+
+        // Zeroes the hit/miss/eviction/allocation counters; entries stay warm.
+        void resetCacheStats() noexcept;
+
         static stl::StringView fontPath() noexcept;
 
     private:
