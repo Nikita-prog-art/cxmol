@@ -77,6 +77,25 @@ STD_TEST_SUITE(TextDWriteEnv) {
         STD_INSIST(face != nullptr);
 
         face->Release();
+
+        // File-based face loading is the production path: the app supplies a
+        // Windows-visible TTF (CX_FONT_PATH). A .exe started from WSL cannot
+        // read WSL files (CreateFileW error 3), so use a Windows font here.
+        IDWriteFontFile* fontFile = nullptr;
+        STD_INSIST(SUCCEEDED(factory->CreateFontFileReference(L"C:\\Windows\\Fonts\\segoeui.ttf", nullptr, &fontFile)));
+
+        BOOL fileSupported = FALSE;
+        DWRITE_FONT_FILE_TYPE fileType = DWRITE_FONT_FILE_TYPE_UNKNOWN;
+        DWRITE_FONT_FACE_TYPE typeOfFace = DWRITE_FONT_FACE_TYPE_UNKNOWN;
+        UINT32 faces = 0;
+        STD_INSIST(SUCCEEDED(fontFile->Analyze(&fileSupported, &fileType, &typeOfFace, &faces)));
+        STD_INSIST(faces >= 1u);
+
+        IDWriteFontFace* fileFace = nullptr;
+        STD_INSIST(SUCCEEDED(factory->CreateFontFace(typeOfFace, 1, &fontFile, 0, DWRITE_FONT_SIMULATIONS_NONE, &fileFace)));
+        STD_INSIST(fileFace != nullptr);
+        fileFace->Release();
+        fontFile->Release();
         font->Release();
         family->Release();
         collection->Release();
