@@ -1,3 +1,5 @@
+#include <mol/text/dwrite/dwrite.h>
+
 #include <std/tst/ut.h>
 
 #if defined(_WIN32) && __has_include(<dwrite.h>)
@@ -10,6 +12,10 @@ using namespace stl;
 // test.exe (executed natively through WSL interop), so the COM/factory/layout
 // path is verified on the real platform before the TextBackend lands on top.
 STD_TEST_SUITE(TextDWriteEnv) {
+    STD_TEST(AvailabilityProbeMatchesTheGuard) {
+        STD_INSIST(cx::directWriteAvailable());
+    }
+
     STD_TEST(FactoryFormatAndLayoutWork) {
         IDWriteFactory* factory = nullptr;
         const HRESULT created = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&factory));
