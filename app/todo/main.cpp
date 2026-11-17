@@ -33,6 +33,8 @@
 
 #include <app/todo/todo_bench.h>
 #include <app/todo/todo_gl.h>
+#include <mol/a11y/a11y.h>
+
 #include <app/todo/todo_harness.h>
 
 #include <mol/bricks/theme.h>
@@ -94,6 +96,19 @@ namespace {
 
         stl::Buffer dump;
         cx::dumpViewTree(harness.app(), dump);
+
+        if (dump.length() != 0u) {
+            fwrite(dump.data(), 1, dump.length(), stdout);
+        }
+
+        return 0;
+    }
+
+    int runA11y() {
+        TodoHarness harness;
+
+        stl::Buffer dump;
+        cx::dumpA11yTree(harness.app(), dump);
 
         if (dump.length() != 0u) {
             fwrite(dump.data(), 1, dump.length(), stdout);
@@ -657,6 +672,7 @@ int main(int argc, char** argv) {
     bool compare = false;
     bool glIdle = false;
     bool gl = false;
+    bool a11y = false;
     bool haveTextOption = false;
     stl::StringView textOption;
     cx::ThemeKind theme = cx::ThemeKind::Light;
@@ -708,13 +724,17 @@ int main(int argc, char** argv) {
             gl = true;
             continue;
         }
+        if (arg == u8"--a11y") {
+            a11y = true;
+            continue;
+        }
         if (arg.startsWith(u8"--text=")) {
             haveTextOption = true;
             textOption = arg.suffix(arg.length() - 7u);
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|stub, --bench, --bench4k, --compare, --gl-idle, --gl)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|stub, --bench, --bench4k, --compare, --gl-idle, --gl, --a11y)\n");
         return 2;
     }
 
@@ -758,6 +778,10 @@ int main(int argc, char** argv) {
 
     if (inspector) {
         return runInspector();
+    }
+
+    if (a11y) {
+        return runA11y();
     }
 
     if (glIdle) {

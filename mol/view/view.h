@@ -275,6 +275,10 @@ namespace cx {
         // `dumpQuotedText`/`dumpFixed2` so the encoding stays uniform.
         virtual void dumpProps(stl::Buffer& out) const;
 
+        // The node's accessible name/value text (M3 a11y mirror). Bricks write
+        // their primary text here; the default is empty (a container).
+        virtual void a11yText(stl::Buffer& out) const;
+
         // ---- manual bind ------------------------------------------------
 
         // Manual wiring hook: the app overrides this to connect Mem/Action

@@ -54,6 +54,7 @@ namespace cx {
 
         char const* viewKind() const noexcept override;
         void dumpProps(stl::Buffer& out) const override;
+        void a11yText(stl::Buffer& out) const override;
 
         void paint(DrawList& out) const override;
 

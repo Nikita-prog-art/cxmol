@@ -94,4 +94,9 @@ namespace cx {
     void Page::dumpProps(stl::Buffer& out) const {
         dumpTextProp(out, u8"title", Title());
     }
+
+    void Page::a11yText(stl::Buffer& out) const {
+        stl::StringView text = Title();
+        out.append(text.data(), text.length());
+    }
 }

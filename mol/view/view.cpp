@@ -1141,6 +1141,10 @@ namespace cx {
         (void)out;
     }
 
+    void View::a11yText(stl::Buffer& out) const {
+        (void)out;
+    }
+
     void dumpViewTree(View const& root, stl::Buffer& out) {
         dumpViewLine(root, out, 0);
     }
