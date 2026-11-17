@@ -54,6 +54,7 @@
 #endif
 #include <mol/paint/draw_list.h>
 #include <mol/raster/raster.h>
+#include <mol/text/dwrite/dwrite.h>
 #include <mol/text/pango/pango.h>
 #include <mol/text/sdl_ttf/ttf.h>
 #include <mol/time/clock.h>
@@ -1159,7 +1160,7 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|stub, --bench, --bench4k, --compare, --gl-idle, --gl, --a11y, --win32-idle, --win32-shot=<path>)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --gl-idle, --gl, --a11y, --win32-idle, --win32-shot=<path>)\n");
         return 2;
     }
 
@@ -1187,6 +1188,27 @@ int main(int argc, char** argv) {
         fprintf(stderr, "todo: --text=pango is unavailable in this build\n");
         return 2;
 #endif
+    } else if (haveTextOption && textOption == u8"dwrite") {
+#if CX_DWRITE_COMPILED_IN
+        // The Windows backend: the committed TTF through CX_DWRITE_FONT (a
+        // Windows-visible path) and DirectWrite shaping/rasterization. A static
+        // keeps the backend alive for the whole run; it is only built when the
+        // option asks for it.
+        static cx::DirectWriteTextBackend dwrite;
+
+        if (!dwrite.valid()) {
+            const stl::StringView failed = dwrite.lastErrorStep();
+
+            fprintf(stderr, "todo: --text=dwrite is unavailable (DirectWrite/font not found at %s: %s)\n", reinterpret_cast<const char*>(cx::DirectWriteTextBackend::defaultFontPath().data()), failed.empty() ? "unknown step" : reinterpret_cast<const char*>(failed.data()));
+            return 2;
+        }
+
+        cx::setBricksTextBackend(&dwrite);
+        fprintf(stderr, "todo: text backend=dwrite\n");
+#else
+        fprintf(stderr, "todo: --text=dwrite is unavailable in this build (DirectWrite is Windows-only)\n");
+        return 2;
+#endif
     } else if (haveTextOption && textOption == u8"stub") {
         // The deterministic stub stays installed.
     } else if (!haveTextOption || textOption == u8"ttf") {
@@ -1197,7 +1219,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     } else {
-        fprintf(stderr, "todo: --text must be ttf, pango or stub\n");
+        fprintf(stderr, "todo: --text must be ttf, pango, dwrite or stub\n");
         return 2;
     }
 
