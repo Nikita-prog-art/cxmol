@@ -1,11 +1,15 @@
 #pragma once
 
+#include <mol/text/text.h>
+
+#include <std/str/view.h>
 #include <std/sys/types.h>
 
-// DirectWrite availability probe (M3). The backend itself needs the committed
-// font bytes (Windows has no DejaVu family and the cross .exe cannot open the
-// WSL path with CreateFontFileReference), so only the capability is exposed
-// until the custom font-file stream lands.
+// DirectWrite capability (M3): the backend needs the committed DejaVuSans.ttf
+// bytes, because Windows ships no "DejaVu Sans" family, so it reads the font
+// file itself and hands the bytes to DirectWrite through a custom font-file
+// stream. Everything is behind the platform guard: a non-Windows build has no
+// class at all and `directWriteAvailable()` is a constant false.
 #if defined(_WIN32) && __has_include(<dwrite.h>)
 #define CX_DWRITE_COMPILED_IN 1
 #define CX_DWRITE_AVAILABLE 1
@@ -16,13 +20,78 @@
 
 namespace cx {
 #if CX_DWRITE_COMPILED_IN
-    // True when the shared DirectWrite factory can be created on this machine.
+    // True when the shared DirectWrite factory can be created on this machine
+    // (one process-wide probe; no COM initialization, no window, no exit()).
     bool directWriteAvailable() noexcept;
 
-    // Line box for `size` points: ascent/descent/lineHeight from a text layout,
-    // which is how the backend will derive TextMetrics. False when the factory
-    // or the layout is unavailable.
-    bool directWriteLineMetrics(float size, float& ascent, float& descent, float& lineHeight) noexcept;
+    // The Windows text backend: shaping through IDWriteTextAnalyzer
+    // (AnalyzeScript + GetGlyphs + GetGlyphPlacements, advances in DIPs), line
+    // metrics from a cached IDWriteTextLayout (DWRITE_LINE_METRICS), and A8
+    // masks from IDWriteGlyphRunAnalysis with DWRITE_TEXTURE_ALIASED_1x1.
+    //
+    // The font is the committed DejaVuSans.ttf next to the SDL_ttf backend.
+    // Windows has no DejaVu family, so the backend reads the TTF itself and
+    // serves it to DirectWrite as an in-memory font-file stream.
+    //
+    // Font path, in order: CX_DWRITE_FONT (a Windows-visible path, e.g. a copy
+    // in %TEMP% or a \\wsl.localhost UNC path), CX_FONT_PATH (the same override
+    // the SDL_ttf backend reads), then the compile-time path of the committed
+    // asset derived from __FILE__.
+    //
+    // A backend that cannot read its font reports valid() == false and every
+    // query degrades to an empty/zero/false result; nothing exits the process.
+    class DirectWriteTextBackend final: public TextBackend {
+    public:
+        // The resolved font path (UTF-8). Reads CX_DWRITE_FONT and CX_FONT_PATH
+        // on every call, so a test can point at a fixture without rebuilding.
+        static stl::StringView defaultFontPath() noexcept;
+
+        // True when the DirectWrite factory is available in this build and on
+        // this host. A backend can still be invalid (font missing) even when
+        // this is true.
+        static bool available() noexcept;
+
+        static constexpr f32 defaultFontSize = 16.0f;
+
+        explicit DirectWriteTextBackend(stl::StringView fontPath = defaultFontPath(), f32 fontSize = defaultFontSize) noexcept;
+        ~DirectWriteTextBackend() noexcept override;
+
+        DirectWriteTextBackend(const DirectWriteTextBackend&) = delete;
+        DirectWriteTextBackend& operator=(const DirectWriteTextBackend&) = delete;
+
+        // The TTF was readable and DirectWrite accepted it as a face. An invalid
+        // backend is inert but safe to call.
+        bool valid() const noexcept;
+
+        // Claims the default family (empty string), the committed face's name
+        // and the generic sans aliases; never claims an unrelated family.
+        bool match(stl::StringView family) const noexcept override;
+
+        // Shapes at `style.size` DIPs, clamped to [1, 512]; a non-positive size
+        // falls back to the constructor size. The size of the most recent call
+        // is stamped on the backend, because TextBackend::rasterize carries no
+        // style: shape() and rasterize() are paired on one backend, exactly like
+        // the SDL_ttf backend.
+        ShapedText shape(stl::StringView text, TextStyle style, Glyph* glyphs = nullptr, size_t capacity = 0) const noexcept override;
+
+        // A8 coverage clipped to the caller's mask. `origin` is the top-left of
+        // the line box, so the baseline is origin.y + shaped.ascent. Glyph masks
+        // are merged with max(), and every pixel of the mask is written (padding
+        // bytes are not). Uses the size stamped by the last shape().
+        bool rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept override;
+
+        TextMetrics metrics(TextStyle style) const noexcept override;
+
+        // Diagnostics for tests: the last failing step and its HRESULT (a Win32
+        // file error is stored as the negative HRESULT-style code). Empty and 0
+        // after successful calls.
+        stl::StringView lastErrorStep() const noexcept;
+        i32 lastErrorHr() const noexcept;
+
+    private:
+        struct Impl;
+        Impl* impl_;
+    };
 #else
     inline bool directWriteAvailable() noexcept {
         return false;
