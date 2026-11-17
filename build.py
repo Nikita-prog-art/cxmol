@@ -49,12 +49,17 @@ if target_is_windows:
         "-lws2_32",
         "-liphlpapi",
         "-ldbghelp",
+        "-lopengl32",
+        "-lgdi32",
+        "-luser32",
     ]
 else:
     system_deps = [
         pkg_config("sdl3", required=False),
         pkg_config("freetype2", required=False),
         pkg_config("sdl3-ttf", required=False),
+        pkg_config("egl", required=False),
+        pkg_config("glesv2", required=False),
     ]
 
 
