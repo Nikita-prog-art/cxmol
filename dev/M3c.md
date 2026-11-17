@@ -60,6 +60,13 @@ three separable tracks; gates stay `./dev/accept.sh` → `M0 ACCEPTED` /
   DirectWrite test must receive the TTF through a Windows-visible path: `win.sh`
   can copy it to the Windows temp dir and export `CX_DWRITE_FONT=C:\...`, which
   also exercises the production override the backend will support.
+  First raster attempt (`GetGlyphIndices` → `CreateGlyphRunAnalysis` →
+  `GetAlphaTextureBounds`) built and linked but failed at runtime: the glyph
+  advances passed to `DWRITE_GLYPH_RUN` must be in DIPs (design units scaled by
+  `fontEmSize / designUnitsPerEm`), and `CreateGlyphRunAnalysis` takes
+  `renderingMode`/`measuringMode` (not a texture type). The probe was reverted to
+  keep the cross gate green; the backend must scale advances and then request
+  `DWRITE_TEXTURE_ALIASED_1x1` bounds.
 - No new dependencies in `build.py` for other platforms; Windows links
   `dwrite`/`d2d1` only in the Windows branch, macOS frameworks only on macOS.
 
