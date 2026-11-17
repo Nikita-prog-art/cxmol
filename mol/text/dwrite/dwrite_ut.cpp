@@ -33,8 +33,9 @@ STD_TEST_SUITE(TextDWriteEnv) {
 
         // The backend will map clusters to our Glyph byte offsets, so the
         // cluster API is part of the environment contract too.
+        DWRITE_CLUSTER_METRICS clusters[8] = {};
         UINT32 clusterCount = 0;
-        STD_INSIST(SUCCEEDED(layout->GetClusterMetrics(nullptr, 0, &clusterCount)));
+        STD_INSIST(SUCCEEDED(layout->GetClusterMetrics(clusters, 8, &clusterCount)));
         STD_INSIST(clusterCount > 0u);
 
         layout->Release();
