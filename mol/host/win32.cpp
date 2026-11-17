@@ -13,9 +13,33 @@
         #define NOMINMAX
     #endif
     #include <windows.h>
+#include <imm.h>
 
 namespace cx {
     namespace {
+    u32 utf8Encode(u32 codepoint, u8* out) noexcept {
+        if (codepoint < 0x80u) {
+            out[0] = static_cast<u8>(codepoint);
+            return 1;
+        }
+        if (codepoint < 0x800u) {
+            out[0] = static_cast<u8>(0xC0u | (codepoint >> 6));
+            out[1] = static_cast<u8>(0x80u | (codepoint & 0x3Fu));
+            return 2;
+        }
+        if (codepoint < 0x10000u) {
+            out[0] = static_cast<u8>(0xE0u | (codepoint >> 12));
+            out[1] = static_cast<u8>(0x80u | ((codepoint >> 6) & 0x3Fu));
+            out[2] = static_cast<u8>(0x80u | (codepoint & 0x3Fu));
+            return 3;
+        }
+        out[0] = static_cast<u8>(0xF0u | (codepoint >> 18));
+        out[1] = static_cast<u8>(0x80u | ((codepoint >> 12) & 0x3Fu));
+        out[2] = static_cast<u8>(0x80u | ((codepoint >> 6) & 0x3Fu));
+        out[3] = static_cast<u8>(0x80u | (codepoint & 0x3Fu));
+        return 4;
+    }
+
         // The native target only sees GL 1.1 headers (or none at all), so the
         // host carries the handful of GL declarations it needs instead of
         // including <GL/gl.h>. Entry points are resolved at run time through
@@ -294,6 +318,8 @@ namespace cx {
         // One translated event per dispatched message; poll() hands it out and
         // resumes PeekMessage, so no event queue has to grow here.
         Event pending{};
+        u8 textBuffer[128] = {};
+        u32 textLength = 0;
         bool hasPending = false;
 
         // Retained frame: a top-down 32bpp DIB, so WM_PAINT can repaint the
@@ -742,20 +768,75 @@ namespace cx {
                 emit(event);
                 return 0;
             }
+            case WM_IME_STARTCOMPOSITION: {
+                Event event;
+
+                event.type = EventType::CompositionStart;
+                textLength = 0;
+                event.text = stl::StringView(textBuffer, static_cast<size_t>(0));
+                emit(event);
+                return 0;
+            }
+            case WM_IME_COMPOSITION: {
+                if ((lParam & GCS_RESULTSTR) != 0) {
+                    HIMC context = ImmGetContext(hwnd);
+
+                    if (context != nullptr) {
+                        const LONG bytes = ImmGetCompositionStringW(context, GCS_RESULTSTR, nullptr, 0);
+
+                        if (bytes > 0) {
+                            wchar_t wide[64];
+                            const LONG room = bytes < static_cast<LONG>(sizeof(wide)) ? bytes : static_cast<LONG>(sizeof(wide));
+                            const LONG copied = ImmGetCompositionStringW(context, GCS_RESULTSTR, wide, room);
+
+                            textLength = 0;
+
+                            for (LONG i = 0; i < copied / static_cast<LONG>(sizeof(wchar_t)); ++i) {
+                                const u32 codepoint = static_cast<u32>(static_cast<u16>(wide[i]));
+
+                                if (textLength + 4u < sizeof(textBuffer)) {
+                                    textLength += utf8Encode(codepoint, textBuffer + textLength);
+                                }
+                            }
+
+                            Event event;
+
+                            event.type = EventType::CompositionCommit;
+                            event.text = stl::StringView(textBuffer, static_cast<size_t>(textLength));
+                            emit(event);
+                        }
+
+                        ImmReleaseContext(hwnd, context);
+                    }
+                }
+                return 0;
+            }
+            case WM_IME_ENDCOMPOSITION: {
+                Event event;
+
+                event.type = EventType::CompositionCancel;
+                textLength = 0;
+                event.text = stl::StringView(textBuffer, static_cast<size_t>(0));
+                emit(event);
+                return 0;
+            }
+            case WM_IME_CHAR: {
+                textLength = utf8Encode(static_cast<u32>(wParam), textBuffer);
+
+                Event event;
+
+                event.type = EventType::CompositionCommit;
+                event.text = stl::StringView(textBuffer, static_cast<size_t>(textLength));
+                emit(event);
+                return 0;
+            }
             case WM_IME_SETCONTEXT:
-            case WM_IME_STARTCOMPOSITION:
-            case WM_IME_COMPOSITION:
-            case WM_IME_ENDCOMPOSITION:
-            case WM_IME_CHAR:
             case WM_IME_REQUEST:
             case WM_IME_NOTIFY:
             case WM_IME_SELECT:
             case WM_IME_COMPOSITIONFULL:
             case WM_CHAR:
             case WM_SYSCHAR:
-                // No text-input event exists in the Host interface, so the IME
-                // is a deterministic stub: consumed here, never forwarded to
-                // DefWindowProc, no composition window and no side effects.
                 return 0;
             default:
                 return DefWindowProcW(hwnd, msg, wParam, lParam);
