@@ -2,6 +2,7 @@
 
     #include <windows.h>
 
+    #include <mol/gl/surface.h>
     #include <mol/host/win32.h>
     #include <mol/time/clock.h>
 
@@ -14,10 +15,11 @@ using namespace stl;
 using namespace cx;
 
 namespace {
-    // The native target has no GL headers beyond 1.1 and this test must not
-    // depend on mol/gl, so the few types, enums and entry points the FBO smoke
-    // test needs are declared here. Everything is resolved through
-    // Win32Host::glProc().
+    // The native target has no GL headers beyond 1.1 and this test must not link
+    // the GL renderer, so the few types, enums and entry points the FBO and
+    // windowed-surface smoke tests need are declared here (only the header-only
+    // GlSurface interface is included). Everything is resolved at run time
+    // through Win32Host::glProc().
     using GlUint = unsigned int;
     using GlInt = int;
     using GlSizei = int;
@@ -625,6 +627,109 @@ STD_TEST_SUITE(HostWin32) {
         STD_INSIST(getError() == glNoError);
 
         host.glSwapBuffers();
+    }
+
+    // M5a: the interactive windowed surface borrows the host's HWND and WGL
+    // context, draws into the default framebuffer (0) and presents with
+    // SwapBuffers. Everything happens on a hidden window (no WS_VISIBLE), so a
+    // context, a clear, a readback and a swap work without ever showing
+    // anything on the desktop.
+    STD_TEST(HiddenWindowGlSurfaceUsesTheDefaultFramebuffer) {
+        Win32Host host(HostConfig{u8"win32 window gl", Size{160.0f, 120.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        STD_INSIST((GetWindowLongPtrW(nativeWindow(host), GWL_STYLE) & WS_VISIBLE) == 0);
+        STD_INSIST(host.glSurface() == nullptr);
+        STD_INSIST(!host.glReady());
+        STD_INSIST(host.enableGl());
+        STD_INSIST(host.glReady());
+        STD_INSIST(host.glSurface() != nullptr);
+        STD_INSIST(host.glSurface()->framebuffer() == 0u);
+        STD_INSIST(host.glSurface()->width() > 0);
+        STD_INSIST(host.glSurface()->height() > 0);
+        STD_INSIST(host.glSurface()->makeCurrent());
+
+        auto viewport = (GlViewportFn)host.glProc("glViewport");
+        auto clearColor = (GlClearColorFn)host.glProc("glClearColor");
+        auto clear = (GlClearFn)host.glProc("glClear");
+        auto readPixels = (GlReadPixelsFn)host.glProc("glReadPixels");
+        auto getError = (GlGetErrorFn)host.glProc("glGetError");
+
+        STD_INSIST(viewport != nullptr);
+        STD_INSIST(clearColor != nullptr);
+        STD_INSIST(clear != nullptr);
+        STD_INSIST(readPixels != nullptr);
+        STD_INSIST(getError != nullptr);
+
+        const i32 width = host.glSurface()->width();
+        const i32 height = host.glSurface()->height();
+
+        viewport(0, 0, width, height);
+        clearColor(0.25f, 0.5f, 0.75f, 1.0f);
+        clear(glColorBufferBit);
+
+        GlUbyte pixel[4] = {0, 0, 0, 0};
+
+        readPixels(width / 2, height / 2, 1, 1, glRgba, glUnsignedByte, pixel);
+        STD_INSIST(pixel[0] >= 63 && pixel[0] <= 65);
+        STD_INSIST(pixel[1] >= 127 && pixel[1] <= 129);
+        STD_INSIST(pixel[2] >= 190 && pixel[2] <= 192);
+        STD_INSIST(pixel[3] == 255);
+
+        // The capture path reads the back buffer top-down and needs no GDI.
+        stl::Buffer rgba;
+        const u64 swaps = host.glSwapCount();
+
+        STD_INSIST(host.readGlPixels(rgba));
+        STD_INSIST(rgba.length() == (size_t)width * (size_t)height * 4u);
+
+        const u8* center = static_cast<const u8*>(rgba.data()) + ((size_t)(height / 2) * (size_t)width + (size_t)(width / 2)) * 4u;
+
+        STD_INSIST(center[0] >= 63 && center[0] <= 65);
+        STD_INSIST(center[1] >= 127 && center[1] <= 129);
+        STD_INSIST(center[2] >= 190 && center[2] <= 192);
+        STD_INSIST(center[3] == 255);
+
+        host.glSurface()->swap();
+        STD_INSIST(host.glSwapCount() == swaps + 1);
+        STD_INSIST(getError() == glNoError);
+
+        // enableGl() is idempotent and keeps the same surface.
+        STD_INSIST(host.enableGl());
+        STD_INSIST(host.glSurface()->framebuffer() == 0u);
+
+        printf("win32host: window gl=%dx%d swaps=%llu\n", (int)width, (int)height, (unsigned long long)host.glSwapCount());
+    }
+
+    // A host with the interactive GL surface still idles inside wait(): an
+    // empty queue blocks out the whole deadline and no frame, swap or present
+    // happens. This is the host-side contract behind `todo --win32-idle --gl`.
+    STD_TEST(GlIdleWaitRunsNoFrames) {
+        Win32Host host(HostConfig{u8"win32 gl idle", Size{160.0f, 120.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        STD_INSIST(host.enableGl());
+        STD_INSIST(host.glReady());
+        drainEvents(host);
+        host.clearFrameNeeded();
+
+        const u64 presents = host.presentCount();
+        const u64 swaps = host.glSwapCount();
+        const u64 started = cx::nowUs();
+
+        STD_INSIST(!host.wait(started + 60'000u));
+        STD_INSIST(cx::nowUs() - started >= 50'000u);
+        STD_INSIST(host.presentCount() == presents);
+        STD_INSIST(host.glSwapCount() == swaps);
+        STD_INSIST(!host.frameNeeded());
+        STD_INSIST(!host.quitRequested());
+
+        Event event;
+
+        STD_INSIST(!host.poll(event));
+        STD_INSIST(host.glReady());
+
+        printf("win32host: gl idle presents=%llu swaps=%llu\n", (unsigned long long)presents, (unsigned long long)swaps);
     }
 
     // Graceful shutdown: the destructor destroys the window (with its GL

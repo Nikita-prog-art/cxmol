@@ -1,6 +1,8 @@
 #include <mol/host/win32.h>
+#include <mol/host/win32_gl.h>
 #include <mol/host/win32_uia.h>
 
+#include <mol/gl/gl_api.h>
 #include <mol/time/clock.h>
 
 #include <std/sys/atomic.h>
@@ -364,6 +366,10 @@ namespace cx {
         bool glTried = false;
         bool glOk = false;
         bool glCore = false;
+        u64 glSwaps = 0;
+        // Windowed surface for Host::enableGl(); owned here, borrowed by the
+        // renderer for the whole session.
+        Win32WindowGlSurface* glSurface = nullptr;
         char glVersion[256] = {};
 
         f32 scale() const noexcept;
@@ -496,7 +502,10 @@ namespace cx {
         HDC dc = BeginPaint(hwnd, &ps);
 
         if (dc) {
-            if (dib) {
+            if (glSurface != nullptr) {
+                // The GL path owns the client area: blitting the retained CPU
+                // DIB here would paint a stale frame over the GL window.
+            } else if (dib) {
                 blit(dc);
             } else {
                 RECT rect;
@@ -1132,6 +1141,11 @@ namespace cx {
             impl_->uia = nullptr;
         }
 
+        // The windowed surface borrows the context and DC, so drop it before
+        // destroyGl() tears them down.
+        delete impl_->glSurface;
+        impl_->glSurface = nullptr;
+
         impl_->destroyGl();
 
         if (impl_->windowDc) {
@@ -1474,6 +1488,91 @@ namespace cx {
         }
     }
 
+    bool Win32Host::enableGl() noexcept {
+        if (!impl_ || !impl_->hwnd || impl_->destroyed) {
+            return false;
+        }
+
+        if (!ensureGl()) {
+            return false;
+        }
+
+        if (impl_->glSurface == nullptr) {
+            auto* surface = new Win32WindowGlSurface(*this);
+
+            if (!surface->init() || !gl::ensureLoaded(surface->getProcAddress())) {
+                delete surface;
+
+                return false;
+            }
+
+            impl_->glSurface = surface;
+        }
+
+        return true;
+    }
+
+    gl::GlSurface* Win32Host::glSurface() noexcept {
+        return impl_ != nullptr ? impl_->glSurface : nullptr;
+    }
+
+    bool Win32Host::glReady() const noexcept {
+        return impl_ != nullptr && impl_->glSurface != nullptr && impl_->glOk;
+    }
+
+    bool Win32Host::readGlPixels(stl::Buffer& rgba) noexcept {
+        if (!impl_ || !impl_->glOk || impl_->glSurface == nullptr || !impl_->makeGlCurrent()) {
+            return false;
+        }
+
+        gl::Api& gl = gl::api();
+
+        if (!gl.valid() || gl.ReadPixels == nullptr || gl.BindFramebuffer == nullptr) {
+            return false;
+        }
+
+        const i32 width = impl_->pixels.w > 0.0f ? static_cast<i32>(impl_->pixels.w + 0.5f) : 0;
+        const i32 height = impl_->pixels.h > 0.0f ? static_cast<i32>(impl_->pixels.h + 0.5f) : 0;
+
+        if (width <= 0 || height <= 0) {
+            return false;
+        }
+
+        const size_t stride = static_cast<size_t>(width) * 4u;
+        const size_t bytes = stride * static_cast<size_t>(height);
+
+        rgba.grow(bytes);
+        u8* data = static_cast<u8*>(rgba.mutData());
+
+        // The window's default framebuffer is double buffered and the renderer
+        // has just drawn, so the back buffer holds the frame; the frame is read
+        // before swap() discards it.
+        gl.BindFramebuffer(gl::Framebuffer, 0);
+        gl.ReadPixels(0, 0, width, height, gl::Rgba, gl::UnsignedByte, data);
+
+        if (gl.GetError() != gl::NoError) {
+            return false;
+        }
+
+        // glReadPixels is bottom-up; Canvas and the BMP writer are top-down.
+        for (i32 y = 0; y < height / 2; ++y) {
+            u8* top = data + static_cast<size_t>(y) * stride;
+            u8* bottom = data + static_cast<size_t>(height - 1 - y) * stride;
+
+            for (size_t i = 0; i < stride; ++i) {
+                const u8 tmp = top[i];
+
+                top[i] = bottom[i];
+                bottom[i] = tmp;
+            }
+        }
+
+        // grow() only reserves capacity; publish the image length as well.
+        rgba.seekAbsolute(bytes);
+
+        return true;
+    }
+
     bool Win32Host::quitRequested() const noexcept {
         return impl_ && impl_->quit;
     }
@@ -1542,7 +1641,12 @@ namespace cx {
     void Win32Host::glSwapBuffers() {
         if (impl_ && impl_->glOk && impl_->windowDc) {
             SwapBuffers(impl_->windowDc);
+            ++impl_->glSwaps;
         }
+    }
+
+    u64 Win32Host::glSwapCount() const noexcept {
+        return impl_ ? impl_->glSwaps : 0;
     }
 
     u64 Win32Host::presentCount() const noexcept {

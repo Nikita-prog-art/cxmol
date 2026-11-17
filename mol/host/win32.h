@@ -57,6 +57,18 @@ namespace cx {
         bool wait(u64 deadlineUs) override;
         void present(Canvas const& canvas) override;
 
+        // Interactive GL (Host::enableGl/glSurface/glReady): a windowed WGL
+        // surface on this host's HWND, rendering into the default framebuffer
+        // (0) and presenting with SwapBuffers. enableGl() creates the WGL
+        // context on first use and returns false when the driver/host cannot
+        // provide one; the CPU present path keeps working in that case. The
+        // surface lives in the host and stays valid until destruction. Once GL
+        // is enabled WM_PAINT no longer blits the retained CPU DIB (that would
+        // paint a stale frame over the GL window).
+        bool enableGl() noexcept override;
+        gl::GlSurface* glSurface() noexcept override;
+        bool glReady() const noexcept override;
+
         // True when the window exists. A host whose window creation failed is
         // inert: poll/wait return false, present does nothing.
         bool available() const noexcept;
@@ -135,8 +147,19 @@ namespace cx {
         bool glMakeCurrent() noexcept;
 
         // SwapBuffers for a double-buffered GL surface; a no-op without a
-        // context.
+        // context. Counted by glSwapCount() so a test can prove an idle window
+        // swaps nothing.
         void glSwapBuffers();
+        u64 glSwapCount() const noexcept;
+
+        // Reads the current GL back buffer (default framebuffer 0) of the
+        // windowed GL surface into `rgba` as a top-down RGBA8 image of exactly
+        // pixelSize(). glReadPixels returns bottom-up rows, so the rows are
+        // flipped in place; the caller owns the storage. False when GL is not
+        // enabled, no context is current or the extent is empty. Capture helper
+        // for `todo --win32-shot --gl`: a windowed GL surface is not reliably
+        // GDI-readable, so the frame comes from the back buffer.
+        bool readGlPixels(stl::Buffer& rgba) noexcept;
 
         // Observability for tests and the wave-2 damage work: number of
         // present() calls, an FNV-1a checksum of the retained DIB bytes and
