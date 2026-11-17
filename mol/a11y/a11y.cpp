@@ -25,7 +25,7 @@ namespace cx {
             }
         }
 
-        void dumpTree(View const& view, stl::Buffer& out, u32 depth) noexcept {
+        void dumpTree(View const& view, stl::Buffer& out, u32 depth, stl::Buffer& scratch) noexcept {
             indent(out, depth);
             const char* role = a11yRoleName(a11yRoleOf(view));
             size_t roleLength = 0;
@@ -37,9 +37,14 @@ namespace cx {
             out.append(role, roleLength);
             out.append(" ", 1);
 
-            stl::Buffer name;
-            view.a11yText(name);
-            dumpQuotedText(out, stl::StringView(static_cast<const u8*>(name.data()), name.length()));
+            scratch.reset();
+            view.a11yName(scratch);
+            dumpQuotedText(out, stl::StringView(static_cast<const u8*>(scratch.data()), scratch.length()));
+
+            out.append(" value=", 7);
+            scratch.reset();
+            view.a11yValue(scratch);
+            dumpQuotedText(out, stl::StringView(static_cast<const u8*>(scratch.data()), scratch.length()));
 
             out.append(" bounds=", 8);
             dumpFixed2(out, view.bounds().x);
@@ -52,13 +57,13 @@ namespace cx {
             out.append(" focused=", 9);
             out.append(view.focused() ? "1" : "0", 1);
             out.append(" disabled=", 10);
-            out.append("0", 1);
+            out.append(view.a11yEnabled() ? "0" : "1", 1);
             out.append(" children=", 10);
             appendU64(out, static_cast<u64>(view.childCount()));
             out.append("\n", 1);
 
             for (size_t i = 0; i < view.childCount(); ++i) {
-                dumpTree(*view.child(i), out, depth + 1u);
+                dumpTree(*view.child(i), out, depth + 1u, scratch);
             }
         }
     }
@@ -118,6 +123,8 @@ namespace cx {
     }
 
     void dumpA11yTree(View const& root, stl::Buffer& out) {
-        dumpTree(root, out, 0u);
+        stl::Buffer scratch;
+
+        dumpTree(root, out, 0u, scratch);
     }
 }

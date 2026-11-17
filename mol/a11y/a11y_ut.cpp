@@ -45,6 +45,7 @@ STD_TEST_SUITE(A11yMirror) {
 
         page.setTitle(u8"Todos");
         field.setHint(u8"hint");
+        field.setValue(u8"draft");
         button.setLabel(u8"Add");
         label.setText(u8"Row text");
 
@@ -60,22 +61,89 @@ STD_TEST_SUITE(A11yMirror) {
         stl::Buffer dump;
         cx::dumpA11yTree(page, dump);
 
-        STD_INSIST(contains(dump, u8"page \"Todos\""));
-        STD_INSIST(contains(dump, u8"button \"Add\""));
-        STD_INSIST(contains(dump, u8"text \"Row text\""));
-        STD_INSIST(contains(dump, u8"textfield \"\""));
-        STD_INSIST(contains(dump, u8"row \"\""));
+        STD_INSIST(contains(dump, u8"page \"Todos\" value=\"\""));
+        STD_INSIST(contains(dump, u8"button \"Add\" value=\"\""));
+        STD_INSIST(contains(dump, u8"text \"Row text\" value=\"\""));
+        // Name and value are separate channels: the hint names the field, the
+        // typed text is its value.
+        STD_INSIST(contains(dump, u8"textfield \"hint\" value=\"draft\""));
+        STD_INSIST(contains(dump, u8"row \"\" value=\"\""));
         STD_INSIST(contains(dump, u8"children=1"));
 
         STD_INSIST(field.focus());
         stl::Buffer focusedDump;
         cx::dumpA11yTree(page, focusedDump);
-        STD_INSIST(contains(focusedDump, u8"textfield \"\" bounds="));
+        STD_INSIST(contains(focusedDump, u8"textfield \"hint\" value=\"draft\" bounds="));
         STD_INSIST(contains(focusedDump, u8"focused=1"));
 
         stl::Buffer again;
         cx::dumpA11yTree(page, again);
         STD_INSIST(again.length() == focusedDump.length());
+
+        root.setRoot(nullptr);
+    }
+
+    // A disabled brick is still in the tree (a reader can announce it) but the
+    // mirror reports disabled=1 and a11yEnabled() false.
+    STD_TEST(DisabledSourceComesFromTheBrick) {
+        cx::Page page;
+        cx::Button enabled;
+        cx::Button disabled;
+
+        enabled.setLabel(u8"Add");
+        disabled.setLabel(u8"Delete");
+        disabled.setDisabled(true);
+        page.addChild(&enabled);
+        page.addChild(&disabled);
+
+        cx::ViewRoot root;
+        root.setRoot(&page);
+        page.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 100.0f});
+
+        STD_INSIST(enabled.a11yEnabled());
+        STD_INSIST(!disabled.a11yEnabled());
+
+        stl::Buffer dump;
+        cx::dumpA11yTree(page, dump);
+        STD_INSIST(contains(dump, u8"button \"Add\" value=\"\""));
+        STD_INSIST(contains(dump, u8"button \"Delete\" value=\"\""));
+        STD_INSIST(contains(dump, u8"disabled=0"));
+        STD_INSIST(contains(dump, u8"disabled=1"));
+
+        root.setRoot(nullptr);
+    }
+
+    // The write hook is the app-side half of EditableText/UIA SetValue: it goes
+    // through the brick's own setValue(), so the value changes and the tree asks
+    // for exactly the frame the write invalidated.
+    STD_TEST(AccessibleWriteGoesThroughTheBrick) {
+        cx::String field;
+        field.setHint(u8"hint");
+        field.setValue(u8"before");
+
+        cx::Page page;
+        page.addChild(&field);
+
+        cx::ViewRoot root;
+        root.setRoot(&page);
+        page.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 100.0f});
+
+        cx::DrawList settled;
+        while (root.frameNeeded()) {
+            settled.clear();
+            page.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 100.0f});
+            (void)root.paint(settled);
+        }
+
+        STD_INSIST(!root.frameNeeded());
+        STD_INSIST(field.a11ySetValue(u8"after"));
+        STD_INSIST(cx::StringView(field.Value()) == u8"after");
+        STD_INSIST(root.frameNeeded());
+        STD_INSIST(!field.a11ySetValue(u8"after"));
+
+        // A plain View is not writable, which is what the providers report.
+        cx::View plain;
+        STD_INSIST(!plain.a11ySetValue(u8"nope"));
 
         root.setRoot(nullptr);
     }

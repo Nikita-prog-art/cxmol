@@ -48,7 +48,7 @@ namespace cx {
         dumpTextProp(out, u8"text", Text());
     }
 
-    void Label::a11yText(stl::Buffer& out) const {
+    void Label::a11yName(stl::Buffer& out) const {
         stl::StringView text = Text();
         out.append(text.data(), text.length());
     }

@@ -44,6 +44,10 @@ namespace cx {
 
         char const* viewKind() const noexcept override;
         void dumpProps(stl::Buffer& out) const override;
+        // Name from contents: a row's accessible name is the text of its first
+        // label child, the same text a sighted user reads. Empty when the row
+        // has no label (the label child still exposes its own name).
+        void a11yName(stl::Buffer& out) const override;
 
         // Rectangle of the last placement, in the list's content coordinates.
         Rect slot() const noexcept;

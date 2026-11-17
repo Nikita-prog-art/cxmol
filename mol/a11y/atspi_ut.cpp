@@ -95,6 +95,7 @@ STD_TEST_SUITE(A11yAtspi) {
         const cx::AtspiInterfaces field = cx::atspiInterfacesOf(cx::A11yRole::TextField);
 
         STD_INSIST(cx::hasInterface(field, cx::AtspiInterfaces::Text));
+        STD_INSIST(cx::hasInterface(field, cx::AtspiInterfaces::EditableText));
         STD_INSIST(!cx::hasInterface(field, cx::AtspiInterfaces::Action));
 
         const cx::AtspiInterfaces root = cx::atspiInterfacesOf(cx::A11yRole::Unknown, true);
@@ -125,6 +126,15 @@ STD_TEST_SUITE(A11yAtspi) {
 
         STD_INSIST((static_cast<u32>(plain) & static_cast<u32>(cx::AtspiState::Focusable)) == 0u);
         STD_INSIST((static_cast<u32>(plain) & static_cast<u32>(cx::AtspiState::Editable)) == 0u);
+
+        // A disabled button loses ENABLED/SENSITIVE and FOCUSABLE but stays
+        // SHOWING/VISIBLE, so a reader can still announce it.
+        const cx::AtspiState disabled = cx::atspiStateOf(cx::A11yRole::Button, false, false);
+
+        STD_INSIST((static_cast<u32>(disabled) & static_cast<u32>(cx::AtspiState::Enabled)) == 0u);
+        STD_INSIST((static_cast<u32>(disabled) & static_cast<u32>(cx::AtspiState::Sensitive)) == 0u);
+        STD_INSIST((static_cast<u32>(disabled) & static_cast<u32>(cx::AtspiState::Focusable)) == 0u);
+        STD_INSIST((static_cast<u32>(disabled) & static_cast<u32>(cx::AtspiState::Visible)) != 0u);
     }
 
     // The snapshot is the provider's only input: pre-order, names from the
@@ -141,6 +151,7 @@ STD_TEST_SUITE(A11yAtspi) {
         button.setLabel(u8"Add");
         label.setText(u8"Row text");
         field.setHint(u8"hint");
+        field.setValue(u8"draft");
 
         page.addChild(&row);
         page.addChild(&button);
@@ -171,9 +182,14 @@ STD_TEST_SUITE(A11yAtspi) {
         STD_INSIST(snapshot.nodes[4].role == cx::A11yRole::Text);
         STD_INSIST(snapshot.nodes[5].role == cx::A11yRole::List);
 
-        STD_INSIST(nameIs(snapshot, 2u, u8""));
+        // The entry is named by its hint; its value is the separately published
+        // text channel (Text/EditableText and UIA ValuePattern read it).
+        STD_INSIST(nameIs(snapshot, 2u, u8"hint"));
+        STD_INSIST(snapshot.valueOf(2u) == u8"draft");
         STD_INSIST(nameIs(snapshot, 3u, u8"Add"));
         STD_INSIST(nameIs(snapshot, 4u, u8"Row text"));
+        STD_INSIST(snapshot.valueOf(3u) == u8"");
+        STD_INSIST(snapshot.valueOf(4u) == u8"");
 
         STD_INSIST(snapshot.nodes[2].focused);
         STD_INSIST(!snapshot.nodes[3].focused);

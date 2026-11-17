@@ -142,6 +142,15 @@ grep -q 'OK:' "$log" || die "test.exe printed no OK summary"
 # a gate that silently lost them (a stale object, a wrong guard) must not pass.
 grep -q 'HostWin32::' "$log" || die "test.exe did not run the HostWin32 suite"
 grep -q 'HostWin32Uia::' "$log" || die "test.exe did not run the HostWin32Uia suite"
+# UIA events: the live client must attach and receive the scripted focus,
+# property and structure events. A silent fallback (live=0) fails the gate.
+uia_events=$(grep '^win32uia: events ' "$log" | tail -n 1)
+[ -n "$uia_events" ] || die "test.exe printed no win32uia events line"
+case "$uia_events" in
+    *live=1*) ;;
+    *) die "the UIA event client did not run live: $uia_events" ;;
+esac
+say "test.exe: $uia_events"
 # The DirectWrite suite is the only place the Windows text backend is exercised;
 # a gate that silently skipped it must not pass.
 grep -q 'TextDWrite::' "$log" || die "test.exe did not run the TextDWrite suite"

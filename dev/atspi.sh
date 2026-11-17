@@ -11,6 +11,14 @@
 # invokes the Add button through org.a11y.atspi.Action and checks that the todo
 # model gained the row (and that the new row's label is in the walked tree).
 #
+# It also registers a real libatspi event listener before changing anything and
+# asserts the provider's org.a11y.atspi.Event.Object signals arrive: StateChanged
+# for focus and enabled/disabled, PropertyChange for name and value, TextChanged
+# for edits and ChildrenChanged for the list gaining its first row. The same run
+# drives the writable path (Component.GrabFocus, EditableText.SetTextContents)
+# and proves the write reaches the app model, the Text interface and a fresh
+# walk in exactly one frame.
+#
 # Everything runs in one `dbus-run-session`, so no user bus is touched and no
 # process outlives the gate. XDG_RUNTIME_DIR must be writable: at-spi-bus-launcher
 # puts the accessibility bus socket under $XDG_RUNTIME_DIR/at-spi/.
@@ -43,9 +51,9 @@ chmod 700 "$runtime"
 
 log=.tmp/atspi.log
 
-# 30s is a hang detector, not a latency budget: a full run takes well under a
-# second, including the bus and registry activation.
-if ! XDG_RUNTIME_DIR=$runtime timeout 30 dbus-run-session -- "$todo" --atspi >"$log" 2>&1; then
+# 10s is a hang detector, not a latency budget: a full run takes well under a
+# second, including the bus, registry activation and the event round trips.
+if ! XDG_RUNTIME_DIR=$runtime timeout 10 dbus-run-session -- "$todo" --atspi >"$log" 2>&1; then
     # Drop the dconf noise at-spi-bus-launcher prints in a bare environment.
     grep -v 'dconf-CRITICAL' "$log" >&2 || true
     fail "AT-SPI client assertions failed"
@@ -56,5 +64,17 @@ if ! grep -q '^todo atspi ok ' "$log"; then
     fail "the provider printed no 'todo atspi ok' summary"
 fi
 
-say "$(grep '^todo atspi ok ' "$log" | tail -n 1)"
+okline=$(grep '^todo atspi ok ' "$log" | tail -n 1)
+say "$okline"
+
+# The summary names every event channel the in-process libatspi listener saw, so
+# a provider that serves properties but emits no signals fails this gate.
+case "$okline" in
+    *"events=focus,name,value,text,children,enabled"*) ;;
+    *) fail "the summary does not list every asserted event channel: $okline" ;;
+esac
+case "$okline" in
+    *"write_frames=1"*) ;;
+    *) fail "the accessible write was not a single frame: $okline" ;;
+esac
 say "ok"

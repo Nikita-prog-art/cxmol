@@ -305,8 +305,24 @@ namespace cx {
         dumpTextProp(out, u8"hint", Hint());
     }
 
-    void String::a11yText(stl::Buffer& out) const {
+    void String::a11yName(stl::Buffer& out) const {
+        // The hint names the field; the typed text is its value, so the name
+        // stays stable while the user types.
+        stl::StringView text = Hint();
+        out.append(text.data(), text.length());
+    }
+
+    void String::a11yValue(stl::Buffer& out) const {
         stl::StringView text = Value();
         out.append(text.data(), text.length());
+    }
+
+    bool String::a11ySetValue(stl::StringView text) {
+        // Goes through setValue(), the same property write typing uses, so the
+        // accessible write costs one frame and never bypasses view state.
+        const bool same = Value() == text;
+        setValue(text);
+
+        return !same;
     }
 }
