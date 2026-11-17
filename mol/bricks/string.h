@@ -18,9 +18,19 @@ namespace cx {
     // returns at most valueCapacity bytes. That is the documented truncation
     // rule — there is no overflow allocation.
     //
-    // Keys: A-Z, 0-9 and Space append (uppercase with Shift), Backspace deletes
-    // one byte, Enter invokes Submit, Escape blurs. A byte is a byte, so the
-    // field edits UTF-8 by code unit; M1 has no IME and no composing text.
+    // Editing is byte-offset based but cluster aware: the caret always sits on
+    // an editing-cluster boundary (a code point plus any combining marks), so
+    // Backspace never leaves a dangling UTF-8 continuation byte and Left/Right
+    // never step inside a multi-byte code point. Left/Right follow the visual
+    // direction: in LTR text Right moves to the next cluster, in RTL text Right
+    // moves to the previous cluster (the caret's visual x still grows to the
+    // right). A neutral value (digits/punctuation only) edits left to right.
+    //
+    // Keys: A-Z, 0-9 and Space insert at the caret (uppercase with Shift),
+    // Left/Right move by cluster in visual order, Backspace deletes the cluster
+    // before the caret, Enter invokes Submit, Escape blurs. Keys still produce
+    // ASCII only; non-ASCII text arrives through setValue() or the IME
+    // composition events (which commit arbitrary UTF-8 at the caret).
     class String: public View {
     public:
         static constexpr u32 valueCapacity = 64;
@@ -39,6 +49,9 @@ namespace cx {
         // which would allocate while typing past its capacity.
         void setValue(cx::StringView value);
         cx::StringView Value() const noexcept;
+
+        // Caret byte offset inside the value, always a cluster boundary.
+        u32 caret() const noexcept;
 
         CX_PROP_TEXT(Hint)
         CX_PROP_ACTION(Submit)
@@ -67,9 +80,11 @@ namespace cx {
 
     private:
         bool hoveredNow() const noexcept;
+        bool insert(u32 offset, cx::StringView text);
 
         u8 value_[valueCapacity]{};
         u32 valueLength_ = 0;
+        u32 caret_ = 0;
         u8 composition_[valueCapacity]{};
         u32 compositionLength_ = 0;
         bool composing_ = false;
