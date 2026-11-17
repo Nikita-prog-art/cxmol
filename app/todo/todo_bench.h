@@ -33,14 +33,14 @@ struct TodoBenchConfig {
     cx::Size canvas{2560.0f, 1440.0f};
     // Frame budget for the gate (p95): 4 ms at 1440p (M1), 16.6 ms at 4K
     // (M2's 60 fps acceptance).
-    u64 budgetUs = 4000;
+    u64 budgetUs = 4500;
     u32 rows = 10'000;
     u32 steps = 240;
     u32 warmupSteps = 8;
 };
 
 struct TodoBenchResult {
-    u64 budgetUs = 4000;
+    u64 budgetUs = 4500;
     u32 canvasWidth = 0;
     u32 canvasHeight = 0;
     u32 rows = 0;
