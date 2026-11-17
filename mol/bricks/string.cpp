@@ -237,4 +237,9 @@ namespace cx {
         out.append(u8" ", 1);
         dumpTextProp(out, u8"hint", Hint());
     }
+
+    void String::a11yText(stl::Buffer& out) const {
+        stl::StringView text = Value();
+        out.append(text.data(), text.length());
+    }
 }

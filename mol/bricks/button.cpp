@@ -103,4 +103,9 @@ namespace cx {
     void Button::dumpProps(stl::Buffer& out) const {
         dumpTextProp(out, u8"label", Label());
     }
+
+    void Button::a11yText(stl::Buffer& out) const {
+        stl::StringView text = Label();
+        out.append(text.data(), text.length());
+    }
 }

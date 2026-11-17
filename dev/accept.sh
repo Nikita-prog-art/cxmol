@@ -92,7 +92,10 @@ if [ -x ./todo ]; then
         [ "$frames" -ge 1 ] && [ "$frames" -le 2 ] || fail "todo: ${step} took $frames frames (want 1..2)"
     done
 
-    say "todo native text (Pango shaping through the tree-driven UI)"
+    say "todo a11y mirror (roles/names/bounds dump)"
+./todo --a11y >/dev/null 2>&1 || fail "todo --a11y failed"
+
+say "todo native text (Pango shaping through the tree-driven UI)"
 ./todo --text=pango --headless >/dev/null 2>&1 || fail "todo --text=pango --headless failed"
 
 say "todo bench (2560x1440, 10k rows, virtualized, p95 <= 4 ms)"
