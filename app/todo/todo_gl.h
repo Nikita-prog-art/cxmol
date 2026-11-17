@@ -11,10 +11,10 @@
 #include <std/lib/buffer.h>
 #include <std/sys/types.h>
 
+#include <mol/host/sdl3_gl.h>
+
 #if defined(_WIN32)
 #include <mol/host/win32_gl.h>
-#else
-#include <mol/host/sdl3_gl.h>
 #endif
 
 #if defined(_WIN32) || CX_SDL_GL_COMPILED_IN || CX_EGL_SURFACE_COMPILED_IN
