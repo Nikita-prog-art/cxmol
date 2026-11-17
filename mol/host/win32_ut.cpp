@@ -8,6 +8,7 @@
     #include <std/tst/ut.h>
 
     #include <stdio.h>
+    #include <string.h>
 
 using namespace stl;
 using namespace cx;
@@ -373,6 +374,124 @@ STD_TEST_SUITE(HostWin32) {
         STD_INSIST(host.presentCount() == 4);
         STD_INSIST(host.presentedChecksum() == beforeEmpty);
         STD_INSIST((host.presentedPixel(0, 0) == Color{(u8)0x5a, (u8)0x5a, (u8)0x5a, (u8)0x5a}));
+    }
+
+    // A GDI readback of the client area: a non-blank BitBlt of the recently
+    // presented frame, always at the client rectangle's physical extent (a
+    // smaller presented canvas is scaled like present()), and byte-identical
+    // across two captures. The window stays hidden, so this test neither shows
+    // a window nor steals focus; the readback comes from the retained DIB.
+    STD_TEST(CaptureClientAreaIsNonBlankAndDeterministic) {
+        // Large enough that Windows' minimum tracking size does not clamp the
+        // client rectangle, so the capture extent is exactly the requested
+        // size scaled by the display DPI.
+        Win32Host host(HostConfig{u8"win32 capture", Size{160.0f, 120.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        drainEvents(host);
+        host.clearFrameNeeded();
+
+        constexpr i32 width = 80;
+        constexpr i32 height = 60;
+        u8 pixels[width * height * 4];
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                const Color color = patternPixel(x, y);
+                u8* pixel = pixels + ((size_t)y * width + (size_t)x) * 4u;
+
+                pixel[0] = color.r;
+                pixel[1] = color.g;
+                pixel[2] = color.b;
+                pixel[3] = color.a;
+            }
+        }
+
+        host.present(Canvas{width, height, width * 4, pixels});
+        STD_INSIST(host.presentCount() == 1);
+
+        RECT client;
+
+        STD_INSIST(GetClientRect(nativeWindow(host), &client) != FALSE);
+
+        stl::Buffer firstPixels;
+        Win32Host::Capture first = host.captureClientArea(firstPixels, false);
+
+        STD_INSIST(!first.canvas.empty());
+        STD_INSIST(!first.fromWindow);
+        STD_INSIST(first.canvas.width == client.right - client.left);
+        STD_INSIST(first.canvas.height == client.bottom - client.top);
+        STD_INSIST(first.varied);
+        STD_INSIST(firstPixels.length() == (size_t)first.canvas.width * (size_t)first.canvas.height * 4u);
+
+        const u8* origin = first.canvas.row(0);
+        bool differs = false;
+
+        for (i32 y = 0; y < first.canvas.height && !differs; ++y) {
+            const u8* row = first.canvas.row(y);
+
+            for (i32 x = 0; x < first.canvas.width; ++x) {
+                const u8* pixel = row + (size_t)x * 4u;
+
+                if (pixel[0] != origin[0] || pixel[1] != origin[1] || pixel[2] != origin[2]) {
+                    differs = true;
+                    break;
+                }
+            }
+        }
+
+        STD_INSIST(differs);
+
+        stl::Buffer secondPixels;
+        Win32Host::Capture second = host.captureClientArea(secondPixels, false);
+
+        STD_INSIST(second.canvas.width == first.canvas.width);
+        STD_INSIST(second.canvas.height == first.canvas.height);
+        STD_INSIST(second.varied);
+        STD_INSIST(secondPixels.length() == firstPixels.length());
+        STD_INSIST(memcmp(secondPixels.data(), firstPixels.data(), firstPixels.length()) == 0);
+        STD_INSIST(host.presentCount() == 1);
+
+        printf("win32host: capture=%dx%d\n", (int)first.canvas.width, (int)first.canvas.height);
+    }
+
+    // wait() on an empty queue blocks out the whole deadline and never runs a
+    // frame: no present, no checksum change, no frameNeeded flip, and poll()
+    // reports nothing afterwards. This is the idle contract the interactive
+    // loop and `todo --win32-idle` rely on.
+    STD_TEST(IdleWaitRunsNoFrames) {
+        Win32Host host(HostConfig{u8"win32 idle wait", Size{120.0f, 90.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        drainEvents(host);
+        host.clearFrameNeeded();
+
+        u8 pixels[4 * 4 * 4];
+
+        for (size_t i = 0; i < sizeof(pixels); ++i) {
+            pixels[i] = (u8)0x33;
+        }
+
+        host.present(Canvas{4, 4, 16, pixels});
+        STD_INSIST(host.presentCount() == 1);
+
+        const u64 checksum = host.presentedChecksum();
+        const u64 presents = host.presentCount();
+        const u64 started = cx::nowUs();
+
+        STD_INSIST(!host.wait(started + 60'000u));
+        STD_INSIST(cx::nowUs() - started >= 50'000u);
+        STD_INSIST(host.presentCount() == presents);
+        STD_INSIST(host.presentedChecksum() == checksum);
+        STD_INSIST(!host.frameNeeded());
+        STD_INSIST(!host.quitRequested());
+
+        Event event;
+
+        STD_INSIST(!host.poll(event));
+        STD_INSIST(host.presentCount() == presents);
+
+        printf("win32host: idle presents=%llu\n", (unsigned long long)presents);
     }
 
     // WM_CLOSE and WM_DESTROY both set the quit flag; the first one after a
