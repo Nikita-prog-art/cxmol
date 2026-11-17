@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mol/paint/canvas.h>
+#include <mol/paint/damage.h>
 #include <mol/paint/geom.h>
 #include <std/str/view.h>
 #include <std/sys/types.h>
@@ -198,6 +199,14 @@ namespace cx {
         // Shows the frozen RGBA8 canvas. The canvas is a view: the host must
         // copy what it needs before present returns.
         virtual void present(Canvas const& canvas) = 0;
+
+        // Damage-limited present: shows only the pixels covered by `damage`
+        // (see pixelDamage() for the exact pixel set). Pixels outside it are
+        // left as they were on the target, so a supporting host never copies
+        // them. The default implementation forwards to present(canvas) — a
+        // backend that cannot blit partially keeps working and simply presents
+        // the whole frame.
+        virtual void present(Canvas const& canvas, Damage const& damage);
 
     protected:
         Host() noexcept = default;

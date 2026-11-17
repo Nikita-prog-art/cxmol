@@ -3,6 +3,14 @@
 namespace cx {
     Host::~Host() = default;
 
+    void Host::present(Canvas const& canvas, Damage const& damage) {
+        // Fallback for backends without partial present: forward the whole
+        // frame. It is always correct (per-pixel results are identical), just
+        // not minimal. Empty damage must not silently drop a frame here.
+        (void)damage;
+        present(canvas);
+    }
+
     stl::StringView eventTypeName(EventType type) noexcept {
         switch (type) {
             case EventType::None:

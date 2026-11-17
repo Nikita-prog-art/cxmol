@@ -440,4 +440,11 @@ namespace cx {
         (void)canvas;
 #endif
     }
+
+    void SDL3Host::present(Canvas const& canvas, Damage const& damage) {
+        // No partial blit path in this backend: a damage-limited present falls
+        // back to presenting the whole texture.
+        (void)damage;
+        present(canvas);
+    }
 }
