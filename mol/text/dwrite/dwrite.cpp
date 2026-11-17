@@ -17,6 +17,25 @@
     #define CX_DWRITE_HAS_FACTORY3 0
 #endif
 
+// Grayscale antialiasing: IDWriteFactory2 (Windows 8.1+) can analyze a glyph run
+// with DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE and returns one coverage byte per
+// pixel, which is the preferred path. Without dwrite_1.h/2.h the backend falls
+// back to the ClearType 3x1 texture of IDWriteFactory averaged to one coverage
+// byte, and only then to the historical 1-bit ALIASED texture.
+#if __has_include(<dwrite_1.h>)
+    #include <dwrite_1.h>
+    #define CX_DWRITE_HAS_ANTIALIAS_MODE 1
+#else
+    #define CX_DWRITE_HAS_ANTIALIAS_MODE 0
+#endif
+
+#if CX_DWRITE_HAS_ANTIALIAS_MODE && __has_include(<dwrite_2.h>)
+    #include <dwrite_2.h>
+    #define CX_DWRITE_HAS_FACTORY2 1
+#else
+    #define CX_DWRITE_HAS_FACTORY2 0
+#endif
+
 #include <new>
 
 namespace cx {
@@ -466,6 +485,9 @@ namespace cx {
 
     struct DirectWriteTextBackend::Impl {
         IDWriteFactory* factory = nullptr;
+        // Optional grayscale-antialiasing factory; null on Windows 7 and when
+        // the QI fails, which sends rasterize() to the ClearType fallback.
+        IDWriteFactory2* factory2 = nullptr;
         MemoryFontFileLoader* loader = nullptr;
         IDWriteFontFile* fontFile = nullptr;
         IDWriteFontFace* face = nullptr;
@@ -518,6 +540,9 @@ namespace cx {
             }
             if (loader != nullptr) {
                 loader->Release();
+            }
+            if (factory2 != nullptr) {
+                factory2->Release();
             }
             if (factory != nullptr) {
                 factory->Release();
@@ -916,6 +941,14 @@ namespace cx {
                 return false;
             }
 
+#if CX_DWRITE_HAS_FACTORY2
+            // Windows 8.1+ only. Failure is not fatal: without it rasterize()
+            // averages the ClearType 3x1 texture of the base factory instead.
+            if (FAILED(factory->QueryInterface(__uuidof(IDWriteFactory2), reinterpret_cast<void**>(&factory2)))) {
+                factory2 = nullptr;
+            }
+#endif
+
             loader = new (std::nothrow) MemoryFontFileLoader();
 
             if (loader == nullptr) {
@@ -1029,6 +1062,20 @@ namespace cx {
                         target[i] = source[i];
                     }
                 }
+            }
+        }
+
+        // A ClearType texture stores three subpixel coverage bytes per pixel;
+        // averaging them recovers one grayscale coverage byte. The conversion is
+        // in place: a write at index i always lands before the next unread
+        // source triple, so no second buffer is needed in the steady state.
+        void averageClearType(u8* pixels, size_t count) noexcept {
+            for (size_t i = 0; i < count; ++i) {
+                const u32 red = pixels[i * 3];
+                const u32 green = pixels[i * 3 + 1];
+                const u32 blue = pixels[i * 3 + 2];
+
+                pixels[i] = static_cast<u8>((red + green + blue + 1) / 3);
             }
         }
     }
@@ -1315,12 +1362,49 @@ namespace cx {
             run.bidiLevel = 0;
 
             IDWriteGlyphRunAnalysis* analysis = nullptr;
+            DWRITE_TEXTURE_TYPE textureType = DWRITE_TEXTURE_ALIASED_1x1;
+            bool clearType = false;
+            const f32 penX = origin.x + glyph.x;
+            HRESULT created = E_FAIL;
 
-            // ALIASED + GDI_CLASSIC is the combination that yields a 1-byte-per
-            // pixel texture (DWRITE_TEXTURE_ALIASED_1x1); NATURAL measuring is
-            // rejected. Advances are DIPs, so the run is analyzed at the same
-            // em size it was shaped at.
-            const HRESULT created = impl.factory->CreateGlyphRunAnalysis(&run, 1.0f, nullptr, DWRITE_RENDERING_MODE_ALIASED, DWRITE_MEASURING_MODE_GDI_CLASSIC, origin.x + glyph.x, baselineY, &analysis);
+#if CX_DWRITE_HAS_FACTORY2
+            if (impl.factory2 != nullptr) {
+                // Native grayscale antialiasing (Windows 8.1+): one coverage
+                // byte per pixel, so no subpixel fringes have to be averaged.
+                created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, penX, baselineY, &analysis);
+
+                if (FAILED(created) && analysis != nullptr) {
+                    analysis->Release();
+                    analysis = nullptr;
+                }
+            }
+#endif
+
+#if CX_DWRITE_HAS_ANTIALIAS_MODE
+            if (FAILED(created) || analysis == nullptr) {
+                // Any DirectWrite renders ClearType: its 3x1 texture carries
+                // three subpixel coverage bytes per pixel, averaged below.
+                created = impl.factory->CreateGlyphRunAnalysis(&run, 1.0f, nullptr, DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL, penX, baselineY, &analysis);
+
+                if (SUCCEEDED(created) && analysis != nullptr) {
+                    textureType = DWRITE_TEXTURE_CLEARTYPE_3x1;
+                    clearType = true;
+                } else if (analysis != nullptr) {
+                    analysis->Release();
+                    analysis = nullptr;
+                }
+            }
+#endif
+
+            if (FAILED(created) || analysis == nullptr) {
+                // Last resort when no antialiased texture can be produced: the
+                // historical 1-bit path. ALIASED + GDI_CLASSIC is the only
+                // combination that yields the 1-byte-per-pixel ALIASED_1x1
+                // texture; NATURAL measuring is rejected for it.
+                created = impl.factory->CreateGlyphRunAnalysis(&run, 1.0f, nullptr, DWRITE_RENDERING_MODE_ALIASED, DWRITE_MEASURING_MODE_GDI_CLASSIC, penX, baselineY, &analysis);
+                textureType = DWRITE_TEXTURE_ALIASED_1x1;
+                clearType = false;
+            }
 
             if (FAILED(created) || analysis == nullptr) {
                 impl.fail("CreateGlyphRunAnalysis", created);
@@ -1332,7 +1416,7 @@ namespace cx {
 
             RECT bounds{};
 
-            const HRESULT bounded = analysis->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &bounds);
+            const HRESULT bounded = analysis->GetAlphaTextureBounds(textureType, &bounds);
 
             if (FAILED(bounded)) {
                 impl.fail("GetAlphaTextureBounds", bounded);
@@ -1349,15 +1433,16 @@ namespace cx {
                 continue;
             }
 
-            const size_t bytes = static_cast<size_t>(textureWidth) * static_cast<size_t>(textureHeight);
+            const size_t pixels = static_cast<size_t>(textureWidth) * static_cast<size_t>(textureHeight);
+            const size_t bytes = clearType ? pixels * 3 : pixels;
 
-            if (!impl.ensureTexture(bytes)) {
+            if (bytes > 0xFFFFFFFFull || !impl.ensureTexture(bytes)) {
                 impl.fail("glyph texture allocation", E_OUTOFMEMORY);
                 analysis->Release();
                 continue;
             }
 
-            const HRESULT textured = analysis->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, reinterpret_cast<BYTE*>(impl.texture), static_cast<UINT32>(bytes));
+            const HRESULT textured = analysis->CreateAlphaTexture(textureType, &bounds, reinterpret_cast<BYTE*>(impl.texture), static_cast<UINT32>(bytes));
 
             if (FAILED(textured)) {
                 impl.fail("CreateAlphaTexture", textured);
@@ -1365,8 +1450,12 @@ namespace cx {
                 continue;
             }
 
-            // The bounds are device pixels relative to the origin this call
-            // passed, so the mask column/row is the bound minus the caller's
+            if (clearType) {
+                averageClearType(impl.texture, pixels);
+            }
+
+            // The bounds are absolute device pixels (the analysis origin is
+            // included), so the mask column/row is the bound minus the caller's
             // (rounded) origin.
             blitMask(impl.texture, textureWidth, textureHeight, static_cast<i32>(bounds.left) - baseX, static_cast<i32>(bounds.top) - baseY, mask, width, height, stride);
             analysis->Release();

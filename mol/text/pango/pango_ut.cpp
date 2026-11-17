@@ -65,6 +65,44 @@ namespace {
         return std::memcmp(left.glyphs, right.glyphs, left.count * sizeof(cx::Glyph)) == 0;
     }
 
+    // FreeType blends through Pango's A8 glyph mask, so a curved glyph has
+    // intermediate coverage levels; a 1-bit raster would have distinct <= 2.
+    struct CoverageCounts {
+        size_t zero = 0;
+        size_t mid = 0;
+        size_t full = 0;
+        size_t distinct = 0;
+        u8 highest = 0;
+    };
+
+    CoverageCounts coverageCounts(const u8* mask, size_t pixels) {
+        CoverageCounts counts;
+        bool seen[256] = {};
+
+        for (size_t i = 0; i < pixels; ++i) {
+            const u8 value = mask[i];
+
+            if (value == 0) {
+                ++counts.zero;
+            } else if (value == 255) {
+                ++counts.full;
+            } else {
+                ++counts.mid;
+            }
+
+            if (!seen[value]) {
+                seen[value] = true;
+                ++counts.distinct;
+            }
+
+            if (value > counts.highest) {
+                counts.highest = value;
+            }
+        }
+
+        return counts;
+    }
+
     // 200 bytes: above the key bound, so this exercises the documented
     // uncached path and proves a bypass still returns the same result.
     StringView longText() {
@@ -210,6 +248,43 @@ STD_TEST_SUITE(TextPango) {
             }
         }
         STD_INSIST(ink > 5);
+    }
+
+    // The antialiasing property shared with the DirectWrite suite: Pango hands
+    // FreeType's blended A8 coverage through unchanged, so a curved glyph has
+    // intermediate levels, not just 0/255.
+    STD_TEST(RasterizeHasGrayscaleCoverage) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        const u8* texts[3] = {u8"o", u8"e", u8"S"};
+
+        for (size_t which = 0; which < 3; ++which) {
+            cx::Glyph glyphs[8];
+            const cx::ShapedText shaped = backend.shape(StringView(texts[which], 1), cx::TextStyle{20.0f}, glyphs, 8);
+            const cx::Size size = cx::coverageSize(shaped);
+            const i32 width = static_cast<i32>(size.w);
+            const i32 height = static_cast<i32>(size.h);
+
+            STD_INSIST(shaped.count == 1);
+            STD_INSIST(width > 0 && height > 0);
+            STD_INSIST(width <= 256);
+            STD_INSIST(height <= 64);
+
+            u8 mask[256 * 64];
+            std::memset(mask, 0xCD, sizeof(mask));
+            STD_INSIST(backend.rasterize(shaped, cx::Point{0.0f, 0.0f}, mask, width, height, width));
+
+            const CoverageCounts counts = coverageCounts(mask, static_cast<size_t>(width) * static_cast<size_t>(height));
+            STD_INSIST(counts.mid > 0);
+            STD_INSIST(counts.zero > 0);
+            STD_INSIST(counts.full > 0);
+            STD_INSIST(counts.distinct >= 3);
+            STD_INSIST(counts.highest >= 250);
+        }
     }
 
     STD_TEST(EmptyTextShapesToNothing) {
