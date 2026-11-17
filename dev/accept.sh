@@ -107,6 +107,25 @@ if [ -x ./todo ]; then
     say "ok: $(printf '%s' "$bench_line" | sed 's/^todo bench ok //')"
 fi
 
+if [ -x ./todo ]; then
+    say "todo bench4k (3840x2160, 60 fps gate: p95 <= 16.6 ms per renderer)"
+    bench4k=$(./todo --bench4k) || fail "todo --bench4k exited non-zero"
+    printf '%s\n' "$bench4k" | grep -q 'todo bench ok' || fail "todo --bench4k printed no result"
+    while IFS= read -r line; do
+        case "$line" in
+            *"todo bench ok"*) ;;
+            *) continue ;;
+        esac
+        renderer=$(printf '%s\n' "$line" | sed -n 's/.* renderer=\([a-z0-9+]*\).*/\1/p')
+        p95=$(printf '%s\n' "$line" | sed -n 's/.* p95_us=\([0-9]*\).*/\1/p')
+        [ -n "$p95" ] || fail "todo --bench4k: no p95 for renderer ${renderer:-?}"
+        [ "$p95" -le 16600 ] || fail "todo --bench4k: renderer ${renderer:-?} p95 ${p95} us exceeds 16600 us (60 fps)"
+        say "ok: renderer=${renderer:-?} p95=$p95 us"
+    done <<MARK
+$bench4k
+MARK
+fi
+
 if [ "${CX_CROSS:-0}" = 1 ]; then
     say "Windows cross build and native .exe run"
     ./dev/win.sh >/dev/null 2>&1 || fail "cross-build gate failed"
