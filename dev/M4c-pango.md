@@ -62,13 +62,18 @@ Sizes (`mol/text/pango/pango.cpp`, anonymous namespace):
 
 | constant | value | meaning |
 | --- | ---: | --- |
-| `shapeCacheCapacity` | 128 | shape entries |
-| `shapeKeyBytes` | 128 | longest text key that is cached (bytes) |
-| `shapeGlyphSlots` | 128 | glyph slots per entry, `>= shapeKeyBytes` (static_assert) so any cacheable key can hold all its glyphs |
+| `shapeCacheCapacity` | 64 | shape entries |
+| `shapeKeyBytes` | 512 | longest text key that is cached (bytes) |
+| `shapeGlyphSlots` | 512 | glyph slots per entry, `>= shapeKeyBytes` (static_assert) so any cacheable key can hold all its glyphs |
 | `metricsCacheCapacity` | 8 | distinct `TextStyle::size` values |
 
-Footprint: `128 * 2736 + 8 * 32 = 350 464` bytes (≈342 KiB), fixed and reported
+Footprint: `64 * 10800 + 8 * 32 = 691 456` bytes (≈675 KiB), fixed and reported
 as `CacheStats::bytes`. It does not grow with the number of distinct strings.
+
+M5c (RTL track) raised the key from 128 to 512 bytes so longer RTL/CJK lines
+stay cached and lowered the entry count from 128 to 64 to keep the fixed
+footprint bounded; see `dev/M5c-rtl.md`. The hit path is still allocation-free
+and the eviction/corpus tests still compare cached and uncached results exactly.
 
 ### Shape key and value
 
@@ -85,8 +90,8 @@ glyph prefix into the caller's buffer (`min(capacity, glyphCount)`) and reports
 byte-for-byte, so cached and uncached results are identical (corpus test with
 empty, spaces, UTF-8, malformed bytes, punctuation, and a 200-byte string).
 
-A text longer than `shapeKeyBytes` is not shape-cached (it would need a
-variable-size key). It still takes the normal uncached path and still gets the
+A text longer than `shapeKeyBytes` (512 bytes since M5c) is not shape-cached
+(it would need a variable-size key). It still takes the normal uncached path and still gets the
 metrics cache; the corpus test covers that bypass and asserts identical output.
 `hasGlyphs` is per entry: an entry cached while the caller's buffer was too
 small keeps only metrics and answers measure-only requests; the next call with
@@ -101,7 +106,7 @@ hit bumps the stamp. On a miss, `reserveShape()` scans the 128 entries, takes a
 free slot if there is one, otherwise the entry with the smallest stamp; an
 occupied victim increments `evictions`. Insertion order therefore never leaks
 into output, and eviction is deterministic: same call sequence → same entries,
-same results. 128 entries comfortably hold the todo benchmark's live set (≈31
+same results. 64 entries comfortably hold the todo benchmark's live set (≈31
 visible rows plus the field/button labels), so the measured frame does not
 thrash; the eviction test deliberately inserts `capacity + 1` distinct strings
 and checks one eviction, full occupancy, and an unchanged byte bound.
@@ -227,9 +232,9 @@ parses the exact number.
   to match `mol/text/text.h`, the stub and SDL_ttf. This is a real behavior fix:
   Pango now paints text through `mol/raster` at all. Everything else about the
   interface is unchanged.
-- Text longer than 128 bytes is not shape-cached (documented bypass, exact
-  results, still benefits from the metrics cache). A future extension could use
-  a ring-buffer key arena; it was not needed for the UI workload.
+- Text longer than 128 bytes was not shape-cached in M4c (documented bypass,
+  exact results, still benefits from the metrics cache). M5c raised the bound to
+  512 bytes with a smaller entry count; see `dev/M5c-rtl.md`.
 - A cache entry owns glyphs only once a call had `capacity >= glyphCount`; the
   raster module's first measure-only pass therefore caches metrics, and the
   first full-buffer pass upgrades the entry. Steady state is all hits.

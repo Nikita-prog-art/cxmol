@@ -103,15 +103,33 @@ namespace {
         return counts;
     }
 
-    // 200 bytes: above the key bound, so this exercises the documented
+    // 600 bytes: above the 512-byte key bound, so this exercises the documented
     // uncached path and proves a bypass still returns the same result.
     StringView longText() {
-        static u8 bytes[200];
+        static u8 bytes[600];
         static bool filled = false;
 
         if (!filled) {
             for (size_t i = 0; i < sizeof(bytes); ++i) {
                 bytes[i] = u8'a';
+            }
+
+            filled = true;
+        }
+
+        return StringView(bytes, sizeof(bytes));
+    }
+
+    // 300 bytes of U+05E9: above the old 128-byte key bound and inside the
+    // current 512-byte one, so the M5c cache extension is testable.
+    StringView rtlLongText() {
+        static u8 bytes[300];
+        static bool filled = false;
+
+        if (!filled) {
+            for (size_t i = 0; i < sizeof(bytes); i += 2) {
+                bytes[i] = static_cast<u8>(0xD7);
+                bytes[i + 1] = static_cast<u8>(0xA9);
             }
 
             filled = true;
@@ -128,6 +146,80 @@ namespace {
         return StringView(bytes, sizeof(bytes));
     }
 
+    // Hebrew "shalom" (U+05E9 U+05DC U+05D5 U+05DD): 8 bytes, 4 code points.
+    const StringView hebrewShalom = u8"\u05E9\u05DC\u05D5\u05DD";
+    // Arabic "salam" (U+0633 U+0644 U+0627 U+0645): 8 bytes, 4 code points.
+    const StringView arabicSalam = u8"\u0633\u0644\u0627\u0645";
+    // Arabic lam-alef (U+0644 U+0627): the joining pair the font ligates.
+    const StringView arabicLamAlef = u8"\u0644\u0627";
+    // Latin letter + combining acute: two code points that compose to one glyph.
+    const StringView combiningAcute = u8"e\u0301";
+    // Hebrew with niqqud (shin+qamats, lamed, vav+holam, mem): 12 bytes.
+    const StringView hebrewNiqqud = u8"\u05E9\u05B8\u05DC\u05D5\u05B9\u05DD";
+    // Mixed LTR base: "abc " + Hebrew + " def".
+    const StringView mixedLatinFirst = u8"abc \u05E9\u05DC\u05D5\u05DD def";
+    // Mixed RTL base: Hebrew + " abc", so the paragraph direction is RTL.
+    const StringView mixedHebrewFirst = u8"\u05E9\u05DC\u05D5\u05DD abc";
+
+    // Decodes the code point that starts at `offset`. A test-side copy, so the
+    // glyph-mapping invariant is checked without calling production code.
+    u32 codepointAt(StringView text, size_t offset) {
+        const u8* bytes = text.data();
+        const u8 first = bytes[offset];
+
+        if (first < 0x80u) {
+            return first;
+        }
+        if ((first & 0xE0u) == 0xC0u) {
+            return ((first & 0x1Fu) << 6) | (bytes[offset + 1] & 0x3Fu);
+        }
+        if ((first & 0xF0u) == 0xE0u) {
+            return ((first & 0x0Fu) << 12) | ((bytes[offset + 1] & 0x3Fu) << 6) | (bytes[offset + 2] & 0x3Fu);
+        }
+
+        return ((first & 0x07u) << 18) | ((bytes[offset + 1] & 0x3Fu) << 12) | ((bytes[offset + 2] & 0x3Fu) << 6) | (bytes[offset + 3] & 0x3Fu);
+    }
+
+    bool isCodePointStart(StringView text, size_t offset) {
+        return offset < text.length() && (text[offset] & 0xC0u) != 0x80u;
+    }
+
+    // The shaped run describes visual order over the source: x never decreases,
+    // every cluster is a code point start, the codepoint is the source code
+    // point at that cluster, advances are positive and the width is their sum.
+    void insistVisualOrder(const cx::ShapedText& shaped, StringView text) {
+        cx::f32 sum = 0.0f;
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            const cx::Glyph& glyph = shaped.glyphs[i];
+
+            STD_INSIST(isCodePointStart(text, glyph.byteOffset));
+            STD_INSIST(glyph.cluster == glyph.byteOffset);
+            STD_INSIST(glyph.codepoint == codepointAt(text, glyph.byteOffset));
+            // Combining marks can carry a zero advance (they are positioned by
+            // the font's mark anchors), so only the sign is bounded.
+            STD_INSIST(glyph.advance >= 0.0f);
+
+            if (i != 0) {
+                STD_INSIST(glyph.x >= shaped.glyphs[i - 1].x);
+            }
+
+            sum += glyph.advance;
+        }
+
+        STD_INSIST(near(shaped.width, sum, 0.01f));
+    }
+
+    const cx::Glyph* glyphAtCluster(const cx::ShapedText& shaped, u32 cluster) {
+        for (size_t i = 0; i < shaped.count; ++i) {
+            if (shaped.glyphs[i].cluster == cluster) {
+                return &shaped.glyphs[i];
+            }
+        }
+
+        return nullptr;
+    }
+
     const StringView shapeCorpus[] = {
         u8"",
         u8" ",
@@ -138,6 +230,13 @@ namespace {
         u8"undo",
         malformedText(),
         longText(),
+        hebrewShalom,
+        arabicSalam,
+        combiningAcute,
+        hebrewNiqqud,
+        mixedLatinFirst,
+        mixedHebrewFirst,
+        rtlLongText(),
     };
 }
 
@@ -425,8 +524,10 @@ STD_TEST_SUITE(TextPango) {
         const u64 bytes = backend.cacheStats().bytes;
         const u32 capacity = backend.cacheStats().capacity;
 
-        STD_INSIST(capacity >= 128u);
-        STD_INSIST(bytes > 0u && bytes <= 512u * 1024u);
+        // M5c: 64 entries of 512-byte keys (the RTL key extension) instead of
+        // 128 entries of 128-byte keys; the fixed footprint stays bounded.
+        STD_INSIST(capacity >= 64u);
+        STD_INSIST(bytes > 0u && bytes <= 1024u * 1024u);
 
         u8 text[24];
 
@@ -557,6 +658,238 @@ STD_TEST_SUITE(TextPango) {
 
             STD_INSIST(sameShape(cached, cold));
         }
+    }
+
+    // ---- M5c: RTL shaping invariants --------------------------------------
+
+    STD_TEST(HebrewRunIsShapedInVisualOrder) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[16];
+        const cx::ShapedText shaped = backend.shape(hebrewShalom, style16, glyphs, 16);
+
+        STD_INSIST(shaped.count == 4);
+        STD_INSIST(!shaped.truncated);
+        STD_INSIST(shaped.clusters == shaped.count);
+        insistVisualOrder(shaped, hebrewShalom);
+        STD_INSIST(glyphs[0].byteOffset == 6 && glyphs[0].codepoint == 0x05DDu);
+        STD_INSIST(glyphs[3].byteOffset == 0 && glyphs[3].codepoint == 0x05E9u);
+        STD_INSIST(glyphs[0].x == 0.0f);
+        STD_INSIST(glyphs[1].x > 0.0f);
+
+        // measure() is shape()'s width, exactly, and both forms repeat.
+        STD_INSIST(backend.measure(hebrewShalom, style16) == shaped.width);
+
+        cx::Glyph again[16];
+        const cx::ShapedText repeat = backend.shape(hebrewShalom, style16, again, 16);
+
+        STD_INSIST(repeat.count == shaped.count);
+        STD_INSIST(repeat.width == shaped.width);
+        STD_INSIST(repeat.clusters == shaped.clusters);
+        STD_INSIST(std::memcmp(glyphs, again, shaped.count * sizeof(cx::Glyph)) == 0);
+    }
+
+    STD_TEST(ArabicJoiningCollapsesGlyphs) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[16];
+        const cx::ShapedText shaped = backend.shape(arabicSalam, style16, glyphs, 16);
+
+        // Four code points (8 bytes); the committed DejaVu Sans joins the
+        // lam-alef pair, so the run is three glyphs. The strict bound is the
+        // contract: joining never produces more glyphs than code points.
+        STD_INSIST(shaped.count == 3);
+        STD_INSIST(shaped.count < 4);
+        STD_INSIST(shaped.count < arabicSalam.length());
+        STD_INSIST(shaped.clusters == shaped.count);
+        insistVisualOrder(shaped, arabicSalam);
+
+        cx::Glyph ligature[4];
+        const cx::ShapedText lamAlef = backend.shape(arabicLamAlef, style16, ligature, 4);
+
+        STD_INSIST(lamAlef.count == 1);
+        STD_INSIST(lamAlef.clusters == 1);
+        STD_INSIST(ligature[0].byteOffset == 0 && ligature[0].codepoint == 0x0644u);
+        STD_INSIST(ligature[0].advance > 0.0f);
+        STD_INSIST(lamAlef.width == ligature[0].advance);
+        STD_INSIST(backend.measure(arabicLamAlef, style16) == lamAlef.width);
+    }
+
+    STD_TEST(CombiningSequenceComposesIntoOneCluster) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[4];
+        const cx::ShapedText shaped = backend.shape(combiningAcute, style16, glyphs, 4);
+
+        // "e" + U+0301: two code points, three bytes, one glyph in one cluster.
+        STD_INSIST(shaped.count == 1);
+        STD_INSIST(shaped.clusters == 1);
+        STD_INSIST(glyphs[0].byteOffset == 0);
+        STD_INSIST(glyphs[0].codepoint == 0x0065u);
+        STD_INSIST(shaped.width == glyphs[0].advance);
+        insistVisualOrder(shaped, combiningAcute);
+    }
+
+    STD_TEST(HebrewWithNiqqudKeepsByteAccurateClusters) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[16];
+        const cx::ShapedText shaped = backend.shape(hebrewNiqqud, style16, glyphs, 16);
+
+        // Combining marks are separate glyphs for this face, so the glyph count
+        // is below the byte count but the code point count may be reached.
+        STD_INSIST(shaped.count > 0);
+        STD_INSIST(shaped.count < hebrewNiqqud.length());
+        STD_INSIST(shaped.clusters == shaped.count);
+        insistVisualOrder(shaped, hebrewNiqqud);
+
+        // The first logical letter (shin, byte 0) is the rightmost glyph and the
+        // last logical letter (mem) is the leftmost.
+        STD_INSIST(glyphs[0].codepoint == 0x05DDu);
+        STD_INSIST(glyphs[shaped.count - 1].codepoint == 0x05E9u);
+
+        cx::Glyph again[16];
+        const cx::ShapedText repeat = backend.shape(hebrewNiqqud, style16, again, 16);
+
+        STD_INSIST(repeat.count == shaped.count && repeat.width == shaped.width);
+        STD_INSIST(std::memcmp(glyphs, again, shaped.count * sizeof(cx::Glyph)) == 0);
+    }
+
+    STD_TEST(MixedLtrBaseKeepsLatinOrderAndReversesTheHebrewRun) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[32];
+        const cx::ShapedText shaped = backend.shape(mixedLatinFirst, style16, glyphs, 32);
+
+        STD_INSIST(shaped.count == 12);
+        STD_INSIST(shaped.clusters == shaped.count);
+        insistVisualOrder(shaped, mixedLatinFirst);
+
+        // Base LTR: "a" is leftmost, "f" rightmost, and the Hebrew run sits in
+        // between with its clusters strictly decreasing (visual RTL order).
+        const cx::Glyph* latinC = glyphAtCluster(shaped, 2);
+        const cx::Glyph* latinD = glyphAtCluster(shaped, 13);
+        const cx::Glyph* hebrewLeftmost = glyphAtCluster(shaped, 10);
+        STD_INSIST(latinC != nullptr && latinD != nullptr && hebrewLeftmost != nullptr);
+        STD_INSIST(glyphs[0].cluster == 0);
+        STD_INSIST(glyphs[shaped.count - 1].cluster == 15);
+
+        cx::f32 previous = -1.0f;
+        u32 hebrewGlyphs = 0;
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            const u32 cluster = shaped.glyphs[i].cluster;
+
+            if (cluster >= 4 && cluster < 12) {
+                STD_INSIST(previous < 0.0f || static_cast<cx::f32>(cluster) < previous);
+                previous = static_cast<cx::f32>(cluster);
+                ++hebrewGlyphs;
+            }
+        }
+
+        STD_INSIST(hebrewGlyphs == 4);
+        STD_INSIST(latinC->x < hebrewLeftmost->x);
+        STD_INSIST(hebrewLeftmost->x < latinD->x);
+        STD_INSIST(backend.measure(mixedLatinFirst, style16) == shaped.width);
+    }
+
+    STD_TEST(RtlParagraphMovesLtrRunsToTheLeft) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[16];
+        const cx::ShapedText shaped = backend.shape(mixedHebrewFirst, style16, glyphs, 16);
+
+        STD_INSIST(shaped.count == 8);
+        STD_INSIST(shaped.clusters == shaped.count);
+        insistVisualOrder(shaped, mixedHebrewFirst);
+
+        // The paragraph starts with Hebrew, so its base direction is RTL: the
+        // trailing LTR word is the leftmost run and the first logical Hebrew
+        // letter is the rightmost glyph. Without visual item reordering the
+        // whole line would come out in logical order and "abc" would be last.
+        STD_INSIST(glyphs[0].cluster == 9 && glyphs[0].codepoint == 0x0061u);
+        // Visual order inside the RTL run is mem, vav, lamed, shin, so the last
+        // visual glyph is the first logical letter (shin, cluster 0).
+        STD_INSIST(glyphs[shaped.count - 1].cluster == 0 && glyphs[shaped.count - 1].codepoint == 0x05E9u);
+
+        const cx::Glyph* latinA = glyphAtCluster(shaped, 9);
+        const cx::Glyph* hebrewMem = glyphAtCluster(shaped, 6);
+        const cx::Glyph* hebrewShin = glyphAtCluster(shaped, 0);
+        STD_INSIST(latinA != nullptr && hebrewMem != nullptr && hebrewShin != nullptr);
+        STD_INSIST(latinA->x < hebrewMem->x);
+        STD_INSIST(hebrewMem->x < hebrewShin->x);
+        STD_INSIST(backend.measure(mixedHebrewFirst, style16) == shaped.width);
+    }
+
+    STD_TEST(LtrTextKeepsAscendingClustersAndPositions) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[16];
+        const cx::ShapedText shaped = backend.shape(u8"abc def", style16, glyphs, 16);
+
+        STD_INSIST(shaped.count == 7);
+        insistVisualOrder(shaped, u8"abc def");
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            STD_INSIST(glyphs[i].cluster == i);
+        }
+    }
+
+    STD_TEST(RtlTextLongerThanTheOldKeyBoundStaysCached) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[512];
+
+        backend.clearCache();
+        backend.resetCacheStats();
+
+        const ShapeSnapshot cold = snapshot(backend.shape(rtlLongText(), style16, glyphs, 512));
+        const cx::PangoTextBackend::CacheStats afterCold = backend.cacheStats();
+
+        STD_INSIST(cold.count == 150);
+        STD_INSIST(afterCold.misses == 1 && afterCold.entries == 1);
+        STD_INSIST(afterCold.bytes <= 1024u * 1024u);
+
+        backend.resetCacheStats();
+
+        const ShapeSnapshot warm = snapshot(backend.shape(rtlLongText(), style16, glyphs, 512));
+        const cx::PangoTextBackend::CacheStats stats = backend.cacheStats();
+
+        STD_INSIST(sameShape(cold, warm));
+        STD_INSIST(stats.hits == 1 && stats.misses == 0 && stats.allocations == 0);
+        STD_INSIST(backend.measure(rtlLongText(), style16) == cold.width);
     }
 }
 #endif

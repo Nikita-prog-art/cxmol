@@ -54,11 +54,48 @@ namespace cx {
         }
 
         valueLength_ = static_cast<u32>(stored);
+        // New text is edited from its end, whichever direction it reads.
+        caret_ = valueLength_;
         invalidate();
     }
 
     cx::StringView String::Value() const noexcept {
         return cx::StringView(value_, valueLength_);
+    }
+
+    u32 String::caret() const noexcept {
+        return caret_;
+    }
+
+    bool String::insert(u32 offset, cx::StringView text) {
+        if (offset > valueLength_ || text.empty()) {
+            return false;
+        }
+
+        u32 room = valueCapacity - valueLength_;
+        u32 count = text.length() < room ? static_cast<u32>(text.length()) : room;
+
+        // Never cut a UTF-8 sequence at the capacity edge: drop the partial
+        // trailing cluster instead of storing continuation bytes.
+        if (count < text.length()) {
+            count = cx::prevClusterBoundary(text, count);
+        }
+        if (count == 0) {
+            return false;
+        }
+
+        for (u32 i = valueLength_; i > offset; --i) {
+            value_[i - 1 + count] = value_[i - 1];
+        }
+        for (u32 i = 0; i < count; ++i) {
+            value_[offset + i] = static_cast<u8>(text[i]);
+        }
+
+        valueLength_ += count;
+        caret_ = offset + count;
+        invalidate();
+
+        return true;
     }
 
     Cursor String::cursor() const {
@@ -92,14 +129,10 @@ namespace cx {
             return;
         }
 
-        const u32 room = valueCapacity - valueLength_;
-        const u32 length = compositionLength_ < room ? compositionLength_ : room;
-
-        for (u32 i = 0; i < length; ++i) {
-            value_[valueLength_ + i] = composition_[i];
-        }
-
-        valueLength_ += length;
+        // The committed bytes are inserted at the caret (the end for the
+        // default caret), so an IME commit is a paste-like edit and RTL text
+        // pasted into the todo input keeps its bytes intact.
+        insert(caret_, cx::StringView(composition_, compositionLength_));
         compositionLength_ = 0;
         composing_ = false;
         invalidate();
@@ -151,12 +184,37 @@ namespace cx {
             case Key::Enter:
                 invokeSubmit();
                 return true;
-            case Key::Backspace:
-                if (valueLength_ > 0) {
-                    --valueLength_;
+            case Key::Left:
+            case Key::Right: {
+                const cx::StringView value = Value();
+                const bool rtl = cx::textDirection(value) == cx::TextDirection::Rtl;
+
+                // Left moves the caret's visual x left. In LTR text that is the
+                // previous logical cluster; in RTL text the text runs right to
+                // left, so it is the next logical cluster.
+                const bool forward = (event.key == Key::Left) == rtl;
+                const u32 next = forward ? cx::nextClusterBoundary(value, caret_) : cx::prevClusterBoundary(value, caret_);
+
+                if (next != caret_) {
+                    caret_ = next;
                     invalidate();
                 }
                 return true;
+            }
+            case Key::Backspace: {
+                const u32 begin = cx::prevClusterBoundary(Value(), caret_);
+
+                if (begin < caret_) {
+                    for (u32 i = caret_; i < valueLength_; ++i) {
+                        value_[begin + (i - caret_)] = value_[i];
+                    }
+
+                    valueLength_ -= caret_ - begin;
+                    caret_ = begin;
+                    invalidate();
+                }
+                return true;
+            }
             default:
                 break;
         }
@@ -167,14 +225,9 @@ namespace cx {
             return false;
         }
 
-        if (valueLength_ >= valueCapacity) {
-            // Full: the key is consumed (so it does not bubble) but nothing
-            // changes, so no frame is requested.
-            return true;
-        }
-
-        value_[valueLength_++] = byte;
-        invalidate();
+        // Full: the key is consumed (so it does not bubble) but nothing
+        // changes, so no frame is requested.
+        (void)insert(caret_, cx::StringView(&byte, 1));
 
         return true;
     }
@@ -206,23 +259,37 @@ namespace cx {
         }
 
         const Rect inner = box.inset(ringWidth);
-        const Point origin{inner.x + theme.insetX, inner.y + (inner.h - metrics.lineHeight) * 0.5f + metrics.ascent};
+        const f32 baselineY = inner.y + (inner.h - metrics.lineHeight) * 0.5f + metrics.ascent;
 
         const cx::StringView shown = composing_ ? cx::StringView(composition_, compositionLength_) : Value();
+        const cx::StringView display = shown.empty() ? Hint() : shown;
+        const bool muted = shown.empty();
 
-        if (shown.empty()) {
-            if (!Hint().empty()) {
-                out.text(origin, Hint(), theme.muted);
-            }
-        } else {
-            out.text(origin, shown, theme.text);
+        // Paragraph alignment follows the base direction: an RTL value starts at
+        // the inner right edge, an LTR or neutral value at the left edge exactly
+        // as before. An empty field aligns its hint the same way, so an LTR hint
+        // keeps the old left origin. The text is not reordered here; the backend
+        // returns visual-order glyphs and this only places the run.
+        const bool rtl = cx::textDirection(display) == cx::TextDirection::Rtl;
+        const f32 displayWidth = display.empty() ? 0.0f : bricksTextBackend().measure(display, theme.textStyle);
+        const f32 originX = rtl ? inner.x + inner.w - theme.insetX - displayWidth : inner.x + theme.insetX;
+        const Point origin{originX, baselineY};
+
+        if (!display.empty()) {
+            out.text(origin, display, muted ? theme.muted : theme.text);
         }
 
         if (!ring) {
             return;
         }
 
-        const f32 caretX = origin.x + bricksTextBackend().measure(Value(), theme.textStyle);
+        // Caret at the visual x of the logical prefix [0, caret_). The prefix
+        // grows rightwards in LTR text and leftwards from the run's right edge
+        // in RTL text. During composition the preview replaces the value, so
+        // the caret sits at the preview's reading end.
+        const cx::StringView prefix = composing_ ? shown : cx::StringView(Value().data(), caret_);
+        const f32 prefixWidth = bricksTextBackend().measure(prefix, theme.textStyle);
+        const f32 caretX = rtl ? originX + displayWidth - prefixWidth : originX + prefixWidth;
         const f32 caretHeight = metrics.ascent + metrics.descent - 4.0f;
 
         out.rect(Rect{caretX, origin.y - metrics.ascent + 2.0f, 1.0f, caretHeight > 0.0f ? caretHeight : 0.0f}, theme.text);

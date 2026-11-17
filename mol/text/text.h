@@ -32,6 +32,34 @@ namespace cx {
     // TextStyle::size and never depend on the host or the environment.
     inline constexpr TextMetrics stubTextMetrics{8.0f, 10.0f, 4.0f, 16.0f};
 
+    // Base direction of a paragraph, derived from its first strong character
+    // (the UAX#9 P2/P3 rule without the full bidi algorithm): a strong L
+    // character gives Ltr, a strong R/AL character gives Rtl, and text whose
+    // characters are all neutral (digits, punctuation, spaces, symbols) or
+    // empty is Neutral. The backend uses it for paragraph/itemization
+    // direction; views use it for paragraph alignment and caret movement.
+    // The classification is script-block based and deliberately small: full
+    // Unicode Bidi_Class tables are out of scope.
+    enum class TextDirection : u8 {
+        Neutral,
+        Ltr,
+        Rtl,
+    };
+
+    TextDirection textDirection(stl::StringView text) noexcept;
+
+    // Byte offset of the editing cluster boundary after `offset`: one decoded
+    // code point plus any following extending code points (combining marks,
+    // ZWJ, variation selectors), because a caret must never split a grapheme
+    // or a UTF-8 sequence. Clamped to text.length(); malformed bytes count as
+    // one-byte clusters, like every decoder in mol/text.
+    u32 nextClusterBoundary(stl::StringView text, u32 offset) noexcept;
+
+    // Byte offset of the editing cluster boundary before `offset`. When
+    // `offset` is not itself a boundary the result is the last boundary at or
+    // before it, so the caller can never cut a code point in half.
+    u32 prevClusterBoundary(stl::StringView text, u32 offset) noexcept;
+
     // One shaped glyph. The stub has one glyph per decoded code point, hence one
     // cluster per glyph and `cluster == index`. Byte offsets are u32, so a single
     // run must stay below 4 GiB.
