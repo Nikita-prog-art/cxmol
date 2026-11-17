@@ -136,6 +136,30 @@ STD_TEST_SUITE(HostWin32) {
     // Messages posted to the window are dispatched by poll() and translated:
     // resize, DPI change, mouse, keys. A message with no Event (WM_PAINT) is
     // consumed and poll() reports no event for it.
+    STD_TEST(ImeMessagesBecomeCompositionEvents) {
+        Win32Host host(HostConfig{});
+        if (!host.available()) {
+            return;
+        }
+
+        HWND window = (HWND)host.windowHandle();
+        Event event;
+
+        SendMessageW(window, WM_IME_STARTCOMPOSITION, 0, 0);
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::CompositionStart);
+
+        SendMessageW(window, WM_IME_CHAR, (WPARAM)'a', 0);
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::CompositionCommit);
+        STD_INSIST(event.text.length() == 1u);
+        STD_INSIST(event.text[0] == (char)'a');
+
+        SendMessageW(window, WM_IME_ENDCOMPOSITION, 0, 0);
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::CompositionCancel);
+    }
+
     STD_TEST(PostedMessagesAreConsumedByPoll) {
         Win32Host host(HostConfig{u8"win32 messages", Size{320.0f, 240.0f}, 1.0f});
 
