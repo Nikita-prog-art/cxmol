@@ -124,10 +124,22 @@ namespace todo_bench_detail {
     }
 }
 
+// How a frame's display list becomes pixels: the CPU rasterizer by default, the
+// GL renderer in the M2 cross-renderer benchmark (the app passes its own
+// presenter; tests keep the default).
+struct TodoBenchPresenter {
+    void (*present)(void* ctx, cx::DrawList const& list, cx::Canvas& canvas);
+    void* ctx;
+};
+
+inline void todoBenchPresentCpu(void* ctx, cx::DrawList const& list, cx::Canvas& canvas) {
+    cx::rasterize(list, canvas, static_cast<cx::TextBackend*>(ctx));
+}
+
 // Runs the benchmark. The caller installs the text backend first
 // (`cx::setBricksTextBackend`): a valid SdlTtfBackend in the app, the
 // deterministic stub in tests.
-inline TodoBenchResult runTodoBench(TodoBenchConfig const& config = {}) {
+inline TodoBenchResult runTodoBench(TodoBenchConfig const& config = {}, TodoBenchPresenter presenter = TodoBenchPresenter{&todoBenchPresentCpu, nullptr}) {
     TodoBenchResult result;
 
     result.budgetUs = config.budgetUs;
@@ -208,7 +220,11 @@ inline TodoBenchResult runTodoBench(TodoBenchConfig const& config = {}) {
         const u64 t3 = cx::nowUs();
 
         if (painted) {
-            cx::rasterize(drawList, canvas, backend);
+            if (presenter.present != nullptr) {
+                presenter.present(presenter.ctx != nullptr ? presenter.ctx : backend, drawList, canvas);
+            } else {
+                cx::rasterize(drawList, canvas, backend);
+            }
         }
 
         const u64 t4 = cx::nowUs();

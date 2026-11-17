@@ -63,6 +63,7 @@ namespace cx::gl {
         CX_GL_LOAD(Clear)
         CX_GL_LOAD(ClearColor)
         CX_GL_LOAD(DrawElements)
+        CX_GL_LOAD(Finish)
         CX_GL_LOAD(GetError)
         CX_GL_LOAD(GetString)
         CX_GL_LOAD(GetIntegerv)

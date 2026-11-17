@@ -126,6 +126,11 @@ $bench4k
 MARK
 fi
 
+if [ -x ./todo ]; then
+    say "todo compare (CPU vs GL pixels, mean <= 4/255, edge pixels <= 3%)"
+    ./todo --compare >/dev/null 2>&1 || fail "todo --compare failed (renderer mismatch or tolerance)"
+fi
+
 if [ "${CX_CROSS:-0}" = 1 ]; then
     say "Windows cross build and native .exe run"
     ./dev/win.sh >/dev/null 2>&1 || fail "cross-build gate failed"
