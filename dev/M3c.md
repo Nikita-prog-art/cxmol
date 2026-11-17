@@ -54,6 +54,12 @@ three separable tracks; gates stay `./dev/accept.sh` → `M0 ACCEPTED` /
   path from the cross `test.exe` failed (`CreateFontFileReference` on the WSL
   UNC path) — the Windows backend needs either a Windows-visible font path
   (`CX_FONT_PATH`) or `CreateCustomFontFileReference` over the embedded bytes.
+  Follow-up probe: a `.exe` run from WSL cannot open WSL files at all
+  (`CreateFileW` on `\\wsl.localhost\...` returns error 3, and `_wfopen` fails
+  the same way) — the Windows process gets no 9P access to the Linux FS. So the
+  DirectWrite test must receive the TTF through a Windows-visible path: `win.sh`
+  can copy it to the Windows temp dir and export `CX_DWRITE_FONT=C:\...`, which
+  also exercises the production override the backend will support.
 - No new dependencies in `build.py` for other platforms; Windows links
   `dwrite`/`d2d1` only in the Windows branch, macOS frameworks only on macOS.
 
