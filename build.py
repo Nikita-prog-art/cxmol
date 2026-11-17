@@ -60,6 +60,7 @@ else:
         pkg_config("sdl3-ttf", required=False),
         pkg_config("egl", required=False),
         pkg_config("glesv2", required=False),
+        pkg_config("pango", required=False),
     ]
 
 
