@@ -31,12 +31,16 @@
 
 struct TodoBenchConfig {
     cx::Size canvas{2560.0f, 1440.0f};
+    // Frame budget for the gate (p95): 4 ms at 1440p (M1), 16.6 ms at 4K
+    // (M2's 60 fps acceptance).
+    u64 budgetUs = 4000;
     u32 rows = 10'000;
     u32 steps = 240;
     u32 warmupSteps = 8;
 };
 
 struct TodoBenchResult {
+    u64 budgetUs = 4000;
     u32 canvasWidth = 0;
     u32 canvasHeight = 0;
     u32 rows = 0;
@@ -105,7 +109,7 @@ namespace todo_bench_detail {
         if (result.steps == 0 || result.frames != result.steps) {
             return false;
         }
-        if (result.p95Us > 4000u) {
+        if (result.p95Us > result.budgetUs) {
             return false;
         }
         // The pool may hold at most one spare slot beyond the visible window.
@@ -126,6 +130,7 @@ namespace todo_bench_detail {
 inline TodoBenchResult runTodoBench(TodoBenchConfig const& config = {}) {
     TodoBenchResult result;
 
+    result.budgetUs = config.budgetUs;
     result.canvasWidth = static_cast<u32>(config.canvas.w);
     result.canvasHeight = static_cast<u32>(config.canvas.h);
     result.steps = config.steps;

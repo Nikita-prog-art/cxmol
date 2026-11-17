@@ -501,7 +501,7 @@ class Generator:
             elif prop.kind == "mem":
                 body.append(f"{target}bind{pascal(prop.name)}(this->{pascal(prop.value)}Mem());")
             elif prop.kind == "action":
-                body.append(f"{target}{setter}(cx::actionOf(this, &{self.class_name}::{prop.value}));")
+                body.append(f"{target}{setter}(cx::actionOf<&{self.class_name}::{prop.value}>(this));")
 
     def _key_path(self, node: Node):
         path = []
