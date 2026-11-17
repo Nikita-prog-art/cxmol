@@ -188,15 +188,20 @@ namespace cx {
                 return;
             }
 
+            // The column base is `targetX + startX`, never `targetX`: with a
+            // negative targetX the latter would be a huge unsigned offset added
+            // to the pointer (UB) even though the final address is in bounds.
+            const i32 span = endX - startX;
+
             for (i32 y = startY; y < endY; ++y) {
-                const u8* source = glyph.pixels + static_cast<size_t>(y) * static_cast<size_t>(glyph.pitch);
-                u8* target = mask + static_cast<size_t>(targetY + y) * static_cast<size_t>(stride) + static_cast<size_t>(targetX);
+                const u8* source = glyph.pixels + static_cast<size_t>(y) * static_cast<size_t>(glyph.pitch) + static_cast<size_t>(startX);
+                u8* target = mask + static_cast<size_t>(targetY + y) * static_cast<size_t>(stride) + static_cast<size_t>(targetX + startX);
 
-                for (i32 x = startX; x < endX; ++x) {
-                    const u8 value = source[x];
+                for (i32 i = 0; i < span; ++i) {
+                    const u8 value = source[i];
 
-                    if (value > target[x]) {
-                        target[x] = value;
+                    if (value > target[i]) {
+                        target[i] = value;
                     }
                 }
             }
