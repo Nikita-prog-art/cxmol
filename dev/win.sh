@@ -102,6 +102,11 @@ if ! counter=$("./$build_dir/app/counter.exe" --headless); then
 fi
 say "counter.exe: $counter"
 
+if ! todo=$("./$build_dir/app/todo.exe" --headless); then
+    die "todo.exe --headless failed"
+fi
+say "todo.exe: $todo"
+
 if [ -x "./$build_dir/app/hello.exe" ]; then
     if ! hello=$("./$build_dir/app/hello.exe"); then
         die "hello.exe failed"

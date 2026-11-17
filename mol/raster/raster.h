@@ -32,9 +32,17 @@ namespace cx {
     //
     // - Rectangles are antialiased by exact pixel area coverage; rounded
     //   rectangles, capsules and circles by an 8x8 sample grid per pixel.
+    //   Performance only (the output bytes are unchanged): pixels wholly inside
+    //   a rectangle are written with straight stores when the color is opaque,
+    //   and a rounded rectangle only samples the four corner squares — its
+    //   straight edges are filled, because every pixel outside a corner square
+    //   is fully covered.
     // - Compositing is deterministic integer src-over on non-premultiplied
     //   bytes: the coverage scales the source alpha, then the source is
-    //   composited over the destination.
+    //   composited over the destination. An opaque destination takes the same
+    //   integer formula with a constant denominator (outAlpha is 255), so a
+    //   frame that starts with an opaque page background blends faster without
+    //   any change to the resulting bytes.
     // - Clipping uses the effective clip recorded in each command, intersected
     //   with the canvas. A pixel is written only when it lies completely inside
     //   that intersection, so drawing never modifies a pixel outside the clip
