@@ -1,0 +1,530 @@
+#if defined(_WIN32)
+
+    #include <windows.h>
+
+    #include <mol/host/win32.h>
+    #include <mol/time/clock.h>
+
+    #include <std/tst/ut.h>
+
+    #include <stdio.h>
+
+using namespace stl;
+using namespace cx;
+
+namespace {
+    // The native target has no GL headers beyond 1.1 and this test must not
+    // depend on mol/gl, so the few types, enums and entry points the FBO smoke
+    // test needs are declared here. Everything is resolved through
+    // Win32Host::glProc().
+    using GlUint = unsigned int;
+    using GlInt = int;
+    using GlSizei = int;
+    using GlEnum = unsigned int;
+    using GlBitfield = unsigned int;
+    using GlFloat = float;
+    using GlUbyte = unsigned char;
+
+    constexpr GlEnum glTexture2d = 0x0DE1u;
+    constexpr GlEnum glRgba = 0x1908u;
+    constexpr GlEnum glRgba8 = 0x8058u;
+    constexpr GlEnum glUnsignedByte = 0x1401u;
+    constexpr GlEnum glTextureMinFilter = 0x2801u;
+    constexpr GlEnum glTextureMagFilter = 0x2800u;
+    constexpr GlEnum glNearest = 0x2600u;
+    constexpr GlEnum glFramebuffer = 0x8D40u;
+    constexpr GlEnum glColorAttachment0 = 0x8CE0u;
+    constexpr GlEnum glFramebufferComplete = 0x8CD5u;
+    constexpr GlBitfield glColorBufferBit = 0x00004000u;
+    constexpr GlEnum glNoError = 0;
+
+    using GlGenFramebuffersFn = void(WINAPI*)(GlSizei, GlUint*);
+    using GlBindFramebufferFn = void(WINAPI*)(GlEnum, GlUint);
+    using GlDeleteFramebuffersFn = void(WINAPI*)(GlSizei, GlUint const*);
+    using GlGenTexturesFn = void(WINAPI*)(GlSizei, GlUint*);
+    using GlBindTextureFn = void(WINAPI*)(GlEnum, GlUint);
+    using GlDeleteTexturesFn = void(WINAPI*)(GlSizei, GlUint const*);
+    using GlTexImage2dFn = void(WINAPI*)(GlEnum, GlInt, GlInt, GlSizei, GlSizei, GlInt, GlEnum, GlEnum, void const*);
+    using GlTexParameteriFn = void(WINAPI*)(GlEnum, GlEnum, GlInt);
+    using GlFramebufferTexture2dFn = void(WINAPI*)(GlEnum, GlEnum, GlEnum, GlUint, GlInt);
+    using GlCheckFramebufferStatusFn = GlEnum(WINAPI*)(GlEnum);
+    using GlViewportFn = void(WINAPI*)(GlInt, GlInt, GlSizei, GlSizei);
+    using GlClearColorFn = void(WINAPI*)(GlFloat, GlFloat, GlFloat, GlFloat);
+    using GlClearFn = void(WINAPI*)(GlBitfield);
+    using GlReadPixelsFn = void(WINAPI*)(GlInt, GlInt, GlSizei, GlSizei, GlEnum, GlEnum, void*);
+    using GlGetErrorFn = GlEnum(WINAPI*)();
+
+    bool nearValue(f32 value, f32 expected, f32 tolerance = 2.0f) {
+        return value >= expected - tolerance && value <= expected + tolerance;
+    }
+
+    void drainEvents(Win32Host& host) {
+        Event event;
+
+        while (host.poll(event)) {
+        }
+    }
+
+    HWND nativeWindow(Win32Host& host) {
+        return (HWND)host.windowHandle();
+    }
+
+    // Deterministic pixel pattern so a present can be checked pixel for pixel.
+    Color patternPixel(i32 x, i32 y) {
+        return Color{
+            (u8)((x * 7 + 3) & 0xff),
+            (u8)((y * 5 + 11) & 0xff),
+            (u8)((x * 3 + y * 9 + 1) & 0xff),
+            (u8)(255),
+        };
+    }
+}
+
+STD_TEST_SUITE(HostWin32) {
+    // The class is process-global: the first host registers it, every later
+    // host reuses it and the count never grows past one.
+    STD_TEST(WindowClassIsRegisteredOnce) {
+        STD_INSIST(Win32Host::classRegistrationCount() <= 1);
+
+        {
+            Win32Host first(HostConfig{u8"win32 class a", Size{320.0f, 240.0f}, 1.0f});
+
+            STD_INSIST(first.available());
+            STD_INSIST(Win32Host::classRegistrationCount() == 1);
+            STD_INSIST(IsWindow(nativeWindow(first)));
+        }
+
+        {
+            Win32Host second(HostConfig{u8"win32 class b", Size{200.0f, 120.0f}, 1.0f});
+
+            STD_INSIST(second.available());
+            STD_INSIST(Win32Host::classRegistrationCount() == 1);
+        }
+    }
+
+    // A hidden window with the requested logical size: the client rectangle is
+    // size() * dpiScale() physical pixels, and the window was never shown.
+    STD_TEST(HiddenWindowReportsSaneSizeAndDpi) {
+        Win32Host host(HostConfig{u8"win32 size", Size{640.0f, 480.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+
+        HWND hwnd = nativeWindow(host);
+
+        STD_INSIST(hwnd != nullptr);
+        STD_INSIST(IsWindow(hwnd));
+        STD_INSIST((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE) == 0);
+
+        RECT client;
+
+        STD_INSIST(GetClientRect(hwnd, &client) != FALSE);
+        STD_INSIST(client.right - client.left > 0);
+        STD_INSIST(client.bottom - client.top > 0);
+        STD_INSIST(host.size().w > 0.0f);
+        STD_INSIST(host.size().h > 0.0f);
+        STD_INSIST(nearValue(host.size().w, 640.0f));
+        STD_INSIST(nearValue(host.size().h, 480.0f));
+        STD_INSIST(nearValue(host.pixelSize().w, (f32)(client.right - client.left), 1.0f));
+        STD_INSIST(nearValue(host.pixelSize().h, (f32)(client.bottom - client.top), 1.0f));
+        STD_INSIST(nearValue(host.pixelSize().w, host.size().w * host.dpiScale(), 2.0f));
+        STD_INSIST(host.dpiScale() >= 0.99f);
+        STD_INSIST(host.dpiScale() <= 4.0f);
+
+        printf("win32host: dpi=%.2f logical=%.1fx%.1f pixels=%.0fx%.0f\n", (double)host.dpiScale(), (double)host.size().w, (double)host.size().h, (double)host.pixelSize().w, (double)host.pixelSize().h);
+    }
+
+    // Messages posted to the window are dispatched by poll() and translated:
+    // resize, DPI change, mouse, keys. A message with no Event (WM_PAINT) is
+    // consumed and poll() reports no event for it.
+    STD_TEST(PostedMessagesAreConsumedByPoll) {
+        Win32Host host(HostConfig{u8"win32 messages", Size{320.0f, 240.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        drainEvents(host);
+        host.clearFrameNeeded();
+
+        HWND hwnd = nativeWindow(host);
+        Event event;
+
+        STD_INSIST(PostMessageW(hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(320, 240)) != FALSE);
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::Resize);
+        STD_INSIST(host.frameNeeded());
+
+        host.clearFrameNeeded();
+
+        // Synthetic DPI change with a suggested window rectangle, the shape
+        // the system uses. WM_DPICHANGED cannot be posted (PostMessage refuses
+        // synchronisation-only messages), so it is sent directly; the handler
+        // still queues a Resize event for poll().
+        f32 dpiBefore = host.dpiScale();
+        UINT requestedDpi = dpiBefore < 1.4f ? 144u : 168u;
+        RECT suggested{100, 100, 500, 400};
+
+        SendMessageW(hwnd, WM_DPICHANGED, MAKEWPARAM(requestedDpi, requestedDpi), (LPARAM)&suggested);
+
+        STD_INSIST(nearValue(host.dpiScale(), (f32)requestedDpi / 96.0f, 0.001f));
+        STD_INSIST(host.frameNeeded());
+
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::Resize);
+        STD_INSIST(nearValue(event.size.w, host.size().w, 1.0f));
+
+        f32 scale = host.dpiScale();
+
+        STD_INSIST(PostMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(20, 10)) != FALSE);
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::MouseMove);
+        STD_INSIST(nearValue(event.pos.x, 20.0f / scale, 1.0f));
+        STD_INSIST(nearValue(event.pos.y, 10.0f / scale, 1.0f));
+
+        STD_INSIST(PostMessageW(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(5, 6)) != FALSE);
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::MouseDown);
+        STD_INSIST(event.button == MouseButton::Left);
+
+        STD_INSIST(PostMessageW(hwnd, WM_KEYDOWN, 'A', 0) != FALSE);
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::KeyDown);
+        STD_INSIST(event.key == Key::A);
+
+        // WM_PAINT is consumed by the pump and produces no Host event.
+        STD_INSIST(PostMessageW(hwnd, WM_PAINT, 0, 0) != FALSE);
+        STD_INSIST(!host.poll(event));
+    }
+
+    // wait() wakes on a posted message without consuming it, and an already
+    // queued message makes it return immediately.
+    STD_TEST(WaitWakesOnPostedMessage) {
+        Win32Host host(HostConfig{u8"win32 wake", Size{200.0f, 150.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        drainEvents(host);
+
+        HWND hwnd = nativeWindow(host);
+
+        STD_INSIST(PostMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(3, 4)) != FALSE);
+
+        u64 started = cx::nowUs();
+        bool ready = host.wait(cx::nowUs() + 5'000'000u);
+        u64 elapsed = cx::nowUs() - started;
+
+        STD_INSIST(ready);
+        STD_INSIST(elapsed < 1'000'000u);
+
+        Event event;
+
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::MouseMove);
+
+        // The message was left queued, so a blocking wait after posting must
+        // return at once rather than sleep.
+        STD_INSIST(PostMessageW(hwnd, WM_KEYDOWN, 'B', 0) != FALSE);
+
+        started = cx::nowUs();
+        ready = host.wait(cx::foreverUs);
+        elapsed = cx::nowUs() - started;
+
+        STD_INSIST(ready);
+        STD_INSIST(elapsed < 1'000'000u);
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::KeyDown);
+    }
+
+    // A deadline in the future is honoured by blocking MsgWait: wait returns
+    // false after the deadline, and a caller loop needs at most a couple of
+    // calls (a timeout that expired a hair early may need one more). The loop
+    // cap of eight would be reached by a busy spin, so the bound is the
+    // no-busy-spin assertion: no CPU is spent while the host is idle.
+    STD_TEST(WaitHonoursDeadlineWithoutSpinning) {
+        Win32Host host(HostConfig{u8"win32 timeout", Size{160.0f, 120.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        drainEvents(host);
+
+        u64 started = cx::nowUs();
+        u64 deadline = started + 120'000u;
+        int calls = 0;
+        bool ready = false;
+
+        for (;;) {
+            ++calls;
+            ready = host.wait(deadline);
+
+            if (ready || cx::nowUs() >= deadline || calls >= 8) {
+                break;
+            }
+        }
+
+        u64 elapsed = cx::nowUs() - started;
+
+        STD_INSIST(!ready);
+        STD_INSIST(calls <= 3);
+        STD_INSIST(elapsed >= 100'000u);
+        STD_INSIST(elapsed < 2'000'000u);
+
+        started = cx::nowUs();
+        STD_INSIST(!host.wait(cx::noWaitUs));
+        STD_INSIST(cx::nowUs() - started < 500'000u);
+
+        // A longer idle wait returns exactly once, after the deadline.
+        started = cx::nowUs();
+        STD_INSIST(!host.wait(started + 200'000u));
+        elapsed = cx::nowUs() - started;
+
+        STD_INSIST(elapsed >= 180'000u);
+        STD_INSIST(elapsed < 2'000'000u);
+    }
+
+    // present() copies the canvas into the retained top-down DIB (BGRA) and
+    // decodes back to the same RGBA pixels; presenting the same canvas twice
+    // yields the same DIB checksum, and an empty canvas changes nothing.
+    STD_TEST(PresentCopiesCanvas) {
+        Win32Host host(HostConfig{u8"win32 present", Size{64.0f, 48.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        STD_INSIST(host.presentCount() == 0);
+
+        constexpr i32 width = 32;
+        constexpr i32 height = 24;
+        u8 pixels[width * height * 4];
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                Color color = patternPixel(x, y);
+                u8* pixel = pixels + ((size_t)y * width + (size_t)x) * 4u;
+
+                pixel[0] = color.r;
+                pixel[1] = color.g;
+                pixel[2] = color.b;
+                pixel[3] = color.a;
+            }
+        }
+
+        Canvas canvas{width, height, width * 4, pixels};
+
+        host.present(canvas);
+
+        STD_INSIST(host.presentCount() == 1);
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                STD_INSIST(host.presentedPixel(x, y) == patternPixel(x, y));
+            }
+        }
+
+        // Outside the retained DIB stays transparent black.
+        STD_INSIST((host.presentedPixel(width, 0) == Color{(u8)0, (u8)0, (u8)0, (u8)0}));
+        STD_INSIST((host.presentedPixel(-1, 0) == Color{(u8)0, (u8)0, (u8)0, (u8)0}));
+
+        u64 firstChecksum = host.presentedChecksum();
+
+        STD_INSIST(firstChecksum != 0);
+
+        host.present(canvas);
+        STD_INSIST(host.presentCount() == 2);
+        STD_INSIST(host.presentedChecksum() == firstChecksum);
+
+        u8 otherPixels[width * height * 4];
+
+        for (size_t i = 0; i < sizeof(otherPixels); ++i) {
+            otherPixels[i] = (u8)0x5a;
+        }
+
+        Canvas other{width, height, width * 4, otherPixels};
+
+        host.present(other);
+        STD_INSIST(host.presentCount() == 3);
+        STD_INSIST(host.presentedChecksum() != firstChecksum);
+        STD_INSIST((host.presentedPixel(0, 0) == Color{(u8)0x5a, (u8)0x5a, (u8)0x5a, (u8)0x5a}));
+
+        u64 beforeEmpty = host.presentedChecksum();
+
+        Canvas empty{0, 0, 0, nullptr};
+
+        host.present(empty);
+        STD_INSIST(host.presentCount() == 4);
+        STD_INSIST(host.presentedChecksum() == beforeEmpty);
+        STD_INSIST((host.presentedPixel(0, 0) == Color{(u8)0x5a, (u8)0x5a, (u8)0x5a, (u8)0x5a}));
+    }
+
+    // WM_CLOSE and WM_DESTROY both set the quit flag; the first one after a
+    // clean queue is also reported as one Quit event, which poll() hands out
+    // exactly once.
+    STD_TEST(CloseSetsQuitFlag) {
+        {
+            Win32Host host(HostConfig{u8"win32 close", Size{160.0f, 120.0f}, 1.0f});
+
+            STD_INSIST(host.available());
+            drainEvents(host);
+            STD_INSIST(!host.quitRequested());
+
+            HWND hwnd = nativeWindow(host);
+
+            STD_INSIST(PostMessageW(hwnd, WM_CLOSE, 0, 0) != FALSE);
+
+            Event event;
+
+            STD_INSIST(host.poll(event));
+            STD_INSIST(event.type == EventType::Quit);
+            STD_INSIST(host.quitRequested());
+            STD_INSIST(!host.poll(event));
+        }
+
+        {
+            Win32Host host(HostConfig{u8"win32 destroy", Size{160.0f, 120.0f}, 1.0f});
+
+            STD_INSIST(host.available());
+            drainEvents(host);
+
+            HWND hwnd = nativeWindow(host);
+
+            STD_INSIST(PostMessageW(hwnd, WM_DESTROY, 0, 0) != FALSE);
+
+            Event event;
+
+            STD_INSIST(host.poll(event));
+            STD_INSIST(event.type == EventType::Quit);
+            STD_INSIST(host.quitRequested());
+            STD_INSIST(!host.available());
+        }
+    }
+
+    // WGL: a 3.3 core context on the hidden window, then a 64x64 FBO cleared
+    // to a known colour and read back. Everything is resolved through
+    // glProc(), so the test is independent of mol/gl and of GL headers.
+    STD_TEST(WglContextRendersFbo) {
+        Win32Host host(HostConfig{u8"win32 gl", Size{64.0f, 64.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        STD_INSIST(host.ensureGl());
+        STD_INSIST(host.glAvailable());
+        STD_INSIST(host.glCore());
+
+        StringView version = host.glVersion();
+
+        STD_INSIST(!version.empty());
+        STD_INSIST(version[0] >= (u8)'3');
+        STD_INSIST(host.glMakeCurrent());
+
+        printf("win32host: gl=\"%.*s\"\n", (int)version.length(), (char const*)version.data());
+
+        auto genFramebuffers = (GlGenFramebuffersFn)host.glProc("glGenFramebuffers");
+        auto bindFramebuffer = (GlBindFramebufferFn)host.glProc("glBindFramebuffer");
+        auto deleteFramebuffers = (GlDeleteFramebuffersFn)host.glProc("glDeleteFramebuffers");
+        auto genTextures = (GlGenTexturesFn)host.glProc("glGenTextures");
+        auto bindTexture = (GlBindTextureFn)host.glProc("glBindTexture");
+        auto deleteTextures = (GlDeleteTexturesFn)host.glProc("glDeleteTextures");
+        auto texImage2d = (GlTexImage2dFn)host.glProc("glTexImage2D");
+        auto texParameteri = (GlTexParameteriFn)host.glProc("glTexParameteri");
+        auto framebufferTexture2d = (GlFramebufferTexture2dFn)host.glProc("glFramebufferTexture2D");
+        auto checkFramebufferStatus = (GlCheckFramebufferStatusFn)host.glProc("glCheckFramebufferStatus");
+        auto viewport = (GlViewportFn)host.glProc("glViewport");
+        auto clearColor = (GlClearColorFn)host.glProc("glClearColor");
+        auto clear = (GlClearFn)host.glProc("glClear");
+        auto readPixels = (GlReadPixelsFn)host.glProc("glReadPixels");
+        auto getError = (GlGetErrorFn)host.glProc("glGetError");
+
+        STD_INSIST(genFramebuffers != nullptr);
+        STD_INSIST(bindFramebuffer != nullptr);
+        STD_INSIST(deleteFramebuffers != nullptr);
+        STD_INSIST(genTextures != nullptr);
+        STD_INSIST(bindTexture != nullptr);
+        STD_INSIST(deleteTextures != nullptr);
+        STD_INSIST(texImage2d != nullptr);
+        STD_INSIST(texParameteri != nullptr);
+        STD_INSIST(framebufferTexture2d != nullptr);
+        STD_INSIST(checkFramebufferStatus != nullptr);
+        STD_INSIST(viewport != nullptr);
+        STD_INSIST(clearColor != nullptr);
+        STD_INSIST(clear != nullptr);
+        STD_INSIST(readPixels != nullptr);
+        STD_INSIST(getError != nullptr);
+
+        constexpr GlSizei fboWidth = 64;
+        constexpr GlSizei fboHeight = 64;
+        GlUint texture = 0;
+        GlUint framebuffer = 0;
+
+        genTextures(1, &texture);
+        bindTexture(glTexture2d, texture);
+        texParameteri(glTexture2d, glTextureMinFilter, (GlInt)glNearest);
+        texParameteri(glTexture2d, glTextureMagFilter, (GlInt)glNearest);
+        texImage2d(glTexture2d, 0, (GlInt)glRgba8, fboWidth, fboHeight, 0, glRgba, glUnsignedByte, nullptr);
+
+        genFramebuffers(1, &framebuffer);
+        bindFramebuffer(glFramebuffer, framebuffer);
+        framebufferTexture2d(glFramebuffer, glColorAttachment0, glTexture2d, texture, 0);
+        STD_INSIST(checkFramebufferStatus(glFramebuffer) == glFramebufferComplete);
+
+        viewport(0, 0, fboWidth, fboHeight);
+        clearColor(0.25f, 0.5f, 0.75f, 1.0f);
+        clear(glColorBufferBit);
+
+        GlUbyte pixel[4] = {0, 0, 0, 0};
+
+        readPixels(32, 32, 1, 1, glRgba, glUnsignedByte, pixel);
+
+        printf("win32host: fbo=%u,%u,%u,%u\n", (unsigned)pixel[0], (unsigned)pixel[1], (unsigned)pixel[2], (unsigned)pixel[3]);
+
+        STD_INSIST(pixel[0] >= 63 && pixel[0] <= 65);
+        STD_INSIST(pixel[1] >= 127 && pixel[1] <= 129);
+        STD_INSIST(pixel[2] >= 190 && pixel[2] <= 192);
+        STD_INSIST(pixel[3] == 255);
+        STD_INSIST(getError() == glNoError);
+
+        bindFramebuffer(glFramebuffer, 0);
+        deleteFramebuffers(1, &framebuffer);
+        deleteTextures(1, &texture);
+        STD_INSIST(getError() == glNoError);
+
+        host.glSwapBuffers();
+    }
+
+    // Graceful shutdown: the destructor destroys the window (with its GL
+    // context and DIB) and a later host is still usable. The test runner runs
+    // suites in parallel, so process-wide GDI counters would race with other
+    // tests' windows; checking that the HWND itself is gone is deterministic.
+    STD_TEST(DestructionReleasesResources) {
+        HWND first = nullptr;
+
+        {
+            Win32Host host(HostConfig{u8"win32 shutdown", Size{96.0f, 64.0f}, 1.0f});
+
+            STD_INSIST(host.available());
+            first = nativeWindow(host);
+            STD_INSIST(first != nullptr);
+
+            u8 pixels[16 * 16 * 4];
+
+            for (size_t i = 0; i < sizeof(pixels); ++i) {
+                pixels[i] = (u8)(i & 0xff);
+            }
+
+            Canvas canvas{16, 16, 16 * 4, pixels};
+
+            host.present(canvas);
+            STD_INSIST(host.presentCount() == 1);
+            STD_INSIST(host.ensureGl());
+        }
+
+        STD_INSIST(!IsWindow(first));
+        STD_INSIST(Win32Host::classRegistrationCount() == 1);
+
+        // A second host after the teardown proves the process-wide class and
+        // the per-window resources are reusable, not poisoned by the teardown.
+        {
+            Win32Host host(HostConfig{u8"win32 restart", Size{96.0f, 64.0f}, 1.0f});
+
+            STD_INSIST(host.available());
+            STD_INSIST(host.ensureGl());
+
+            u8 pixels[4] = {1, 2, 3, 255};
+
+            host.present(Canvas{1, 1, 4, pixels});
+            STD_INSIST(host.presentCount() == 1);
+        }
+    }
+}
+
+#endif
