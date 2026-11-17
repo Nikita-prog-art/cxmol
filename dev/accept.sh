@@ -100,8 +100,12 @@ cmp -s .tmp/inspector-a.txt .tmp/inspector-b.txt || fail "inspector dump is not 
 cmp -s .tmp/inspector-a.txt .tmp/inspector-dark.txt || fail "theme changed the inspector structure"
 if grep -q "0x" .tmp/inspector-a.txt; then fail "inspector dump leaks addresses"; fi
 
-say "todo a11y mirror (roles/names/bounds dump)"
-./todo --a11y >/dev/null 2>&1 || fail "todo --a11y failed"
+say "todo a11y mirror (roles/names/bounds dump, deterministic)"
+./todo --a11y > .tmp/a11y-a.txt 2>&1 || fail "todo --a11y failed"
+./todo --a11y > .tmp/a11y-b.txt 2>&1 || fail "todo --a11y failed (second run)"
+cmp -s .tmp/a11y-a.txt .tmp/a11y-b.txt || fail "a11y dump is not deterministic"
+./todo --theme=dark --a11y > .tmp/a11y-dark.txt 2>&1 || fail "todo --theme=dark --a11y failed"
+cmp -s .tmp/a11y-a.txt .tmp/a11y-dark.txt || fail "theme changed the a11y dump"
 
 say "todo deterministic stub text backend (--text=stub)"
 ./todo --text=stub --headless >/dev/null 2>&1 || fail "todo --text=stub --headless failed"
