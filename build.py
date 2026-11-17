@@ -27,6 +27,12 @@ if build.target.startswith("x86_64"):
 # consulted for the native build; optional backends guard themselves with
 # __has_include and degrade to stubs when their headers are absent.
 system_deps = []
+# Optional embedding toolkits (mol/host/qt6, mol/host/gtk4). Both stay out of
+# the Windows cross build: pkg-config describes host libraries there, and the
+# adapters guard themselves with __has_include, so without the toolkit the
+# headers degrade to inert stubs and no flag reaches the compiler.
+qt6 = None
+gtk4 = None
 if target_is_windows:
     # dev/win.sh builds stdwin for Windows into third_party/stdwin/.build-win
     # and exports CX_STDWIN_LIB; default to it so a bare ./build (and ./build
@@ -56,6 +62,8 @@ if target_is_windows:
         "-luser32",
     ]
 else:
+    qt6 = pkg_config("Qt6Widgets", required=False)
+    gtk4 = pkg_config("gtk4", required=False)
     system_deps = [
         pkg_config("sdl3", required=False),
         pkg_config("freetype2", required=False),
@@ -64,7 +72,18 @@ else:
         pkg_config("glesv2", required=False),
         pkg_config("pango", required=False),
         pkg_config("pangoft2", required=False),
+        qt6,
+        gtk4,
     ]
+    # The defines are dependencies (public compile flags), not plain cflags, so
+    # the test binary sees them too: its *_ut.cpp files include the adapter
+    # headers and need to know which toolkit this build actually has. They are
+    # emitted only when pkg-config found the toolkit, so an absent Qt6/GTK4
+    # leaves the build's flags exactly as they were before this track.
+    if qt6:
+        system_deps.append(dependency(cflags=["-DCX_WITH_QT6=1"]))
+    if gtk4:
+        system_deps.append(dependency(cflags=["-DCX_WITH_GTK4=1"]))
 
 
 def stdwin_library():
@@ -142,7 +161,20 @@ generate = command(
 
 # Recursive: a module may nest (mol/text/sdl_ttf), one flat directory per
 # module is the norm. Tests are picked up by suffix and share one binary.
-mol_sources = sorted(build.glob("$(S)/mol/**/*.cpp"))
+#
+# The Qt6/GTK4 embedding adapters are compiled only when pkg-config found their
+# toolkit; without it the headers still provide inert stubs, so apps and tests
+# that mention the classes keep building. Their *_ut.cpp files are always
+# compiled: the pure key/geometry mapping is toolkit-free and tested everywhere.
+toolkit_sources = {
+    "$(S)/mol/host/qt6.cpp": bool(qt6),
+    "$(S)/mol/host/gtk4.cpp": bool(gtk4),
+}
+mol_sources = [
+    source
+    for source in sorted(build.glob("$(S)/mol/**/*.cpp"))
+    if toolkit_sources.get(source, True)
+]
 mol_unit_sources = [source for source in mol_sources if source.endswith("_ut.cpp")]
 mol_library_sources = [source for source in mol_sources if not source.endswith("_ut.cpp")]
 
