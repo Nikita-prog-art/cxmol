@@ -134,6 +134,14 @@ if [ -x ./todo ]; then
     ./todo --compare >/dev/null 2>&1 || fail "todo --compare failed (renderer mismatch or tolerance)"
 fi
 
+say "todo GL idle (SDL offscreen window + GlRenderer: no idle frames/actions/allocs)"
+if ./todo --gl-idle > .tmp/gl-idle.log 2>&1; then
+    say "ok: $(cat .tmp/gl-idle.log)"
+else
+    cat .tmp/gl-idle.log >&2
+    fail "todo --gl-idle failed"
+fi
+
 if [ "${CX_CROSS:-0}" = 1 ]; then
     say "Windows cross build and native .exe run"
     ./dev/win.sh >/dev/null 2>&1 || fail "cross-build gate failed"
