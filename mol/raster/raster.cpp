@@ -116,6 +116,62 @@ namespace cx {
             return PixelRect{x0, y0, x1, y1};
         }
 
+        // Defined below; clipScissors() needs it.
+        Rect effectiveClip(const DrawCommand& command, Rect canvasRect);
+
+        // Intersection of two pixel scissors; an empty result is reported by
+        // x0 >= x1 (or y0 >= y1), as elsewhere in this file.
+        PixelRect intersectPixel(PixelRect a, PixelRect b) noexcept {
+            const i32 x0 = a.x0 > b.x0 ? a.x0 : b.x0;
+            const i32 y0 = a.y0 > b.y0 ? a.y0 : b.y0;
+            const i32 x1 = a.x1 < b.x1 ? a.x1 : b.x1;
+            const i32 y1 = a.y1 < b.y1 ? a.y1 : b.y1;
+
+            if (x0 >= x1 || y0 >= y1) {
+                return PixelRect{0, 0, 0, 0};
+            }
+
+            return PixelRect{x0, y0, x1, y1};
+        }
+
+        // Pixel scissors a command may write: its effective clip intersected
+        // with every damage pixel rect (the clip alone when `damage` is null).
+        // Damage rects are disjoint after pixelDamage(), so one pixel belongs to
+        // at most one returned scissor and is blended exactly once.
+        u32 clipScissors(const DrawCommand& command, Rect canvasRect, i32 width, i32 height, Damage const* damage, PixelRect* out) noexcept {
+            const PixelRect clip = pixelScissor(effectiveClip(command, canvasRect), width, height);
+
+            if (clip.x0 >= clip.x1 || clip.y0 >= clip.y1) {
+                return 0;
+            }
+
+            if (damage == nullptr) {
+                out[0] = clip;
+                return 1;
+            }
+
+            Rect rects[Damage::maxRects];
+            const u32 count = pixelDamage(*damage, width, height, rects);
+            u32 written = 0;
+
+            for (u32 i = 0; i < count; ++i) {
+                const PixelRect damaged{
+                    static_cast<i32>(rects[i].x),
+                    static_cast<i32>(rects[i].y),
+                    static_cast<i32>(rects[i].right()),
+                    static_cast<i32>(rects[i].bottom()),
+                };
+                const PixelRect scissor = intersectPixel(clip, damaged);
+
+                if (scissor.x0 < scissor.x1 && scissor.y0 < scissor.y1) {
+                    out[written] = scissor;
+                    ++written;
+                }
+            }
+
+            return written;
+        }
+
         // A NaN clip must stay empty: cx::intersect resolves NaN by picking the
         // other operand, which would silently turn a broken clip into the whole
         // canvas.
@@ -646,7 +702,7 @@ namespace cx {
         // empty string, non-finite or non-positive metrics/geometry, an empty
         // mask extent, a mask extent above the scratch bounds, a backend that
         // refuses to rasterize, or a clip with no whole-pixel overlap.
-        void drawText(Canvas& canvas, const DrawCommand& command, const TextBackend& backend, Rect canvasRect) noexcept {
+        void drawText(Canvas& canvas, const DrawCommand& command, const TextBackend& backend, Rect canvasRect, Damage const* damage) noexcept {
             const TextStyle style = defaultTextStyle();
             TextScratch& scratch = textScratch();
 
@@ -728,9 +784,10 @@ namespace cx {
                 return;
             }
 
-            const PixelRect scissor = pixelScissor(effectiveClip(command, canvasRect), canvas.width, canvas.height);
+            PixelRect scissors[Damage::maxRects];
+            const u32 scissorCount = clipScissors(command, canvasRect, canvas.width, canvas.height, damage, scissors);
 
-            if (scissor.x0 >= scissor.x1 || scissor.y0 >= scissor.y1) {
+            if (scissorCount == 0) {
                 return;
             }
 
@@ -749,26 +806,31 @@ namespace cx {
 
             const i32 baseX = floorToI32(boxOrigin.x);
             const i32 baseY = floorToI32(boxOrigin.y);
-            const i64 left = maxValue(static_cast<i64>(scissor.x0), static_cast<i64>(baseX));
-            const i64 top = maxValue(static_cast<i64>(scissor.y0), static_cast<i64>(baseY));
-            const i64 right = minValue(static_cast<i64>(scissor.x1), static_cast<i64>(baseX) + static_cast<i64>(maskWidth));
-            const i64 bottom = minValue(static_cast<i64>(scissor.y1), static_cast<i64>(baseY) + static_cast<i64>(maskHeight));
 
-            if (left >= right || top >= bottom) {
-                return;
-            }
+            for (u32 s = 0; s < scissorCount; ++s) {
+                const PixelRect& scissor = scissors[s];
+                const i64 left = maxValue(static_cast<i64>(scissor.x0), static_cast<i64>(baseX));
+                const i64 top = maxValue(static_cast<i64>(scissor.y0), static_cast<i64>(baseY));
+                const i64 right = minValue(static_cast<i64>(scissor.x1), static_cast<i64>(baseX) + static_cast<i64>(maskWidth));
+                const i64 bottom = minValue(static_cast<i64>(scissor.y1), static_cast<i64>(baseY) + static_cast<i64>(maskHeight));
 
-            // The scissor is already clamped to the canvas, so every write below
-            // stays inside the pixel area and stride padding is never touched.
-            for (i32 y = static_cast<i32>(top); y < static_cast<i32>(bottom); ++y) {
-                const u8* maskRow = mask + static_cast<size_t>(y - baseY) * static_cast<size_t>(maskWidth);
-                u8* row = canvas.row(y);
+                if (left >= right || top >= bottom) {
+                    continue;
+                }
 
-                for (i32 x = static_cast<i32>(left); x < static_cast<i32>(right); ++x) {
-                    const u32 coverage = maskRow[x - baseX];
+                // The scissor is already clamped to the canvas, so every write
+                // below stays inside the pixel area and stride padding is never
+                // touched.
+                for (i32 y = static_cast<i32>(top); y < static_cast<i32>(bottom); ++y) {
+                    const u8* maskRow = mask + static_cast<size_t>(y - baseY) * static_cast<size_t>(maskWidth);
+                    u8* row = canvas.row(y);
 
-                    if (coverage != 0) {
-                        blendPixel(row + static_cast<size_t>(x) * 4, command.color, coverage);
+                    for (i32 x = static_cast<i32>(left); x < static_cast<i32>(right); ++x) {
+                        const u32 coverage = maskRow[x - baseX];
+
+                        if (coverage != 0) {
+                            blendPixel(row + static_cast<size_t>(x) * 4, command.color, coverage);
+                        }
                     }
                 }
             }
@@ -785,48 +847,69 @@ namespace cx {
         rasterize(list, canvas, nullptr);
     }
 
-    void rasterize(DrawList const& list, Canvas& canvas, TextBackend const* backend) noexcept {
-        if (canvas.empty() || list.empty()) {
-            return;
-        }
+    namespace {
+        void rasterizeImpl(DrawList const& list, Canvas& canvas, TextBackend const* backend, Damage const* damage) noexcept {
+            if (canvas.empty() || list.empty()) {
+                return;
+            }
 
-        const Rect canvasRect{
-            0.0f,
-            0.0f,
-            static_cast<f32>(canvas.width),
-            static_cast<f32>(canvas.height),
-        };
+            const Rect canvasRect{
+                0.0f,
+                0.0f,
+                static_cast<f32>(canvas.width),
+                static_cast<f32>(canvas.height),
+            };
+            const i32 width = canvas.width;
+            const i32 height = canvas.height;
 
-        for (const DrawCommand& command : list.commands()) {
-            switch (command.kind) {
-                case DrawCommandKind::Rect: {
-                    const PixelRect bounds = pixelScissor(effectiveClip(command, canvasRect), canvas.width, canvas.height);
+            for (const DrawCommand& command : list.commands()) {
+                switch (command.kind) {
+                    case DrawCommandKind::Rect:
+                    case DrawCommandKind::Round: {
+                        // One fill per damage rect: the damage pixel set is
+                        // disjoint, so a pixel is never blended twice and the
+                        // per-pixel coverage is the undamaged one.
+                        PixelRect scissors[Damage::maxRects];
+                        const u32 scissorCount = clipScissors(command, canvasRect, width, height, damage, scissors);
 
-                    fillRect(canvas, bounds, command.rect, command.color);
-                    break;
-                }
-                case DrawCommandKind::Round: {
-                    const PixelRect bounds = pixelScissor(effectiveClip(command, canvasRect), canvas.width, canvas.height);
-
-                    fillRound(canvas, bounds, command.rect, command.radius, command.color);
-                    break;
-                }
-                case DrawCommandKind::Clip:
-                case DrawCommandKind::Unclip:
-                    // The effective clip is recorded per drawing command; the
-                    // clip stack itself is a build-time construct of DrawList.
-                    break;
-                case DrawCommandKind::Text:
-                    // Without a backend (and for an empty run) text stays
-                    // undrawn, exactly as in M0.
-                    if (backend != nullptr && !command.text.empty()) {
-                        drawText(canvas, command, *backend, canvasRect);
+                        for (u32 i = 0; i < scissorCount; ++i) {
+                            if (command.kind == DrawCommandKind::Rect) {
+                                fillRect(canvas, scissors[i], command.rect, command.color);
+                            } else {
+                                fillRound(canvas, scissors[i], command.rect, command.radius, command.color);
+                            }
+                        }
+                        break;
                     }
-                    break;
-                case DrawCommandKind::Image:
-                    // No image decoder yet. The dump still records the command.
-                    break;
+                    case DrawCommandKind::Clip:
+                    case DrawCommandKind::Unclip:
+                        // The effective clip is recorded per drawing command; the
+                        // clip stack itself is a build-time construct of DrawList.
+                        break;
+                    case DrawCommandKind::Text:
+                        // Without a backend (and for an empty run) text stays
+                        // undrawn, exactly as in M0.
+                        if (backend != nullptr && !command.text.empty()) {
+                            drawText(canvas, command, *backend, canvasRect, damage);
+                        }
+                        break;
+                    case DrawCommandKind::Image:
+                        // No image decoder yet. The dump still records the command.
+                        break;
+                }
             }
         }
+    }
+
+    void rasterize(DrawList const& list, Canvas& canvas, TextBackend const* backend) noexcept {
+        rasterizeImpl(list, canvas, backend, nullptr);
+    }
+
+    void rasterize(DrawList const& list, Canvas& canvas, Damage const& damage) noexcept {
+        rasterizeImpl(list, canvas, nullptr, &damage);
+    }
+
+    void rasterize(DrawList const& list, Canvas& canvas, TextBackend const* backend, Damage const& damage) noexcept {
+        rasterizeImpl(list, canvas, backend, &damage);
     }
 }
