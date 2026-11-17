@@ -2,9 +2,10 @@
 // increments the number through a `cx::Mem<u32>`.
 //
 // Mode selection:
-//   ./counter              headless self-check by default; when this build has
-//                          SDL3 and a real window can be created, an
-//                          interactive window runs instead;
+//   ./counter              headless self-check by default; when a real window
+//                          can be created (SDL3 elsewhere, the native Win32
+//                          host on Windows), an interactive window runs
+//                          instead;
 //   ./counter --headless   always the headless self-check, no display needed.
 //
 // The self-check builds the UI, injects one synthetic click into a
@@ -15,6 +16,10 @@
 #include <mol/host/headless.h>
 #include <mol/host/host.h>
 #include <mol/host/sdl3.h>
+
+#if defined(_WIN32)
+#include <mol/host/win32.h>
+#endif
 #include <mol/paint/draw_list.h>
 #include <mol/raster/raster.h>
 #include <mol/time/clock.h>
@@ -237,12 +242,25 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    if (!forceHeadless && cx::sdl3Compiled) {
-        cx::SDL3Host host(cx::HostConfig{u8"cxmol counter", counterDefaultWindow, 1.0f});
+    if (!forceHeadless) {
+#if defined(_WIN32)
+        // On Windows the interactive window is the native Win32 host; SDL3 is
+        // not part of the cross build.
+        cx::Win32Host host(cx::HostConfig{u8"cxmol counter", counterDefaultWindow, 1.0f});
 
         if (host.available()) {
+            host.show();
             return runInteractive(host);
         }
+#else
+        if (cx::sdl3Compiled) {
+            cx::SDL3Host host(cx::HostConfig{u8"cxmol counter", counterDefaultWindow, 1.0f});
+
+            if (host.available()) {
+                return runInteractive(host);
+            }
+        }
+#endif
     }
 
     return runHeadlessCheck();

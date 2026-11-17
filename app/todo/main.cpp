@@ -3,15 +3,21 @@
 // delete button per row) driven by the real view/paint/raster/host stack.
 //
 // Mode selection:
-//   ./todo              interactive SDL3 window when this build has SDL3 and a
-//                       window can be created, otherwise the headless
-//                       self-check;
+//   ./todo              interactive window: the native Win32 host on Windows,
+//                       SDL3 elsewhere; when no window can be created the
+//                       headless self-check runs instead;
 //   ./todo --headless   always the headless self-check, no display needed;
 //   ./todo --bench      the 10k-row scroll benchmark (2560x1440, no window);
 //   ./todo --theme=K    K is `light` (default) or `dark`; applies to every mode;
 //   ./todo --inspector  arrange the default scene and print its view-tree dump
 //                       (no window needed), then exit 0; combines with
-//                       --headless and --theme.
+//                       --headless and --theme;
+//   ./todo --win32-idle run the headless script through a real hidden Win32
+//                       window (Windows target only) and print one gate line;
+//   ./todo --win32-shot=<path>
+//                       present one frame through the Win32 host and write the
+//                       client area as a BMP to the Windows path <path>
+//                       (Windows target only).
 //
 // The self-check drives one `cx::HeadlessHost`: it focuses the input, types a
 // phrase through Key events, submits with Enter, clicks Add (the draft is
@@ -41,6 +47,11 @@
 #include <mol/host/headless.h>
 #include <mol/host/host.h>
 #include <mol/host/sdl3.h>
+
+#if defined(_WIN32)
+#include <mol/host/win32.h>
+#include <windows.h>
+#endif
 #include <mol/paint/draw_list.h>
 #include <mol/raster/raster.h>
 #include <mol/text/pango/pango.h>
@@ -566,6 +577,400 @@ namespace {
 #endif
     }
 
+#if defined(_WIN32)
+    // ---- Windows interactive-host gates -----------------------------------
+
+    // Same fixed-buffer canvas as runInteractive, owned by a gate so a frame
+    // never allocates.
+    struct GateCanvas {
+        stl::Buffer pixels;
+        cx::Canvas canvas{0, 0, 0, nullptr};
+
+        void resize(cx::Size size) {
+            const i32 width = static_cast<i32>(size.w);
+            const i32 height = static_cast<i32>(size.h);
+            const i32 stride = width > 0 ? width * 4 : 0;
+            const size_t bytes = static_cast<size_t>(stride) * static_cast<size_t>(height > 0 ? height : 0);
+
+            if (bytes == 0) {
+                canvas = cx::Canvas{0, 0, 0, nullptr};
+                return;
+            }
+
+            pixels.zero(bytes);
+            canvas = cx::Canvas{width, height, stride, static_cast<u8*>(pixels.mutData())};
+        }
+    };
+
+    // Host Key -> Windows virtual-key code for the scripted sequence. Posted
+    // messages go through the same translation as real keys, so the gate
+    // exercises wndProc and not a test-only event queue.
+    WPARAM virtualKey(cx::Key key) noexcept {
+        if (key >= cx::Key::A && key <= cx::Key::Z) {
+            return static_cast<WPARAM>('A' + (static_cast<u16>(key) - static_cast<u16>(cx::Key::A)));
+        }
+        if (key >= cx::Key::Digit0 && key <= cx::Key::Digit9) {
+            return static_cast<WPARAM>('0' + (static_cast<u16>(key) - static_cast<u16>(cx::Key::Digit0)));
+        }
+
+        switch (key) {
+            case cx::Key::Space:
+                return VK_SPACE;
+            case cx::Key::Enter:
+                return VK_RETURN;
+            case cx::Key::Tab:
+                return VK_TAB;
+            case cx::Key::Escape:
+                return VK_ESCAPE;
+            case cx::Key::Backspace:
+                return VK_BACK;
+            default:
+                return 0;
+        }
+    }
+
+    // `--win32-idle`: the headless self-check's scripted sequence, driven
+    // through a real (hidden, never activated) Win32Host. Input is posted as
+    // real window messages, every painted frame goes through present(), and
+    // the idle window blocks in Win32Host::wait (MsgWaitForMultipleObjects, so
+    // it pumps messages instead of sleeping) with an empty queue. Exactly one
+    // machine-readable line; any idle frame/action/allocation, a frame outside
+    // the 1..2 budget or a failed scripted assertion exits non-zero.
+    int runWin32Idle() {
+        cx::Win32Host host(cx::HostConfig{u8"cxmol todo win32-idle", todoDefaultWindow, 1.0f});
+
+        if (!host.available()) {
+            fprintf(stderr, "todo: --win32-idle needs a real Win32 window\n");
+            return 2;
+        }
+
+        HWND window = static_cast<HWND>(host.windowHandle());
+        const cx::f32 scale = host.dpiScale();
+
+        TodoScene scene;
+        TodoApp& app = scene.app();
+        TodoModel& model = scene.model();
+        cx::ViewRoot& root = scene.viewRoot();
+        cx::DrawList drawList;
+        GateCanvas frame;
+
+        const auto pump = [&]() -> u64 {
+            cx::Event event;
+
+            while (host.poll(event)) {
+                if (event.type == cx::EventType::Quit) {
+                    continue;
+                }
+                if (event.type == cx::EventType::Resize) {
+                    frame.resize(event.size);
+                    root.invalidate();
+                    continue;
+                }
+                root.handle(event);
+            }
+
+            u64 presents = 0;
+
+            while (root.frameNeeded()) {
+                scene.arrange(host.size());
+                drawList.clear();
+
+                if (root.paint(drawList)) {
+                    cx::rasterize(drawList, frame.canvas, &cx::bricksTextBackend());
+                    host.present(frame.canvas);
+                    ++presents;
+                } else {
+                    root.frame().run();
+                }
+            }
+
+            return presents;
+        };
+
+        const auto click = [&](cx::Point point) {
+            auto x = static_cast<LONG>(point.x * scale + 0.5f);
+            auto y = static_cast<LONG>(point.y * scale + 0.5f);
+            LPARAM at = MAKELPARAM(static_cast<WORD>(x), static_cast<WORD>(y));
+
+            PostMessageW(window, WM_MOUSEMOVE, 0, at);
+            PostMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, at);
+            PostMessageW(window, WM_LBUTTONUP, 0, at);
+        };
+
+        const auto key = [&](cx::Key code) {
+            const WPARAM vk = virtualKey(code);
+
+            if (vk == 0) {
+                return;
+            }
+
+            PostMessageW(window, WM_KEYDOWN, vk, 0);
+            PostMessageW(window, WM_KEYUP, vk, 0);
+        };
+
+        const auto typeText = [&key](stl::StringView text) {
+            for (u8 ch : text) {
+                if (ch >= u8'a' && ch <= u8'z') {
+                    key(static_cast<cx::Key>(static_cast<u16>(cx::Key::A) + static_cast<u16>(ch - u8'a')));
+                } else if (ch >= u8'A' && ch <= u8'Z') {
+                    key(static_cast<cx::Key>(static_cast<u16>(cx::Key::A) + static_cast<u16>(ch - u8'A')));
+                } else if (ch >= u8'0' && ch <= u8'9') {
+                    key(static_cast<cx::Key>(static_cast<u16>(cx::Key::Digit0) + static_cast<u16>(ch - u8'0')));
+                } else if (ch == u8' ') {
+                    key(cx::Key::Space);
+                }
+            }
+        };
+
+        // Warm up like TodoHarness's constructor: size the canvas, arrange and
+        // settle the initial frame, then drain creation messages.
+        frame.resize(host.size());
+        scene.arrange(host.size());
+        pump();
+        host.clearFrameNeeded();
+
+        if (!idlePreconditionsHold(root)) {
+            fprintf(stderr, "todo: --win32-idle warm-up paint left the tree unsettled\n");
+            return 1;
+        }
+
+        const u64 allocBase = model.memPool().allocations();
+        u64 frames = 0;
+
+        click(scene.screenCenter(app.Input()));
+        const u64 focusFrames = pump();
+        frames += focusFrames;
+        const bool focused = root.focused() == app.Input();
+
+        typeText(u8"buy milk");
+        const u64 typeFrames = pump();
+        frames += typeFrames;
+        const bool typed = app.Input()->Value() == cx::StringView(u8"buy milk");
+
+        key(cx::Key::Enter);
+        const u64 submitFrames = pump();
+        frames += submitFrames;
+        const bool submitted = model.count() == 1u;
+        const bool inputCleared = app.Input()->Value().empty();
+
+        stl::Buffer dump;
+        drawList.toText(dump);
+        const bool dumpHasText = containsText(dump, u8"\"buy milk\"");
+        const bool dumpHasToggle = containsText(dump, u8"\"done\"");
+
+        click(scene.screenCenter(app.Add()));
+        const u64 addFrames = pump();
+        frames += addFrames;
+        const bool addRejectedEmpty = model.count() == 1u;
+
+        TodoRow* row = scene.rowView(0);
+        const bool rowReady = row != nullptr && row->rowIndex() == 0u && row->toggleButton() != nullptr;
+
+        if (!rowReady) {
+            fprintf(stderr, "todo: the first list row is not bound to model row 0\n");
+            return 1;
+        }
+
+        click(scene.screenCenter(row->toggleButton()));
+        const u64 toggleFrames = pump();
+        frames += toggleFrames;
+        const bool toggled = model.done(0u);
+
+        stl::Buffer toggleDump;
+        drawList.toText(toggleDump);
+        const bool dumpHasUndo = containsText(toggleDump, u8"\"undo\"");
+        const bool dumpKeepsText = containsText(toggleDump, u8"\"buy milk\"");
+
+        click(scene.screenCenter(row->deleteButton()));
+        const u64 deleteFrames = pump();
+        frames += deleteFrames;
+        const bool deleted = model.count() == 0u;
+        const u32 visibleAfterDelete = app.Items()->visibleRows();
+
+        const u64 poolAllocDelta = model.memPool().allocations() - allocBase;
+
+        if (!idlePreconditionsHold(root)) {
+            fprintf(stderr, "todo: --win32-idle idle precondition failed: frame work is still pending\n");
+            return 1;
+        }
+
+        const u64 idleFramesBase = root.frame().frames();
+        const u64 idleActionsBase = root.frame().actionsRun();
+        const u64 idleAllocBase = model.memPool().allocations();
+        const bool idleReady = host.wait(cx::nowUs() + selfCheckIdleMicros);
+        const u64 idleFrames = root.frame().frames() - idleFramesBase;
+        const u64 idleActions = root.frame().actionsRun() - idleActionsBase;
+        const u64 idlePoolAllocDelta = model.memPool().allocations() - idleAllocBase;
+
+        const u64 interactionFrames[] = {focusFrames, typeFrames, submitFrames, addFrames, toggleFrames, deleteFrames};
+        u64 clickLow = interactionFrames[0];
+        u64 clickHigh = interactionFrames[0];
+
+        for (u64 value : interactionFrames) {
+            if (value < clickLow) {
+                clickLow = value;
+            }
+            if (value > clickHigh) {
+                clickHigh = value;
+            }
+        }
+
+        u32 failures = 0;
+
+        const auto require = [&failures](bool ok, const char* what) {
+            if (!ok) {
+                fprintf(stderr, "todo: %s\n", what);
+                ++failures;
+            }
+        };
+
+        require(focused, "clicking the input did not focus it");
+        require(withinInteractionBudget(focusFrames), "focus click was not 1..2 frames");
+        require(withinInteractionBudget(typeFrames), "typing was not 1..2 frames");
+        require(typed, "typed phrase did not reach the input");
+        require(withinInteractionBudget(submitFrames), "submit was not 1..2 frames");
+        require(submitted, "Enter did not add exactly one row");
+        require(inputCleared, "submit did not clear the input");
+        require(dumpHasText, "painted dump does not contain the submitted text");
+        require(dumpHasToggle, "painted dump does not contain the toggle label");
+        require(withinInteractionBudget(addFrames), "Add click was not 1..2 frames");
+        require(addRejectedEmpty, "Add with an empty draft created a row");
+        require(withinInteractionBudget(toggleFrames), "toggle was not 1..2 frames");
+        require(toggled, "toggle did not change the model state");
+        require(dumpHasUndo, "painted dump does not contain the toggled label");
+        require(dumpKeepsText, "toggle lost the row text");
+        require(withinInteractionBudget(deleteFrames), "delete was not 1..2 frames");
+        require(deleted, "delete did not remove the row");
+        require(visibleAfterDelete == 0u, "a deleted row is still bound to the viewport");
+        require(poolAllocDelta == 0u, "an interaction allocated from the model pool");
+        require(frames > 0u, "the scripted sequence presented no frame");
+        require(!idleReady, "idle wait reported a queued event");
+        require(idleFrames == 0u, "idle window ran frames");
+        require(idleActions == 0u, "idle window ran actions");
+        require(idlePoolAllocDelta == 0u, "idle window allocated from the model pool");
+        require(!host.quitRequested(), "the hidden window was closed");
+
+        if (failures != 0u) {
+            return 1;
+        }
+
+        printf(
+            "todo win32-idle ok frames=%llu idle_frames=%llu idle_actions=%llu click_frames=%llu..%llu idle_pool_alloc_delta=%llu renderer=win32\n",
+            static_cast<unsigned long long>(frames),
+            static_cast<unsigned long long>(idleFrames),
+            static_cast<unsigned long long>(idleActions),
+            static_cast<unsigned long long>(clickLow),
+            static_cast<unsigned long long>(clickHigh),
+            static_cast<unsigned long long>(idlePoolAllocDelta)
+        );
+
+        return 0;
+    }
+
+    // `--win32-shot=<path>`: one real frame through the Win32 present path,
+    // then a GDI BitBlt of the client area into a 32-bit DIB, written as a
+    // self-contained 24-bit BMP. The window is shown with SW_SHOWNOACTIVATE
+    // (never activated) so the compositor and the window DC hold the frame.
+    int runWin32Shot(stl::StringView path) {
+        if (path.empty()) {
+            fprintf(stderr, "todo: --win32-shot needs a Windows path (--win32-shot=C:\\...)\n");
+            return 2;
+        }
+
+        cx::Win32Host host(cx::HostConfig{u8"cxmol todo win32-shot", todoDefaultWindow, 1.0f});
+
+        if (!host.available()) {
+            fprintf(stderr, "todo: --win32-shot needs a real Win32 window\n");
+            return 2;
+        }
+
+        // Deterministic content so the capture has rows and text, not just the
+        // page background.
+        TodoScene scene;
+
+        for (u32 i = 0; i < 6u; ++i) {
+            u8 text[24];
+            const int length = snprintf(reinterpret_cast<char*>(text), sizeof(text), "win32 item %u", static_cast<unsigned>(i));
+
+            scene.model().add(stl::StringView(text, static_cast<size_t>(length)));
+        }
+        scene.model().toggle(1u);
+        scene.arrange(host.size());
+
+        GateCanvas frame;
+        frame.resize(host.size());
+
+        cx::DrawList drawList;
+        cx::ViewRoot& root = scene.viewRoot();
+
+        root.invalidate();
+
+        if (!root.paint(drawList)) {
+            fprintf(stderr, "todo: --win32-shot could not paint a frame\n");
+            return 1;
+        }
+
+        cx::rasterize(drawList, frame.canvas, &cx::bricksTextBackend());
+        host.present(frame.canvas);
+
+        host.showNoActivate();
+
+        // The show queues a WM_PAINT; drain it, then present again so the
+        // window DC holds the frame that is captured.
+        cx::Event event;
+
+        while (host.poll(event)) {
+        }
+
+        host.present(frame.canvas);
+
+        stl::Buffer rgba;
+        const cx::Win32Host::Capture capture = host.captureClientArea(rgba, true);
+
+        if (capture.canvas.empty()) {
+            fprintf(stderr, "todo: --win32-shot could not capture the client area\n");
+            return 1;
+        }
+
+        const u8* first = capture.canvas.row(0);
+        u64 nonblank = 0;
+
+        for (i32 y = 0; y < capture.canvas.height; ++y) {
+            const u8* row = capture.canvas.row(y);
+
+            for (i32 x = 0; x < capture.canvas.width; ++x) {
+                const u8* pixel = row + static_cast<size_t>(x) * 4u;
+
+                if (pixel[0] != first[0] || pixel[1] != first[1] || pixel[2] != first[2]) {
+                    ++nonblank;
+                }
+            }
+        }
+
+        if (!capture.varied || nonblank == 0u) {
+            fprintf(stderr, "todo: --win32-shot captured a blank client area\n");
+            return 1;
+        }
+
+        if (!cx::Win32Host::writeBmp(path, capture.canvas)) {
+            fprintf(stderr, "todo: --win32-shot could not write %.*s (use a Windows path, e.g. %%TEMP%%)\n", static_cast<int>(path.length()), reinterpret_cast<char const*>(path.data()));
+            return 1;
+        }
+
+        printf(
+            "todo win32-shot ok path=%.*s width=%d height=%d nonblank=%llu capture=%s\n",
+            static_cast<int>(path.length()),
+            reinterpret_cast<char const*>(path.data()),
+            capture.canvas.width,
+            capture.canvas.height,
+            static_cast<unsigned long long>(nonblank),
+            capture.fromWindow ? "window" : "dib"
+        );
+
+        return 0;
+    }
+#endif
+
     int runInteractive(cx::Host& host, bool useGl) {
         TodoScene scene;
         cx::ViewRoot& root = scene.viewRoot();
@@ -594,13 +999,20 @@ namespace {
         bool glReady = false;
 
         if (useGl) {
-            if (!host.enableGl() || !glRenderer.init(*host.glSurface())) {
+#if defined(_WIN32)
+            // The Win32 host owns a WGL context for the offscreen Win32GlSurface
+            // (--compare/--bench4k) but does not lend a window gl::GlSurface
+            // yet, so the interactive window keeps the CPU present path.
+            fprintf(stderr, "todo: --gl has no window GL surface on the Win32 host; using the CPU path\n");
+#else
+            if (!host.enableGl() || !host.glSurface() || !glRenderer.init(*host.glSurface())) {
                 fprintf(stderr, "todo: --gl needs a GL context on this host\n");
                 return 2;
             }
 
             glRenderer.setTextBackend(&cx::bricksTextBackend());
             glReady = true;
+#endif
         }
 
         resizeCanvas(host.size());
@@ -673,6 +1085,9 @@ int main(int argc, char** argv) {
     bool glIdle = false;
     bool gl = false;
     bool a11y = false;
+    bool win32Idle = false;
+    bool win32Shot = false;
+    stl::StringView win32ShotPath;
     bool haveTextOption = false;
     stl::StringView textOption;
     cx::ThemeKind theme = cx::ThemeKind::Light;
@@ -728,13 +1143,23 @@ int main(int argc, char** argv) {
             a11y = true;
             continue;
         }
+        if (arg == u8"--win32-idle") {
+            win32Idle = true;
+            continue;
+        }
+        if (arg.startsWith(u8"--win32-shot=")) {
+            // --win32-shot= is 13 bytes; the rest is the Windows path.
+            win32Shot = true;
+            win32ShotPath = arg.suffix(arg.length() - 13u);
+            continue;
+        }
         if (arg.startsWith(u8"--text=")) {
             haveTextOption = true;
             textOption = arg.suffix(arg.length() - 7u);
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|stub, --bench, --bench4k, --compare, --gl-idle, --gl, --a11y)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|stub, --bench, --bench4k, --compare, --gl-idle, --gl, --a11y, --win32-idle, --win32-shot=<path>)\n");
         return 2;
     }
 
@@ -784,6 +1209,21 @@ int main(int argc, char** argv) {
         return runA11y();
     }
 
+#if defined(_WIN32)
+    if (win32Idle) {
+        return runWin32Idle();
+    }
+
+    if (win32Shot) {
+        return runWin32Shot(win32ShotPath);
+    }
+#else
+    if (win32Idle || win32Shot) {
+        fprintf(stderr, "todo: --win32-idle and --win32-shot need the Windows target\n");
+        return 2;
+    }
+#endif
+
     if (glIdle) {
         return runGlIdle();
     }
@@ -796,12 +1236,25 @@ int main(int argc, char** argv) {
         return runBench(bench4k);
     }
 
-    if (!forceHeadless && cx::sdl3Compiled) {
-        cx::SDL3Host host(cx::HostConfig{u8"cxmol todo", todoDefaultWindow, 1.0f});
+    if (!forceHeadless) {
+#if defined(_WIN32)
+        // On Windows the interactive window is the native Win32 host; SDL3 is
+        // not part of the cross build.
+        cx::Win32Host host(cx::HostConfig{u8"cxmol todo", todoDefaultWindow, 1.0f});
 
         if (host.available()) {
+            host.show();
             return runInteractive(host, gl);
         }
+#else
+        if (cx::sdl3Compiled) {
+            cx::SDL3Host host(cx::HostConfig{u8"cxmol todo", todoDefaultWindow, 1.0f});
+
+            if (host.available()) {
+                return runInteractive(host, gl);
+            }
+        }
+#endif
     }
 
     return runHeadlessCheck();
