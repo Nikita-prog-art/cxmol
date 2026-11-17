@@ -7,6 +7,10 @@
 #include <std/sys/types.h>
 
 namespace cx {
+    namespace gl {
+        class GlSurface;
+    }
+
     // Logical keys. The enum is deliberately small: M0 input is a button, a
     // number and a keyboard cursor. Unknown keys still produce an event with
     // Key::Unknown, so an app never loses the fact that a key went down.
@@ -195,6 +199,20 @@ namespace cx {
         // true the event is still queued for poll (wait never consumes it).
         // Never spins and never requests a frame.
         virtual bool wait(u64 deadlineUs) = 0;
+
+        // Interactive GL (M3): hosts that own a window with a GL context expose
+        // it here; the default host has none, so the app keeps the CPU path.
+        virtual bool enableGl() noexcept {
+            return false;
+        }
+
+        virtual gl::GlSurface* glSurface() noexcept {
+            return nullptr;
+        }
+
+        virtual bool glReady() const noexcept {
+            return false;
+        }
 
         // Shows the frozen RGBA8 canvas. The canvas is a view: the host must
         // copy what it needs before present returns.

@@ -551,7 +551,7 @@ namespace {
 #endif
     }
 
-    int runInteractive(cx::Host& host) {
+    int runInteractive(cx::Host& host, bool useGl) {
         TodoScene scene;
         cx::ViewRoot& root = scene.viewRoot();
         cx::DrawList drawList;
@@ -575,6 +575,19 @@ namespace {
             canvas = cx::Canvas{width, height, stride, data};
         };
 
+        cx::gl::GlRenderer glRenderer;
+        bool glReady = false;
+
+        if (useGl) {
+            if (!host.enableGl() || !glRenderer.init(*host.glSurface())) {
+                fprintf(stderr, "todo: --gl needs a GL context on this host\n");
+                return 2;
+            }
+
+            glRenderer.setTextBackend(&cx::bricksTextBackend());
+            glReady = true;
+        }
+
         resizeCanvas(host.size());
         scene.arrange(host.size());
 
@@ -589,6 +602,9 @@ namespace {
                 }
                 if (event.type == cx::EventType::Resize) {
                     resizeCanvas(event.size);
+                    if (glReady) {
+                        glRenderer.resize(static_cast<i32>(event.size.w), static_cast<i32>(event.size.h));
+                    }
                     scene.arrange(event.size);
                     root.invalidate();
                     continue;
@@ -608,8 +624,15 @@ namespace {
                 drawList.clear();
 
                 if (root.paint(drawList)) {
-                    cx::rasterize(drawList, canvas, &cx::bricksTextBackend());
-                    host.present(canvas);
+                    if (glReady) {
+                        cx::Damage taken{};
+                        root.takeDamage(taken);
+                        glRenderer.draw(drawList, taken.rects(), taken.count());
+                        host.glSurface()->swap();
+                    } else {
+                        cx::rasterize(drawList, canvas, &cx::bricksTextBackend());
+                        host.present(canvas);
+                    }
                 } else {
                     // Only a pending action or deadline can get here; run it so
                     // the loop cannot spin.
@@ -633,6 +656,7 @@ int main(int argc, char** argv) {
     bool bench4k = false;
     bool compare = false;
     bool glIdle = false;
+    bool gl = false;
     bool haveTextOption = false;
     stl::StringView textOption;
     cx::ThemeKind theme = cx::ThemeKind::Light;
@@ -680,13 +704,17 @@ int main(int argc, char** argv) {
             glIdle = true;
             continue;
         }
+        if (arg == u8"--gl") {
+            gl = true;
+            continue;
+        }
         if (arg.startsWith(u8"--text=")) {
             haveTextOption = true;
             textOption = arg.suffix(arg.length() - 7u);
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|stub, --bench, --bench4k, --compare, --gl-idle)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|stub, --bench, --bench4k, --compare, --gl-idle, --gl)\n");
         return 2;
     }
 
@@ -748,7 +776,7 @@ int main(int argc, char** argv) {
         cx::SDL3Host host(cx::HostConfig{u8"cxmol todo", todoDefaultWindow, 1.0f});
 
         if (host.available()) {
-            return runInteractive(host);
+            return runInteractive(host, gl);
         }
     }
 
