@@ -139,4 +139,17 @@ if [ -x "./$build_dir/app/hello.exe" ]; then
     say "hello.exe: $hello"
 fi
 
+# `./build` installs the group symlinks for the build it just ran, so after this
+# script `./todo` (etc.) would point at the Windows .exe. Point them back at the
+# native build when one exists; that keeps ad-hoc native checks and accept.sh
+# from silently running cross binaries through WSL interop.
+if [ -f .build/app/todo ] && [ -f .build/tst/test ]; then
+    ln -sfn .build/tst/test test
+    ln -sfn .build/app/hello hello
+    ln -sfn .build/app/counter counter
+    ln -sfn .build/app/todo todo
+    [ -f .build/libmol.a ] && ln -sfn .build/libmol.a libmol
+    say "restored native symlinks (./todo -> .build/app/todo)"
+fi
+
 say "Windows gate passed"
