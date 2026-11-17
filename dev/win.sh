@@ -132,6 +132,67 @@ if [ -x "./$build_dir/app/todo.exe" ]; then
     printf '%s\n' "$bench4k" | grep -q "renderer=win32+gl" || die "todo.exe --bench4k printed no win32+gl result"
 fi
 
+# Win32 interactive-host gates: the headless scripted sequence through a real
+# hidden window (idle must stay at zero frames/actions/allocations) and a GDI
+# capture of the real present path. A .exe started from WSL cannot open WSL
+# paths (CreateFileW error 3), so the BMP is written to the Windows %TEMP% and
+# copied into the repository .tmp/ afterwards.
+command -v cmd.exe >/dev/null 2>&1 || die "cmd.exe is missing from PATH (WSL interop is required for the Win32 gates)"
+win_tmp=$(cmd.exe /c echo %TEMP% 2>/dev/null | tr -d '\r')
+case "$win_tmp" in
+    [A-Za-z]:\\*) ;;
+    *) die "could not resolve a local Windows %TEMP% directory (got '$win_tmp')" ;;
+esac
+shot_dir="$win_tmp\\cxmol-win-$$"
+# Separate argv (not one quoted command string): WSL interop then hands cmd a
+# normal `mkdir "C:\..."` and a %TEMP% path with spaces still works.
+cmd.exe /c mkdir "$shot_dir" >/dev/null 2>&1 || die "could not create the Windows temp dir $shot_dir"
+shot_win="$shot_dir\\todo-shot.bmp"
+
+if ! idle=$("./$build_dir/app/todo.exe" --win32-idle); then
+    die "todo.exe --win32-idle failed"
+fi
+say "todo.exe: $idle"
+printf '%s\n' "$idle" | grep -q '^todo win32-idle ok ' || die "todo.exe --win32-idle printed no gate line"
+printf '%s\n' "$idle" | grep -q 'idle_frames=0' || die "todo.exe --win32-idle ran idle frames"
+printf '%s\n' "$idle" | grep -q 'idle_actions=0' || die "todo.exe --win32-idle ran idle actions"
+printf '%s\n' "$idle" | grep -q 'idle_pool_alloc_delta=0' || die "todo.exe --win32-idle allocated while idle"
+click_range=$(printf '%s\n' "$idle" | sed -n 's/.* click_frames=\([0-9][0-9]*\)\.\.\([0-9][0-9]*\) .*/\1 \2/p')
+[ -n "$click_range" ] || die "todo.exe --win32-idle printed no click_frames range"
+# shellcheck disable=SC2086
+set -- $click_range
+[ "$1" -ge 1 ] && [ "$2" -le 2 ] && [ "$1" -le "$2" ] || die "todo.exe --win32-idle reported interaction frames outside 1..2 ($1..$2)"
+printf '%s\n' "$idle" | grep -q 'renderer=win32' || die "todo.exe --win32-idle did not name the win32 renderer"
+
+if ! shot=$("./$build_dir/app/todo.exe" --win32-shot="$shot_win"); then
+    die "todo.exe --win32-shot failed"
+fi
+say "todo.exe: $shot"
+printf '%s\n' "$shot" | grep -q '^todo win32-shot ok path=' || die "todo.exe --win32-shot printed no gate line"
+shot_path=$(printf '%s\n' "$shot" | sed -n 's/.* path=\([^ ]*\) width=.*/\1/p')
+[ -n "$shot_path" ] || die "todo.exe --win32-shot printed no path"
+shot_dims=$(printf '%s\n' "$shot" | sed -n 's/.* width=\([0-9][0-9]*\) height=\([0-9][0-9]*\) nonblank=\([0-9][0-9]*\).*/\1 \2 \3/p')
+[ -n "$shot_dims" ] || die "todo.exe --win32-shot printed no dimensions"
+# shellcheck disable=SC2086
+set -- $shot_dims
+[ "$1" -gt 0 ] && [ "$2" -gt 0 ] && [ "$3" -gt 0 ] || die "todo.exe --win32-shot reported an empty or blank capture"
+case "$shot_path" in
+    [A-Za-z]:\\*) ;;
+    *) die "todo.exe --win32-shot reported a non-Windows path: $shot_path" ;;
+esac
+shot_drive=$(printf '%s' "$shot_path" | cut -c1 | tr 'A-Z' 'a-z')
+shot_tail=$(printf '%s' "$shot_path" | cut -c3- | tr '\\' '/')
+shot_src="/mnt/$shot_drive$shot_tail"
+[ -f "$shot_src" ] || die "the BMP is not visible from WSL: $shot_src"
+mkdir -p .tmp
+shot_copy=.tmp/win32-shot.bmp
+cp "$shot_src" "$shot_copy" || die "could not copy $shot_src into $shot_copy"
+[ "$(dd if="$shot_copy" bs=1 count=2 2>/dev/null)" = "BM" ] || die "$shot_copy is not a BMP (missing BM header)"
+shot_size=$(wc -c <"$shot_copy")
+[ "$shot_size" -gt 1000 ] || die "$shot_copy is implausibly small ($shot_size bytes)"
+say "win32-shot: $shot_copy (${shot_size} bytes, ${1}x${2} nonblank=${3})"
+cmd.exe /c rmdir /s /q "$shot_dir" >/dev/null 2>&1 || true
+
 if [ -x "./$build_dir/app/hello.exe" ]; then
     if ! hello=$("./$build_dir/app/hello.exe"); then
         die "hello.exe failed"

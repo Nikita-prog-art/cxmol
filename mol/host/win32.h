@@ -2,6 +2,8 @@
 
 #include <mol/host/host.h>
 
+#include <std/lib/buffer.h>
+
 namespace cx {
 #if defined(_WIN32)
     inline constexpr bool win32Compiled = true;
@@ -63,6 +65,37 @@ namespace cx {
 
         // Client area in physical pixels.
         Size pixelSize() const noexcept;
+
+        // Shows the window normally (SW_SHOWNORMAL) for the interactive path.
+        // The host itself never shows the window on construction, so apps own
+        // visibility; a destroyed/absent window makes this a no-op.
+        void show() noexcept;
+
+        // Shows the window without activating it (SW_SHOWNOACTIVATE): visible
+        // to the compositor and to GDI screenshots, but no focus steal. Used by
+        // `todo --win32-shot`; the idle gate keeps the window hidden.
+        void showNoActivate() noexcept;
+
+        // A GDI readback of the client area. `rgba` receives a top-down RGBA8
+        // copy and `canvas` views it; the extent is always pixelSize() (the
+        // physical client rectangle), scaling a smaller presented canvas the
+        // same way present() does. `varied` is false when every captured pixel
+        // is identical (a lost or blank surface). `fromWindow` reports which DC
+        // was read; preferWindow=false reads the retained DIB, which is the
+        // reliable source while the window is hidden. A gate/test helper: the
+        // caller owns the storage, so no frame-path allocation.
+        struct Capture {
+            Canvas canvas{};
+            bool varied = false;
+            bool fromWindow = false;
+        };
+        Capture captureClientArea(stl::Buffer& rgba, bool preferWindow = false) noexcept;
+
+        // Writes `canvas` as a self-contained 24-bit bottom-up BI_RGB BMP to
+        // the UTF-8 Windows path `utf8Path` (CreateFileW, so a `C:\...` path).
+        // Alpha is dropped. False on any I/O failure; a partial file is
+        // removed. A gate helper, not part of the frame path.
+        static bool writeBmp(stl::StringView utf8Path, Canvas const& canvas) noexcept;
 
         // Set by WM_CLOSE and WM_DESTROY. Each of them also queues one
         // EventType::Quit event, which poll() hands out exactly once.
