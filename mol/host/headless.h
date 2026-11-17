@@ -27,6 +27,14 @@ namespace cx {
         bool wait(u64 deadlineUs) override;
         void present(Canvas const& canvas) override;
 
+        // Damage-limited present: copies only the pixels covered by `damage`
+        // into the stored image, leaving every other stored pixel untouched.
+        // The stored image is (re)allocated and zeroed when the canvas size
+        // changes; a same-size partial present never clears it, so previous
+        // frames survive outside the damage. Empty damage and an empty canvas
+        // copy nothing.
+        void present(Canvas const& canvas, Damage const& damage) override;
+
         // Pushes one event verbatim. Mouse events also update mousePos().
         void inject(Event const& event);
 
@@ -56,6 +64,14 @@ namespace cx {
         bool hasPresent() const noexcept;
         Size presentedSize() const noexcept;
 
+        // Cumulative copy counters over every present(): presentedRects() is
+        // the number of pixel rectangles copied (a full present is one rect),
+        // presentedPixels() their total pixel count. Only pixels actually
+        // written count: rects outside the canvas and empty damage add nothing.
+        // A 10x10 damage rect therefore adds exactly 1 rect and 100 pixels.
+        u64 presentedRects() const noexcept;
+        u64 presentedPixels() const noexcept;
+
         // Non-owning view of the last copied frame; valid until the next
         // present(). Never null after a non-empty present().
         Canvas presentedCanvas() const noexcept;
@@ -69,6 +85,15 @@ namespace cx {
         void leave() const noexcept;
         void push(Event const& event) noexcept;
 
+        // Makes the stored image exactly width x height (tight stride) without
+        // touching it when it already is. A new size is zeroed; a host without a
+        // partial present path never shows uninitialized bytes.
+        bool ensurePresented(i32 width, i32 height) noexcept;
+
+        // Copies one already pixel-aligned, canvas-clamped rectangle from
+        // `canvas` into the stored image and returns its pixel count.
+        u64 copyRect(Canvas const& canvas, Rect rect) noexcept;
+
         Size size_;
         f32 dpiScale_ = 1.0f;
         Point mousePos_{};
@@ -76,6 +101,8 @@ namespace cx {
         stl::Vector<Event> queue_;
         size_t head_ = 0;
         u64 presents_ = 0;
+        u64 presentedRects_ = 0;
+        u64 presentedPixels_ = 0;
         stl::Buffer pixels_;
         Canvas presented_{0, 0, 0, nullptr};
     };

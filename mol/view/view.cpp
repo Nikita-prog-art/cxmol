@@ -262,6 +262,108 @@ namespace cx {
         }
     }
 
+    bool View::subtreeDirty() const noexcept {
+        if (dirty_) {
+            return true;
+        }
+
+        for (auto* child : children_) {
+            if (child->subtreeDirty()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    void View::markDirtyTree() {
+        dirty_ = true;
+
+        for (auto* child : children_) {
+            child->markDirtyTree();
+        }
+    }
+
+    Rect View::windowBounds() const noexcept {
+        // paintTree() translates a child by -parent.scroll_ for every ancestor;
+        // folding those offsets in here gives the rectangle invalidate() must
+        // damage without touching the paint-time scratch (invalidate() may run
+        // outside paint).
+        f32 dx = 0.0f;
+        f32 dy = 0.0f;
+
+        for (const View* ancestor = parent_; ancestor; ancestor = ancestor->parent_) {
+            dx -= ancestor->scroll_.x;
+            dy -= ancestor->scroll_.y;
+        }
+
+        return Rect{bounds_.x + dx, bounds_.y + dy, bounds_.w, bounds_.h};
+    }
+
+    void View::paintDamaged(DrawList& out, ViewRoot& owner, bool forced) {
+        const bool selfDirty = dirty_;
+        const bool forceChildren = forced || selfDirty;
+
+        if (!forceChildren && !subtreeDirty()) {
+            // The caller prunes clean subtrees before visiting them; keep this
+            // total for a direct call on a clean node.
+            return;
+        }
+
+        if (forceChildren) {
+            paint(out);
+            ++owner.drawnNodes_;
+        }
+
+        dirty_ = false;
+
+        if (children_.empty()) {
+            return;
+        }
+
+        bool paintChildren = forceChildren;
+
+        if (!paintChildren) {
+            for (auto* child : children_) {
+                if (child->subtreeDirty()) {
+                    paintChildren = true;
+                    break;
+                }
+            }
+        }
+
+        if (!paintChildren) {
+            return;
+        }
+
+        const Point childOffset{
+            paintOffset_.x - scroll_.x,
+            paintOffset_.y - scroll_.y,
+        };
+        const bool clipped = clipsChildren_;
+
+        if (clipped) {
+            out.clip(bounds());
+        }
+
+        for (auto* child : children_) {
+            if (!forceChildren && !child->subtreeDirty()) {
+                // Whole subtree is clean: its pixels are still on the target.
+                ++owner.skippedNodes_;
+                continue;
+            }
+
+            const Point saved = child->paintOffset_;
+            child->paintOffset_ = childOffset;
+            child->paintDamaged(out, owner, forceChildren);
+            child->paintOffset_ = saved;
+        }
+
+        if (clipped) {
+            out.unclip();
+        }
+    }
+
     View* View::hitTest(Point point) {
         // `point` is in this node's stored coordinate space. Children are
         // painted at stored - scroll_, so their stored-space point is the
@@ -455,6 +557,9 @@ namespace cx {
         dirty_ = true;
 
         if (root_) {
+            // Window-space arranged bounds: this is the damage a host needs to
+            // repaint what this node can draw.
+            root_->noteDamaged(windowBounds());
             root_->noteChanged();
         }
     }
@@ -514,14 +619,6 @@ namespace cx {
         }
     }
 
-    void View::clearDirty() {
-        dirty_ = false;
-
-        for (auto* child : children_) {
-            child->clearDirty();
-        }
-    }
-
     bool View::isInParentChain(const View* node) const noexcept {
         for (const View* view = this; view; view = view->parent_) {
             if (view == node) {
@@ -555,7 +652,10 @@ namespace cx {
         if (root == root_) {
             if (root) {
                 // Same tree re-attached: state may have changed outside
-                // invalidate(). One change, one frame, no rebind.
+                // invalidate(), so repaint the whole tree in one frame. No
+                // rebind and no focus/hover change.
+                root_->markDirtyTree();
+                noteDamaged(root_->windowBounds());
                 noteChanged();
             }
             return;
@@ -572,11 +672,20 @@ namespace cx {
             root_->detachRoot();
         }
 
+        // Damage recorded for the old tree says nothing about the new one.
+        damage_.clear();
+
         root_ = root;
 
         if (root_) {
             root_->attachRoot(this);
             root_->bindTree();
+            // A freshly attached tree has never been shown in this frame: every
+            // node is dirty and the root's window bounds are the damage. It may
+            // not be arranged yet, which is why paint() has a whole-root
+            // fallback.
+            root_->markDirtyTree();
+            noteDamaged(root_->windowBounds());
         }
 
         noteChanged();
@@ -599,6 +708,10 @@ namespace cx {
     }
 
     bool ViewRoot::paint(DrawList& out) {
+        // Counters describe the frame that is about to run (or just ran).
+        drawnNodes_ = 0;
+        skippedNodes_ = 0;
+
         if (!dirty_) {
             // The tree is clean, but the Frame may still hold a latched request:
             // frame().post()/schedule() outside noteChanged(), or a root that
@@ -606,6 +719,11 @@ namespace cx {
             // complete frame body, so consume that request here. Nothing was
             // painted, so return false (the host skips rasterize/present) and
             // frameNeeded() settles instead of spinning the host loop forever.
+            //
+            // A clean paint also drops any damage a host never took: there is no
+            // frame to present.
+            damage_.clear();
+
             if (frame_.frameNeeded()) {
                 frame_.run();
             }
@@ -620,12 +738,37 @@ namespace cx {
         dirty_ = false;
 
         if (!root_) {
+            damage_.clear();
             return false;
         }
 
-        root_->clearDirty();
-        root_->paintTree(out);
+        // Every change that bypassed View::invalidate() (most notably arrange()
+        // after setRoot) has no rect of its own: repaint the whole root rather
+        // than present nothing. Normal invalidations record exact rects and take
+        // the partial path.
+        if (damage_.empty()) {
+            damage_.add(root_->windowBounds());
+        }
+
+        root_->paintDamaged(out, *this, false);
         return true;
+    }
+
+    Damage const& ViewRoot::damage() const noexcept {
+        return damage_;
+    }
+
+    void ViewRoot::takeDamage(Damage& out) noexcept {
+        out = damage_;
+        damage_.clear();
+    }
+
+    u64 ViewRoot::drawnNodes() const noexcept {
+        return drawnNodes_;
+    }
+
+    u64 ViewRoot::skippedNodes() const noexcept {
+        return skippedNodes_;
     }
 
     bool ViewRoot::handle(Event const& event) {
@@ -643,13 +786,22 @@ namespace cx {
                 // Hover hysteresis lives here and only here: the pointer moves
                 // inside one view thousands of times per second and costs no
                 // frame; crossing into another view (or out of the tree) is
-                // one change.
+                // one change. Both views repaint because a hover tone or focus
+                // ring depends on the hover state.
                 View* target = root_->hitTest(event.pos);
                 const bool hoverChanged = target != hoveredView_;
 
                 if (hoverChanged) {
+                    View* previous = hoveredView_;
+
                     hoveredView_ = target;
-                    noteChanged();
+
+                    if (previous) {
+                        previous->invalidate();
+                    }
+                    if (target) {
+                        target->invalidate();
+                    }
                 }
 
                 return bubble(target, event) || hoverChanged;
@@ -742,6 +894,9 @@ namespace cx {
 
     void ViewRoot::invalidate() {
         if (root_) {
+            // Whole-tree invalidation: every node repaints and the root's window
+            // bounds summarise the damage (a union of all arranged nodes).
+            root_->markDirtyTree();
             root_->invalidate();
         } else {
             noteChanged();
@@ -785,7 +940,19 @@ namespace cx {
             view->onFocusChanged(true);
         }
 
-        noteChanged();
+        // A focus ring (or any focus-dependent paint) only repaints when the
+        // affected views are dirty and damaged. The invalidations also latch the
+        // single frame this change costs.
+        if (previous) {
+            previous->invalidate();
+        }
+        if (view) {
+            view->invalidate();
+        }
+        if (!previous && !view) {
+            noteChanged();
+        }
+
         return true;
     }
 
@@ -796,7 +963,7 @@ namespace cx {
 
         focusedView_ = nullptr;
         view->onFocusChanged(false);
-        noteChanged();
+        view->invalidate();
     }
 
     void ViewRoot::dropPointersUnder(const View* subtree) {
@@ -839,6 +1006,10 @@ namespace cx {
         }
     }
 
+    void ViewRoot::noteDamaged(Rect rect) {
+        damage_.add(rect);
+    }
+
     void ViewRoot::forgetRoot() {
         // The top node died while attached. The tree state goes away, but the
         // already latched Frame request stays: paint()'s clean path consumes it
@@ -848,6 +1019,7 @@ namespace cx {
         root_ = nullptr;
         focusedView_ = nullptr;
         hoveredView_ = nullptr;
+        damage_.clear();
         dirty_ = false;
         frameScheduled_ = false;
     }

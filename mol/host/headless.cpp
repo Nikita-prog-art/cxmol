@@ -258,9 +258,100 @@ namespace cx {
 
             pixels_.seekAbsolute(bytes);
             presented_ = Canvas{canvas.width, canvas.height, (i32)rowBytes, dst};
+
+            ++presentedRects_;
+            presentedPixels_ += (u64)canvas.width * (u64)canvas.height;
         }
 
         leave();
+    }
+
+    bool HeadlessHost::ensurePresented(i32 width, i32 height) noexcept {
+        if (width <= 0 || height <= 0) {
+            return false;
+        }
+
+        if (presented_.pixels != nullptr && presented_.width == width && presented_.height == height) {
+            return true;
+        }
+
+        const auto rowBytes = (size_t)width * 4u;
+        const auto bytes = rowBytes * (size_t)height;
+
+        // New size: the old image is meaningless, and the untouched pixels of
+        // the new one must be deterministic, so zero the whole storage.
+        pixels_.zero(bytes);
+
+        u8* dst = (u8*)pixels_.mutData();
+
+        if (dst == nullptr) {
+            presented_ = Canvas{0, 0, 0, nullptr};
+            return false;
+        }
+
+        presented_ = Canvas{width, height, (i32)rowBytes, dst};
+        return true;
+    }
+
+    u64 HeadlessHost::copyRect(Canvas const& canvas, Rect rect) noexcept {
+        // pixelDamage() already clamps to the canvas and snaps outward to whole
+        // pixels, so the casts are exact and the ranges are inside both images.
+        const i32 x0 = (i32)rect.x;
+        const i32 y0 = (i32)rect.y;
+        const i32 x1 = (i32)rect.right();
+        const i32 y1 = (i32)rect.bottom();
+
+        if (x0 >= x1 || y0 >= y1) {
+            return 0;
+        }
+
+        const size_t bytes = (size_t)(x1 - x0) * 4u;
+
+        for (i32 y = y0; y < y1; ++y) {
+            stl::memCpy(presented_.row(y) + (size_t)x0 * 4u, canvas.row(y) + (size_t)x0 * 4u, bytes);
+        }
+
+        return (u64)(x1 - x0) * (u64)(y1 - y0);
+    }
+
+    void HeadlessHost::present(Canvas const& canvas, Damage const& damage) {
+        enter();
+        ++presents_;
+
+        if (!canvas.empty() && !damage.empty() && ensurePresented(canvas.width, canvas.height)) {
+            Rect rects[Damage::maxRects];
+            const u32 count = pixelDamage(damage, canvas.width, canvas.height, rects);
+            u64 copied = 0;
+
+            for (u32 i = 0; i < count; ++i) {
+                const u64 pixels = copyRect(canvas, rects[i]);
+
+                if (pixels != 0) {
+                    ++presentedRects_;
+                    copied += pixels;
+                }
+            }
+
+            presentedPixels_ += copied;
+        }
+
+        leave();
+    }
+
+    u64 HeadlessHost::presentedRects() const noexcept {
+        enter();
+        u64 res = presentedRects_;
+        leave();
+
+        return res;
+    }
+
+    u64 HeadlessHost::presentedPixels() const noexcept {
+        enter();
+        u64 res = presentedPixels_;
+        leave();
+
+        return res;
     }
 
     u64 HeadlessHost::presentCount() const noexcept {
