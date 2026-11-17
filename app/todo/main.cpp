@@ -274,11 +274,203 @@ namespace {
         return nullptr;
     }
 
+    // ---- live AT-SPI client: scripted events ----------------------------
+
+    // Counters filled from the libatspi event listener; the gate asserts each
+    // one, so a provider that serves properties but never emits signals fails
+    // instead of silently passing.
+    struct AtspiEvents {
+        int focusGained = 0;
+        int focusLost = 0;
+        int nameChanged = 0;
+        int valueChanged = 0;
+        int textInserted = 0;
+        int textDeleted = 0;
+        int childrenAdded = 0;
+        int childrenRemoved = 0;
+        int enabled = 0;
+        int disabled = 0;
+        char lastName[128]{};
+        char lastValue[128]{};
+        char lastText[128]{};
+    };
+
+    void copyEventString(char* out, size_t capacity, const GValue* value) {
+        out[0] = '\0';
+
+        if (value != nullptr && G_VALUE_HOLDS_STRING(value)) {
+            char const* text = g_value_get_string(value);
+
+            if (text != nullptr) {
+                snprintf(out, capacity, "%s", text);
+            }
+        }
+    }
+
+    void onAtspiEvent(AtspiEvent* event, void* data) {
+        auto* events = static_cast<AtspiEvents*>(data);
+
+        if (event == nullptr || event->type == nullptr) {
+            return;
+        }
+
+        if (strstr(event->type, "state-changed:focused") != nullptr) {
+            if (event->detail1 != 0) {
+                ++events->focusGained;
+            } else {
+                ++events->focusLost;
+            }
+        } else if (strstr(event->type, "state-changed:enabled") != nullptr) {
+            if (event->detail1 != 0) {
+                ++events->enabled;
+            } else {
+                ++events->disabled;
+            }
+        } else if (strstr(event->type, "property-change:accessible-name") != nullptr) {
+            ++events->nameChanged;
+            copyEventString(events->lastName, sizeof(events->lastName), &event->any_data);
+        } else if (strstr(event->type, "property-change:accessible-value") != nullptr) {
+            ++events->valueChanged;
+            copyEventString(events->lastValue, sizeof(events->lastValue), &event->any_data);
+        } else if (strstr(event->type, "text-changed:delete") != nullptr) {
+            ++events->textDeleted;
+            copyEventString(events->lastText, sizeof(events->lastText), &event->any_data);
+        } else if (strstr(event->type, "text-changed") != nullptr) {
+            ++events->textInserted;
+            copyEventString(events->lastText, sizeof(events->lastText), &event->any_data);
+        } else if (strstr(event->type, "children-changed:add") != nullptr) {
+            ++events->childrenAdded;
+        } else if (strstr(event->type, "children-changed:remove") != nullptr) {
+            ++events->childrenRemoved;
+        }
+    }
+
+    // libatspi dispatches signals through the GLib main context of its dbus-glib
+    // connection; the gate has no main loop, so it iterates the default context
+    // until the expected event arrives (bounded, no indefinite wait).
+    bool pumpAtspiEvents() {
+        bool dispatched = false;
+
+        while (g_main_context_iteration(nullptr, FALSE)) {
+            dispatched = true;
+        }
+
+        return dispatched;
+    }
+
+    template<typename Predicate>
+    bool waitForAtspi(Predicate predicate, int attempts = 750) {
+        for (int attempt = 0; attempt < attempts; ++attempt) {
+            pumpAtspiEvents();
+
+            if (predicate()) {
+                return true;
+            }
+
+            usleep(2000);
+        }
+
+        return false;
+    }
+
+    // The provider never touches the tree from a client thread: it queues the
+    // target view and the app loop validates it and performs the action. This is
+    // the whole write path for GrabFocus/SetTextContents/DoAction.
+    void drainAtspiRequests(cx::AtspiProvider& provider, TodoApp& app, TodoHarness& harness) {
+        cx::View const* target = nullptr;
+
+        while (provider.takeAction(target)) {
+            if (target != nullptr && viewInTree(app, target) && stl::StringView(target->viewKind()) == u8"button") {
+                harness.click(harness.scene().screenCenter(target));
+            }
+        }
+
+        while (provider.takeFocus(target)) {
+            if (target != nullptr && viewInTree(app, target)) {
+                const_cast<cx::View*>(target)->focus();
+            }
+        }
+
+        stl::Buffer text;
+
+        while (provider.takeEdit(target, text)) {
+            if (target != nullptr && viewInTree(app, target)) {
+                const_cast<cx::View*>(target)->a11ySetValue(stl::StringView(static_cast<const u8*>(text.data()), text.length()));
+            }
+        }
+    }
+
+    // Owns every libatspi reference the run takes, so a failed assertion can
+    // simply return without forgetting an unref.
+    struct AtspiRefs {
+        AtspiAccessible* desktop = nullptr;
+        AtspiAccessible* appRoot = nullptr;
+        AtspiAccessible* frame = nullptr;
+        AtspiAccessible* entry = nullptr;
+        AtspiEventListener* listener = nullptr;
+
+        ~AtspiRefs() {
+            if (listener != nullptr) {
+                g_object_unref(listener);
+            }
+            if (entry != nullptr) {
+                g_object_unref(entry);
+            }
+            if (frame != nullptr) {
+                g_object_unref(frame);
+            }
+            if (appRoot != nullptr) {
+                g_object_unref(appRoot);
+            }
+            if (desktop != nullptr) {
+                g_object_unref(desktop);
+            }
+        }
+    };
+
+    bool atspiStateIs(AtspiAccessible* accessible, AtspiStateType state, bool expected) {
+        // Drop the client cache so the assertion reads the provider's GetState,
+        // not just the cached bits a StateChanged event already updated.
+        atspi_accessible_clear_cache(accessible);
+
+        AtspiStateSet* states = atspi_accessible_get_state_set(accessible);
+        const bool has = states != nullptr && atspi_state_set_contains(states, state);
+
+        if (states != nullptr) {
+            g_object_unref(states);
+        }
+
+        return has == expected;
+    }
+
+    bool atspiReadText(AtspiAccessible* accessible, gint& count, char* out, size_t capacity) {
+        AtspiText* text = atspi_accessible_get_text(accessible);
+
+        if (text == nullptr) {
+            return false;
+        }
+
+        count = atspi_text_get_character_count(text, nullptr);
+        gchar* value = atspi_text_get_text(text, 0, count, nullptr);
+        const bool read = value != nullptr;
+
+        if (value != nullptr) {
+            snprintf(out, capacity, "%s", value);
+            g_free(value);
+        }
+
+        g_object_unref(text);
+
+        return read;
+    }
+
     // `--atspi`: build the real todo scene, expose it on the accessibility bus
     // and then act as a real AT-SPI client (libatspi) against it: walk the tree
-    // from atspi_get_desktop, assert name/role/extents/focus, read the text
-    // field, and invoke the Add button through org.a11y.atspi.Action. Prints one
-    // machine-readable line and exits non-zero on the first mismatch.
+    // from atspi_get_desktop, assert name/role/extents/state, drive the writable
+    // actions (Component.GrabFocus, EditableText.SetTextContents, Action), and
+    // receive the provider's org.a11y.atspi.Event.Object signals for focus,
+    // name/value, text and list-structure changes. Prints one machine-readable
+    // line and exits non-zero on the first mismatch.
     int runAtspi() {
         TodoHarness harness;
         TodoApp& app = harness.app();
@@ -309,7 +501,6 @@ namespace {
 
             return 1;
         }
-
         harness.pump();
         provider.publish(app);
 
@@ -321,142 +512,208 @@ namespace {
             return 1;
         }
 
-        AtspiAccessible* desktop = atspi_get_desktop(0);
+        AtspiRefs refs;
+        refs.desktop = atspi_get_desktop(0);
 
-        if (desktop == nullptr) {
+        if (refs.desktop == nullptr) {
             fprintf(stderr, "todo: --atspi: atspi_get_desktop returned null\n");
 
             return 1;
         }
 
-        AtspiAccessible* appRoot = atspiWaitForAppRoot(desktop);
+        refs.appRoot = atspiWaitForAppRoot(refs.desktop);
 
-        if (appRoot == nullptr) {
+        if (refs.appRoot == nullptr) {
             fprintf(stderr, "todo: --atspi: the registry never listed \"%s\"\n", atspiAppName);
-            g_object_unref(desktop);
 
             return 1;
         }
 
-        if (!atspiCheckRole(appRoot, ATSPI_ROLE_APPLICATION, "application root")) {
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
+        if (!atspiCheckRole(refs.appRoot, ATSPI_ROLE_APPLICATION, "application root")) {
             return 1;
         }
 
-        AtspiAccessible* frame = atspi_accessible_get_child_at_index(appRoot, 0, nullptr);
+        refs.frame = atspi_accessible_get_child_at_index(refs.appRoot, 0, nullptr);
 
-        if (frame == nullptr || !atspiNameIs(frame, "Todos")) {
+        if (refs.frame == nullptr || !atspiNameIs(refs.frame, "Todos")) {
             fprintf(stderr, "todo: --atspi: application root has no \"Todos\" frame child\n");
-            if (frame != nullptr) {
-                g_object_unref(frame);
-            }
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
+
             return 1;
         }
 
-        if (!atspiCheckRole(frame, ATSPI_ROLE_FRAME, "page")) {
-            g_object_unref(frame);
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
+        if (!atspiCheckRole(refs.frame, ATSPI_ROLE_FRAME, "page")) {
             return 1;
         }
 
-        // Focus the input through the app path (a real click), then read the
-        // focused state back over D-Bus.
-        harness.click(harness.scene().screenCenter(app.Input()));
-        harness.pump();
-        provider.publish(app);
+        // Subscribe before any change, so the scripted focus/edit/action below
+        // has a listener that can receive the provider's signals. Registering
+        // with the application root also filters the registry's own events.
+        AtspiEvents events;
+        refs.listener = atspi_event_listener_new(onAtspiEvent, &events, nullptr);
 
-        AtspiAccessible* entry = atspiFind(frame, nullptr, ATSPI_ROLE_ENTRY, 0);
+        if (refs.listener == nullptr) {
+            fprintf(stderr, "todo: --atspi: cannot create the libatspi event listener\n");
 
-        if (entry == nullptr) {
-            fprintf(stderr, "todo: --atspi: no entry in the accessible tree\n");
-            g_object_unref(frame);
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
             return 1;
         }
 
-        {
-            AtspiStateSet* states = atspi_accessible_get_state_set(entry);
-            const bool focused = states != nullptr && atspi_state_set_contains(states, ATSPI_STATE_FOCUSED);
+        static char const* const eventTypes[] = {
+            "object:state-changed:focused",
+            "object:state-changed:enabled",
+            "object:property-change:accessible-name",
+            "object:property-change:accessible-value",
+            "object:text-changed",
+            "object:children-changed",
+        };
+        for (char const* type : eventTypes) {
+            GError* error = nullptr;
 
-            if (states != nullptr) {
-                g_object_unref(states);
-            }
+            if (!atspi_event_listener_register_with_app(refs.listener, type, nullptr, refs.appRoot, &error)) {
+                fprintf(stderr, "todo: --atspi: cannot register for %s: %s\n", type, error != nullptr ? error->message : "unknown error");
 
-            if (!focused) {
-                fprintf(stderr, "todo: --atspi: the focused input does not report ATSPI_STATE_FOCUSED\n");
-                g_object_unref(entry);
-                g_object_unref(frame);
-                g_object_unref(appRoot);
-                g_object_unref(desktop);
+                if (error != nullptr) {
+                    g_error_free(error);
+                }
+
                 return 1;
             }
         }
+        refs.entry = atspiFind(refs.frame, nullptr, ATSPI_ROLE_ENTRY, 0);
 
-        g_object_unref(entry);
+        if (refs.entry == nullptr) {
+            fprintf(stderr, "todo: --atspi: no entry in the accessible tree\n");
 
-        // Type through Key events; the Text interface must expose the value.
-        harness.typeText(u8"buy milk");
+            return 1;
+        }
+
+        // Name and value are separate channels: the hint names the entry and
+        // the empty draft is its value.
+        if (!atspiNameIs(refs.entry, "What needs doing?")) {
+            fprintf(stderr, "todo: --atspi: entry name is not the hint\n");
+
+            return 1;
+        }
+
+        // Writable focus: Component.GrabFocus queues the view, the app calls
+        // focus(), and the provider emits StateChanged for it.
+        AtspiComponent* entryComponent = atspi_accessible_get_component(refs.entry);
+        const gboolean grabbed = entryComponent != nullptr && atspi_component_grab_focus(entryComponent, nullptr);
+
+        if (entryComponent != nullptr) {
+            g_object_unref(entryComponent);
+        }
+
+        if (!grabbed) {
+            fprintf(stderr, "todo: --atspi: Component.GrabFocus on the entry failed\n");
+
+            return 1;
+        }
+        drainAtspiRequests(provider, app, harness);
         harness.pump();
         provider.publish(app);
 
-        entry = atspiFind(frame, nullptr, ATSPI_ROLE_ENTRY, 0);
+        if (!waitForAtspi([&events] { return events.focusGained > 0; })) {
+            fprintf(stderr, "todo: --atspi: no StateChanged/focused event after GrabFocus (events=%d)\n", events.focusGained);
 
-        if (entry == nullptr) {
-            fprintf(stderr, "todo: --atspi: the entry vanished after typing\n");
-            g_object_unref(frame);
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
             return 1;
         }
 
+        if (!app.Input()->focused()) {
+            fprintf(stderr, "todo: --atspi: GrabFocus did not focus the input in the app\n");
+
+            return 1;
+        }
+
+        if (!atspiStateIs(refs.entry, ATSPI_STATE_FOCUSED, true)) {
+            fprintf(stderr, "todo: --atspi: the focused input does not report ATSPI_STATE_FOCUSED\n");
+
+            return 1;
+        }
+        // Typing still goes through the model; its events prove TextChanged is
+        // wired to ordinary value changes too.
+        harness.typeText(u8"draft");
+        harness.pump();
+        provider.publish(app);
+
+        if (!waitForAtspi([&events] { return events.textInserted > 0; })) {
+            fprintf(stderr, "todo: --atspi: no TextChanged event after typing\n");
+
+            return 1;
+        }
+        if (cx::StringView(app.Input()->Value()) != u8"draft") {
+            fprintf(stderr, "todo: --atspi: typing did not reach the model\n");
+
+            return 1;
+        }
+
+        // Writable value: EditableText.SetTextContents queues the text, the app
+        // applies it through View::a11ySetValue() -> String::setValue(), and a
+        // fresh walk + the Text interface must show it. The write must cost
+        // exactly one frame.
+        AtspiEditableText* editable = atspi_accessible_get_editable_text(refs.entry);
+
+        if (editable == nullptr) {
+            fprintf(stderr, "todo: --atspi: the entry exposes no EditableText interface\n");
+
+            return 1;
+        }
+
+        const int insertedBeforeWrite = events.textInserted;
+        const int valueBeforeWrite = events.valueChanged;
+        const gboolean wrote = atspi_editable_text_set_text_contents(editable, "buy milk", nullptr);
+
+        g_object_unref(editable);
+
+        if (!wrote) {
+            fprintf(stderr, "todo: --atspi: EditableText.SetTextContents returned false\n");
+
+            return 1;
+        }
+
+        drainAtspiRequests(provider, app, harness);
+        const u64 writeFrames = harness.pump();
+        provider.publish(app);
+
+        if (writeFrames != 1u) {
+            fprintf(stderr, "todo: --atspi: the accessible write took %llu frames, want 1\n", static_cast<unsigned long long>(writeFrames));
+
+            return 1;
+        }
+
+        if (cx::StringView(app.Input()->Value()) != u8"buy milk") {
+            fprintf(stderr, "todo: --atspi: SetTextContents did not reach the model\n");
+
+            return 1;
+        }
+
+        if (!waitForAtspi([&events, insertedBeforeWrite, valueBeforeWrite] {
+                return events.valueChanged > valueBeforeWrite && events.textInserted > insertedBeforeWrite;
+            })) {
+            fprintf(stderr, "todo: --atspi: no PropertyChange/accessible-value and TextChanged after SetTextContents\n");
+
+            return 1;
+        }
         gint characterCount = -1;
-        char* textValue = nullptr;
+        char textValue[256]{};
 
-        {
-            AtspiText* text = atspi_accessible_get_text(entry);
+        if (!atspiReadText(refs.entry, characterCount, textValue, sizeof(textValue)) || characterCount != 8 || strcmp(textValue, "buy milk") != 0) {
+            fprintf(stderr, "todo: --atspi: text field reads count=%d text=\"%s\"\n", (int)characterCount, textValue);
 
-            if (text != nullptr) {
-                characterCount = atspi_text_get_character_count(text, nullptr);
-                textValue = atspi_text_get_text(text, 0, characterCount, nullptr);
-                g_object_unref(text);
-            }
-        }
-
-        if (characterCount != 8 || textValue == nullptr || strcmp(textValue, "buy milk") != 0) {
-            fprintf(stderr, "todo: --atspi: text field reads count=%d text=\"%s\"\n", (int)characterCount, textValue != nullptr ? textValue : "(null)");
-            g_free(textValue);
-            g_object_unref(entry);
-            g_object_unref(frame);
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
             return 1;
         }
-
-        g_free(textValue);
-        g_object_unref(entry);
-
-        // The Add button: name, control type, extents, contains() and the Action
+        // The Add button: name, control type, extents, Contains and the Action
         // interface that must change the todo model.
-        AtspiAccessible* button = atspiFind(frame, "Add", ATSPI_ROLE_BUTTON, 0);
+        AtspiAccessible* button = atspiFind(refs.frame, "Add", ATSPI_ROLE_BUTTON, 0);
 
         if (button == nullptr) {
             fprintf(stderr, "todo: --atspi: no \"Add\" push button in the accessible tree\n");
-            g_object_unref(frame);
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
+
             return 1;
         }
 
         if (!atspiCheckRole(button, ATSPI_ROLE_BUTTON, "\"Add\"")) {
             g_object_unref(button);
-            g_object_unref(frame);
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
+
             return 1;
         }
 
@@ -488,9 +745,7 @@ namespace {
             }
 
             g_object_unref(button);
-            g_object_unref(frame);
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
+
             return 1;
         }
 
@@ -505,9 +760,7 @@ namespace {
             }
 
             g_object_unref(button);
-            g_object_unref(frame);
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
+
             return 1;
         }
 
@@ -516,7 +769,6 @@ namespace {
         if (component != nullptr) {
             g_object_unref(component);
         }
-
         AtspiAction* action = atspi_accessible_get_action(button);
         gint actionCount = 0;
         gboolean invoked = FALSE;
@@ -527,13 +779,10 @@ namespace {
             g_object_unref(action);
         }
 
-        g_object_unref(button);
-
         if (action == nullptr || actionCount < 1 || !invoked) {
             fprintf(stderr, "todo: --atspi: the \"Add\" button exposed no click action (n=%d invoked=%d)\n", (int)actionCount, invoked ? 1 : 0);
-            g_object_unref(frame);
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
+            g_object_unref(button);
+
             return 1;
         }
 
@@ -544,45 +793,43 @@ namespace {
 
         while (model.count() == rowsBefore && attempts < 500) {
             harness.pump();
-
-            cx::View const* target = nullptr;
-
-            while (provider.takeAction(target)) {
-                if (target != nullptr && viewInTree(app, target) && stl::StringView(target->viewKind()) == u8"button") {
-                    harness.click(harness.scene().screenCenter(target));
-                }
-            }
-
+            drainAtspiRequests(provider, app, harness);
             provider.publish(app);
             ++attempts;
+
             usleep(1000);
         }
-
         const u32 rowsAfter = model.count();
 
         if (rowsAfter != rowsBefore + 1u) {
             fprintf(stderr, "todo: --atspi: DoAction did not add a row (rows %u -> %u)\n", (unsigned)rowsBefore, (unsigned)rowsAfter);
-            g_object_unref(frame);
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
+            g_object_unref(button);
+
             return 1;
         }
+        // The list grew from zero children to one: the virtualized pool had no
+        // row view before the first item, so this is a real tree change.
+        if (!waitForAtspi([&events] { return events.childrenAdded > 0; })) {
+            fprintf(stderr, "todo: --atspi: no ChildrenChanged event after Add (children=%d)\n", events.childrenAdded);
+            g_object_unref(button);
 
+            return 1;
+        }
         // The added row is part of the tree the client walks next.
         harness.pump();
         provider.publish(app);
 
-        g_object_unref(frame);
-        frame = atspi_accessible_get_child_at_index(appRoot, 0, nullptr);
+        g_object_unref(refs.frame);
+        refs.frame = atspi_accessible_get_child_at_index(refs.appRoot, 0, nullptr);
 
-        if (frame == nullptr) {
+        if (refs.frame == nullptr) {
             fprintf(stderr, "todo: --atspi: the frame vanished after the action\n");
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
+            g_object_unref(button);
+
             return 1;
         }
 
-        AtspiAccessible* list = atspiFind(frame, nullptr, ATSPI_ROLE_LIST, 0);
+        AtspiAccessible* list = atspiFind(refs.frame, nullptr, ATSPI_ROLE_LIST, 0);
         gint listChildren = -1;
 
         if (list != nullptr) {
@@ -591,35 +838,107 @@ namespace {
 
         if (listChildren != 1) {
             fprintf(stderr, "todo: --atspi: the list reports %d children after one add\n", (int)listChildren);
+
             if (list != nullptr) {
                 g_object_unref(list);
             }
-            g_object_unref(frame);
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
+
+            g_object_unref(button);
+
             return 1;
         }
 
         AtspiAccessible* rowLabel = atspiFind(list, "buy milk", ATSPI_ROLE_LABEL, 0);
+        AtspiAccessible* rowItem = atspiFind(list, "buy milk", ATSPI_ROLE_LIST_ITEM, 0);
 
-        if (rowLabel == nullptr) {
-            fprintf(stderr, "todo: --atspi: the new row has no \"buy milk\" label in the accessible tree\n");
+        if (rowLabel == nullptr || rowItem == nullptr) {
+            fprintf(stderr, "todo: --atspi: the new row has no \"buy milk\" label/list item in the accessible tree\n");
+
+            if (rowLabel != nullptr) {
+                g_object_unref(rowLabel);
+            }
+
+            if (rowItem != nullptr) {
+                g_object_unref(rowItem);
+            }
+
             g_object_unref(list);
-            g_object_unref(frame);
-            g_object_unref(appRoot);
-            g_object_unref(desktop);
+            g_object_unref(button);
+
             return 1;
         }
 
         g_object_unref(rowLabel);
+        g_object_unref(rowItem);
         g_object_unref(list);
+        // Enabled state comes from the real tree now: disabling the button in
+        // the app must drop ENABLED and emit StateChanged/enabled with 0.
+        app.Add()->setDisabled(true);
+        provider.publish(app);
 
+        if (!waitForAtspi([&events] { return events.disabled > 0; })) {
+            fprintf(stderr, "todo: --atspi: no StateChanged/enabled=0 after disabling the button\n");
+            g_object_unref(button);
+
+            return 1;
+        }
+
+        if (!atspiStateIs(button, ATSPI_STATE_ENABLED, false)) {
+            fprintf(stderr, "todo: --atspi: the disabled button still reports ATSPI_STATE_ENABLED\n");
+            g_object_unref(button);
+
+            return 1;
+        }
+
+        app.Add()->setDisabled(false);
+        provider.publish(app);
+
+        if (!waitForAtspi([&events] { return events.enabled > 0; })) {
+            fprintf(stderr, "todo: --atspi: no StateChanged/enabled=1 after re-enabling the button\n");
+            g_object_unref(button);
+
+            return 1;
+        }
+
+        if (!atspiStateIs(button, ATSPI_STATE_ENABLED, true)) {
+            fprintf(stderr, "todo: --atspi: the re-enabled button does not report ATSPI_STATE_ENABLED\n");
+            g_object_unref(button);
+
+            return 1;
+        }
+        // A name change on an existing node is the PropertyChange proof that
+        // does not depend on a whole subtree appearing (the added row was new,
+        // so its label's name was never a change of an existing node).
+        app.setTitle(u8"Todos!");
+        harness.pump();
+        provider.publish(app);
+
+        if (!waitForAtspi([&events] { return events.nameChanged > 0; })) {
+            fprintf(stderr, "todo: --atspi: no PropertyChange/accessible-name after the title change\n");
+            g_object_unref(button);
+
+            return 1;
+        }
+
+        if (strcmp(events.lastName, "Todos!") != 0) {
+            fprintf(stderr, "todo: --atspi: last accessible-name event is \"%s\", want \"Todos!\"\n", events.lastName);
+            g_object_unref(button);
+
+            return 1;
+        }
+
+        app.setTitle(u8"Todos");
+        harness.pump();
+        provider.publish(app);
+
+        g_object_unref(button);
         static cx::A11ySnapshot snapshot;
         cx::buildA11ySnapshot(app, snapshot);
 
         printf(
             "todo atspi ok app=\"%s\" nodes=%u role=application frame=\"Todos\" button=\"Add\" extents=%d,%d,%d,%d "
-            "focused=entry text=\"buy milk\" chars=%d rows=%u action=click\n",
+            "focused=entry name=\"What needs doing?\" text=\"buy milk\" chars=%d rows=%u action=click write_frames=%llu "
+            "events=focus,name,value,text,children,enabled\n",
             atspiAppName,
             (unsigned)snapshot.nodeCount,
             (int)wantX,
@@ -627,12 +946,9 @@ namespace {
             (int)wantW,
             (int)wantH,
             (int)characterCount,
-            (unsigned)rowsAfter
+            (unsigned)rowsAfter,
+            static_cast<unsigned long long>(writeFrames)
         );
-
-        g_object_unref(frame);
-        g_object_unref(appRoot);
-        g_object_unref(desktop);
 
         return 0;
     }

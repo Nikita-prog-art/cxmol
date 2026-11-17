@@ -32,6 +32,7 @@
     #include <oleauto.h>
     #include <uiautomation.h>
 
+    #include <mol/a11y/events.h>
     #include <mol/a11y/snapshot.h>
 
     #include <std/lib/buffer.h>
@@ -145,6 +146,8 @@ namespace cx {
 
         void publish(View const& root, f32 dpiScale) noexcept;
         View const* takeAction() noexcept;
+        View const* takeFocus() noexcept;
+        bool takeEdit(View const*& target, stl::Buffer& text) noexcept;
         bool handleGetObject(u64 wParam, i64 lParam, i64& result) noexcept;
 
         // Borrowed root node for WM_GETOBJECT; null before the first publish.
@@ -158,6 +161,7 @@ namespace cx {
         }
 
         BSTR nameBstr(u32 index) noexcept;
+        BSTR valueBstr(u32 index) noexcept;
         u32 childCountOf(u32 index) noexcept;
 
         // ---- snapshot queries used by UiaNode ---------------------------
@@ -170,7 +174,10 @@ namespace cx {
         u32 focusedNode() noexcept;
         void boundsOf(u32 index, UiaRect& rect) noexcept;
         View const* viewOf(u32 index) noexcept;
+        bool enabledOf(u32 index) noexcept;
         void queueAction(u32 index) noexcept;
+        void queueFocus(u32 index) noexcept;
+        void queueEdit(u32 index, LPCWSTR value) noexcept;
         bool nodeRole(u32 index, A11yRole& role) noexcept;
 
         mutable std::mutex mutex;
@@ -178,10 +185,18 @@ namespace cx {
     private:
         void clearNodes() noexcept;
         UiaNode* nodeObjectLocked(u32 index) noexcept;
+        void raiseEvents(A11yEventList const& events, A11ySnapshot const& before, A11ySnapshot const& after) noexcept;
+        void raiseAutomationEvent(u32 index, EVENTID id) noexcept;
+        void raisePropertyChanged(u32 index, PROPERTYID id, VARIANT oldValue, VARIANT newValue) noexcept;
+        void raiseStructureChanged(u32 parent, StructureChangeType type, u32 child) noexcept;
 
         void* hwnd_ = nullptr;
         std::atomic<i32> refs_{1};
         A11ySnapshot snapshot_;
+        A11ySnapshot previous_;
+        A11ySnapshot next_;
+        A11yEventList events_;
+        bool hasSnapshot_ = false;
         stl::Buffer scratch_;
         // Host logical -> physical scale (Win32Host::dpiScale()); the snapshot is
         // in logical pixels and UIA wants physical screen coordinates.
@@ -189,6 +204,10 @@ namespace cx {
         UiaNode* nodes_[a11ySnapshotMaxNodes]{};
         std::atomic<bool> live_{true};
         std::atomic<View const*> pending_{nullptr};
+        std::atomic<View const*> pendingFocus_{nullptr};
+        std::atomic<View const*> pendingEdit_{nullptr};
+        std::mutex editMutex_;
+        char editText_[1024]{};
     };
 
     // One accessible node. All five interfaces are implemented on every node
@@ -407,9 +426,25 @@ namespace cx {
         }
 
         HRESULT STDMETHODCALLTYPE SetFocus() override {
-            // Focus is app state; the provider reports HasKeyboardFocus but does
-            // not move it (dev/M4d-a11y.md).
-            return UIA_E_NOTSUPPORTED;
+            if (!current()) {
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            }
+
+            // Focus stays app state: queue the node and let the app thread call
+            // View::focus(), exactly like the AT-SPI GrabFocus path.
+            A11yRole role = A11yRole::Unknown;
+
+            if (!owner_->nodeRole(index_, role) || (role != A11yRole::Button && role != A11yRole::TextField) || !owner_->enabledOf(index_)) {
+                return UIA_E_NOTSUPPORTED;
+            }
+
+            if (getenv("CX_UIA_TRACE") != nullptr) {
+                fprintf(stderr, "uia trace: SetFocus index=%u\n", static_cast<unsigned>(index_));
+            }
+
+            owner_->queueFocus(index_);
+
+            return S_OK;
         }
 
         HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** out) override {
@@ -476,6 +511,10 @@ namespace cx {
                 return UIA_E_NOTSUPPORTED;
             }
 
+            if (!owner_->enabledOf(index_)) {
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            }
+
             owner_->queueAction(index_);
 
             return S_OK;
@@ -484,11 +523,19 @@ namespace cx {
         // ---- IValueProvider -------------------------------------------
 
         HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR value) override {
-            (void)value;
+            if (!current()) {
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            }
 
-            // The mirror has no write channel back into a brick; report it
-            // instead of pretending.
-            return UIA_E_NOTSUPPORTED;
+            if (!patternApplies(UIA_ValuePatternId) || !owner_->enabledOf(index_)) {
+                return UIA_E_NOTSUPPORTED;
+            }
+
+            // Queued for the app thread, which applies it through
+            // View::a11ySetValue(): one ordinary state change, one frame.
+            owner_->queueEdit(index_, value);
+
+            return S_OK;
         }
 
         HRESULT STDMETHODCALLTYPE get_Value(BSTR* out) override {
@@ -508,7 +555,7 @@ namespace cx {
                 return UIA_E_ELEMENTNOTAVAILABLE;
             }
 
-            *out = owner_->nameBstr(index_);
+            *out = owner_->valueBstr(index_);
 
             return S_OK;
         }
@@ -518,8 +565,9 @@ namespace cx {
                 return E_POINTER;
             }
 
-            // No write channel, so every value is read-only for UIA.
-            *out = TRUE;
+            // Text fields accept SetValue() now; the pattern only exists on
+            // text fields, so it is never read-only.
+            *out = FALSE;
 
             return S_OK;
         }
@@ -629,18 +677,55 @@ namespace cx {
     }
 
     void Win32UiaProvider::publish(View const& root, f32 dpiScale) noexcept {
-        std::lock_guard<std::mutex> lock(mutex);
+        A11yEventList events;
 
-        // Node objects stay alive: they read the snapshot by index, so a
-        // republish refreshes them in place and keeps UIA element identity stable
-        // for clients that hold elements across a tree change. Objects whose
-        // index no longer exists answer UIA_E_ELEMENTNOTAVAILABLE.
-        scale_ = dpiScale > 0.0f ? static_cast<double>(dpiScale) : 1.0;
-        buildA11ySnapshot(root, snapshot_, scratch_);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+
+            // Node objects stay alive: they read the snapshot by index, so a
+            // republish refreshes them in place and keeps UIA element identity
+            // stable for clients that hold elements across a tree change.
+            // Objects whose index no longer exists answer
+            // UIA_E_ELEMENTNOTAVAILABLE.
+            scale_ = dpiScale > 0.0f ? static_cast<double>(dpiScale) : 1.0;
+            buildA11ySnapshot(root, next_, scratch_);
+
+            if (hasSnapshot_) {
+                diffA11ySnapshots(previous_, next_, events);
+            }
+
+            snapshot_ = next_;
+            previous_ = next_;
+            hasSnapshot_ = true;
+        }
+
+        // Raise outside the snapshot lock: UIA may call back into the provider
+        // (property reads) on this same thread while dispatching.
+        raiseEvents(events, previous_, snapshot_);
     }
 
     View const* Win32UiaProvider::takeAction() noexcept {
         return pending_.exchange(nullptr);
+    }
+
+    View const* Win32UiaProvider::takeFocus() noexcept {
+        return pendingFocus_.exchange(nullptr);
+    }
+
+    bool Win32UiaProvider::takeEdit(View const*& target, stl::Buffer& text) noexcept {
+        std::lock_guard<std::mutex> lock(editMutex_);
+
+        View const* pending = pendingEdit_.exchange(nullptr);
+
+        if (pending == nullptr) {
+            return false;
+        }
+
+        target = pending;
+        text.reset();
+        text.append(editText_, strlen(editText_));
+
+        return true;
     }
 
     bool Win32UiaProvider::handleGetObject(u64 wParam, i64 lParam, i64& result) noexcept {
@@ -810,15 +895,198 @@ namespace cx {
         return bstrFromUtf8(snapshot_.nameOf(index));
     }
 
+    BSTR Win32UiaProvider::valueBstr(u32 index) noexcept {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        return bstrFromUtf8(snapshot_.valueOf(index));
+    }
+
     void Win32UiaProvider::queueAction(u32 index) noexcept {
         std::lock_guard<std::mutex> lock(mutex);
 
-        if (index >= snapshot_.nodeCount || snapshot_.nodes[index].view == nullptr) {
+        if (index >= snapshot_.nodeCount || snapshot_.nodes[index].view == nullptr || !snapshot_.nodes[index].enabled) {
             return;
         }
 
         View const* expected = nullptr;
         pending_.compare_exchange_strong(expected, snapshot_.nodes[index].view);
+    }
+
+    bool Win32UiaProvider::enabledOf(u32 index) noexcept {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        return index < snapshot_.nodeCount && snapshot_.nodes[index].enabled;
+    }
+
+    void Win32UiaProvider::queueFocus(u32 index) noexcept {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        if (getenv("CX_UIA_TRACE") != nullptr) {
+            fprintf(stderr, "uia trace: queueFocus index=%u view=%p enabled=%d\n", static_cast<unsigned>(index), static_cast<const void*>(snapshot_.nodes[index].view), index < snapshot_.nodeCount ? static_cast<int>(snapshot_.nodes[index].enabled) : -1);
+        }
+
+        if (index >= snapshot_.nodeCount || snapshot_.nodes[index].view == nullptr || !snapshot_.nodes[index].enabled) {
+            return;
+        }
+
+        // Latest wins: UIA can ask for the old and the new focus target in one
+        // burst (it also re-focuses the current element), and the app should
+        // end up on the last request, not the first.
+        pendingFocus_.store(snapshot_.nodes[index].view);
+    }
+
+    void Win32UiaProvider::queueEdit(u32 index, LPCWSTR value) noexcept {
+        if (value == nullptr) {
+            return;
+        }
+
+        View const* view = viewOf(index);
+
+        if (view == nullptr || !enabledOf(index)) {
+            return;
+        }
+
+        char utf8[1024];
+        const int length = WideCharToMultiByte(CP_UTF8, 0, value, -1, utf8, static_cast<int>(sizeof(utf8)), nullptr, nullptr);
+
+        if (length <= 0) {
+            return;
+        }
+
+        size_t stored = static_cast<size_t>(length - 1);
+
+        if (stored >= sizeof(editText_)) {
+            stored = sizeof(editText_) - 1u;
+        }
+
+        // Truncate on a code point boundary, like every other text channel.
+        while (stored > 0u && (static_cast<unsigned char>(utf8[stored]) & 0xC0u) == 0x80u) {
+            --stored;
+        }
+
+        std::lock_guard<std::mutex> lock(editMutex_);
+        memcpy(editText_, utf8, stored);
+        editText_[stored] = '\0';
+
+        View const* expected = nullptr;
+        pendingEdit_.compare_exchange_strong(expected, view);
+    }
+
+    void Win32UiaProvider::raiseAutomationEvent(u32 index, EVENTID id) noexcept {
+        UiaNode* node = nodeObject(index);
+
+        if (node == nullptr) {
+            return;
+        }
+
+        UiaRaiseAutomationEvent(static_cast<IRawElementProviderSimple*>(node), id);
+        node->Release();
+    }
+
+    void Win32UiaProvider::raisePropertyChanged(u32 index, PROPERTYID id, VARIANT oldValue, VARIANT newValue) noexcept {
+        UiaNode* node = nodeObject(index);
+
+        if (node == nullptr) {
+            return;
+        }
+
+        UiaRaiseAutomationPropertyChangedEvent(static_cast<IRawElementProviderSimple*>(node), id, oldValue, newValue);
+        node->Release();
+    }
+
+    void Win32UiaProvider::raiseStructureChanged(u32 parent, StructureChangeType type, u32 child) noexcept {
+        UiaNode* node = nodeObject(parent);
+
+        if (node == nullptr) {
+            return;
+        }
+
+        int runtimeId[2] = {UiaAppendRuntimeId, static_cast<int>(child) + 1};
+        const HRESULT hr = UiaRaiseStructureChangedEvent(
+            static_cast<IRawElementProviderSimple*>(node),
+            type,
+            nullptr,
+            0
+        );
+
+        if (getenv("CX_UIA_TRACE") != nullptr) {
+            fprintf(stderr, "uia trace: structure parent=%u type=%d child=%u hr=0x%08lx\n", static_cast<unsigned>(parent), static_cast<int>(type), static_cast<unsigned>(child), static_cast<unsigned long>(hr));
+        }
+
+        node->Release();
+    }
+
+    void Win32UiaProvider::raiseEvents(A11yEventList const& events, A11ySnapshot const& before, A11ySnapshot const& after) noexcept {
+        (void)before;
+
+        for (u32 i = 0; i < events.count; ++i) {
+            const A11yEvent& event = events.items[i];
+
+            if (getenv("CX_UIA_TRACE") != nullptr) {
+                fprintf(stderr, "uia trace: event kind=%d node=%u child=%u\n", static_cast<int>(event.kind), static_cast<unsigned>(event.node), static_cast<unsigned>(event.child));
+            }
+
+            switch (event.kind) {
+                case A11yEventKind::FocusLost:
+                case A11yEventKind::FocusGained: {
+                    VARIANT oldValue;
+                    VARIANT newValue;
+                    VariantInit(&oldValue);
+                    VariantInit(&newValue);
+                    oldValue.vt = VT_BOOL;
+                    oldValue.boolVal = event.kind == A11yEventKind::FocusLost ? VARIANT_TRUE : VARIANT_FALSE;
+                    newValue.vt = VT_BOOL;
+                    newValue.boolVal = event.kind == A11yEventKind::FocusGained ? VARIANT_TRUE : VARIANT_FALSE;
+                    raisePropertyChanged(event.node, UIA_HasKeyboardFocusPropertyId, oldValue, newValue);
+
+                    if (event.kind == A11yEventKind::FocusGained) {
+                        raiseAutomationEvent(event.node, UIA_AutomationFocusChangedEventId);
+                    }
+
+                    break;
+                }
+                case A11yEventKind::NameChanged:
+                case A11yEventKind::ValueChanged: {
+                    VARIANT oldValue;
+                    VARIANT newValue;
+                    VariantInit(&oldValue);
+                    VariantInit(&newValue);
+                    newValue.vt = VT_BSTR;
+                    newValue.bstrVal = bstrFromUtf8(event.kind == A11yEventKind::NameChanged ? after.nameOf(event.node) : after.valueOf(event.node));
+                    raisePropertyChanged(
+                        event.node,
+                        event.kind == A11yEventKind::NameChanged ? UIA_NamePropertyId : UIA_ValueValuePropertyId,
+                        oldValue,
+                        newValue
+                    );
+                    VariantClear(&newValue);
+                    break;
+                }
+                case A11yEventKind::EnabledChanged:
+                case A11yEventKind::DisabledChanged: {
+                    VARIANT oldValue;
+                    VARIANT newValue;
+                    VariantInit(&oldValue);
+                    VariantInit(&newValue);
+                    oldValue.vt = VT_BOOL;
+                    oldValue.boolVal = event.kind == A11yEventKind::DisabledChanged ? VARIANT_TRUE : VARIANT_FALSE;
+                    newValue.vt = VT_BOOL;
+                    newValue.boolVal = event.kind == A11yEventKind::EnabledChanged ? VARIANT_TRUE : VARIANT_FALSE;
+                    raisePropertyChanged(event.node, UIA_IsEnabledPropertyId, oldValue, newValue);
+                    break;
+                }
+                case A11yEventKind::TextInserted:
+                case A11yEventKind::TextDeleted:
+                    raiseAutomationEvent(event.node, UIA_Text_TextChangedEventId);
+                    break;
+                case A11yEventKind::ChildAdded:
+                    raiseStructureChanged(event.node, StructureChangeType_ChildAdded, event.child);
+                    break;
+                case A11yEventKind::ChildRemoved:
+                    raiseStructureChanged(event.node, StructureChangeType_ChildRemoved, a11yNoNode);
+                    break;
+            }
+        }
     }
 
     HRESULT Win32UiaProvider::propertyValue(u32 index, PROPERTYID id, VARIANT* value) noexcept {
@@ -841,7 +1109,7 @@ namespace cx {
                 return S_OK;
             case UIA_IsKeyboardFocusablePropertyId:
                 value->vt = VT_BOOL;
-                value->boolVal = (node.role == A11yRole::Button || node.role == A11yRole::TextField) ? VARIANT_TRUE : VARIANT_FALSE;
+                value->boolVal = node.enabled && (node.role == A11yRole::Button || node.role == A11yRole::TextField) ? VARIANT_TRUE : VARIANT_FALSE;
                 return S_OK;
             case UIA_IsEnabledPropertyId:
                 value->vt = VT_BOOL;
@@ -883,6 +1151,14 @@ namespace cx {
             case UIA_ItemStatusPropertyId:
                 value->vt = VT_BSTR;
                 value->bstrVal = SysAllocString(L"");
+                return S_OK;
+            case UIA_ValueValuePropertyId:
+                value->vt = VT_BSTR;
+                value->bstrVal = bstrFromUtf8(snapshot_.valueOf(index));
+                return S_OK;
+            case UIA_ValueIsReadOnlyPropertyId:
+                value->vt = VT_BOOL;
+                value->boolVal = node.role == A11yRole::TextField ? VARIANT_FALSE : VARIANT_TRUE;
                 return S_OK;
             case UIA_BoundingRectanglePropertyId: {
                 // UIA clients read BoundingRectangle as a double[4] SAFEARRAY.
@@ -950,6 +1226,16 @@ namespace cx {
         return provider != nullptr ? provider->takeAction() : nullptr;
     }
 
+    View const* win32UiaTakeFocus(Win32UiaProvider* provider) noexcept {
+        return provider != nullptr ? provider->takeFocus() : nullptr;
+    }
+
+    View const* win32UiaTakeEdit(Win32UiaProvider* provider, stl::Buffer& text) noexcept {
+        View const* target = nullptr;
+
+        return provider != nullptr && provider->takeEdit(target, text) ? target : nullptr;
+    }
+
     void* win32UiaRootProvider(Win32UiaProvider* provider) noexcept {
         return provider != nullptr ? static_cast<void*>(provider->root()) : nullptr;
     }
@@ -982,6 +1268,14 @@ namespace cx {
     }
 
     View const* win32UiaTakeAction(Win32UiaProvider*) noexcept {
+        return nullptr;
+    }
+
+    View const* win32UiaTakeFocus(Win32UiaProvider*) noexcept {
+        return nullptr;
+    }
+
+    View const* win32UiaTakeEdit(Win32UiaProvider*, stl::Buffer&) noexcept {
         return nullptr;
     }
 

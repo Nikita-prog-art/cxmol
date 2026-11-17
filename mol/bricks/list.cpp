@@ -203,6 +203,18 @@ namespace cx {
         dumpIntProp(out, u8"row", static_cast<u64>(rowIndex_));
     }
 
+    void ListRow::a11yName(stl::Buffer& out) const {
+        for (size_t slot = 0; slot < childCount(); ++slot) {
+            View* child = this->child(slot);
+
+            if (child != nullptr && stl::StringView(child->viewKind()) == u8"label") {
+                child->a11yName(out);
+
+                return;
+            }
+        }
+    }
+
     char const* List::viewKind() const noexcept {
         return "list";
     }

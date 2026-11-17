@@ -816,6 +816,110 @@ namespace {
         }
     }
 
+    // UIA delivers events asynchronously; the client pumps its message queue
+    // until the recorder saw the event or the bounded wait expires.
+    template<typename Predicate>
+    bool waitForUia(Predicate predicate, int attempts = 300) {
+        for (int attempt = 0; attempt < attempts; ++attempt) {
+            pumpMessages();
+
+            if (predicate()) {
+                return true;
+            }
+
+            Sleep(10);
+        }
+
+        return false;
+    }
+
+    // One COM object implementing the three UIA event handler interfaces the
+    // gate subscribes to. Counters are atomic because UIA may call back on a
+    // worker thread.
+    struct UiaEventRecorder final: public IUIAutomationFocusChangedEventHandler
+        , public IUIAutomationPropertyChangedEventHandler
+        , public IUIAutomationStructureChangedEventHandler {
+        volatile LONG refs = 1;
+        volatile LONG focusEvents = 0;
+        volatile LONG propertyEvents = 0;
+        volatile LONG structureEvents = 0;
+        volatile LONG nameEvents = 0;
+        volatile LONG valueEvents = 0;
+        volatile LONG enabledEvents = 0;
+        volatile LONG focusPropertyEvents = 0;
+        volatile LONG lastStructureType = -1;
+
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = nullptr;
+
+            if (IsEqualIID(iid, IID_IUnknown) || IsEqualIID(iid, IID_IUIAutomationFocusChangedEventHandler)) {
+                *out = static_cast<IUIAutomationFocusChangedEventHandler*>(this);
+            } else if (IsEqualIID(iid, IID_IUIAutomationPropertyChangedEventHandler)) {
+                *out = static_cast<IUIAutomationPropertyChangedEventHandler*>(this);
+            } else if (IsEqualIID(iid, IID_IUIAutomationStructureChangedEventHandler)) {
+                *out = static_cast<IUIAutomationStructureChangedEventHandler*>(this);
+            } else {
+                return E_NOINTERFACE;
+            }
+
+            AddRef();
+
+            return S_OK;
+        }
+
+        ULONG STDMETHODCALLTYPE AddRef() override {
+            return static_cast<ULONG>(InterlockedIncrement(&refs));
+        }
+
+        ULONG STDMETHODCALLTYPE Release() override {
+            const LONG remaining = InterlockedDecrement(&refs);
+
+            if (remaining == 0) {
+                delete this;
+            }
+
+            return static_cast<ULONG>(remaining);
+        }
+
+        HRESULT STDMETHODCALLTYPE HandleFocusChangedEvent(IUIAutomationElement* sender) override {
+            (void)sender;
+            InterlockedIncrement(&focusEvents);
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE HandlePropertyChangedEvent(IUIAutomationElement* sender, PROPERTYID propertyId, VARIANT newValue) override {
+            (void)sender;
+            (void)newValue;
+            InterlockedIncrement(&propertyEvents);
+
+            if (propertyId == UIA_NamePropertyId) {
+                InterlockedIncrement(&nameEvents);
+            } else if (propertyId == UIA_ValueValuePropertyId) {
+                InterlockedIncrement(&valueEvents);
+            } else if (propertyId == UIA_IsEnabledPropertyId) {
+                InterlockedIncrement(&enabledEvents);
+            } else if (propertyId == UIA_HasKeyboardFocusPropertyId) {
+                InterlockedIncrement(&focusPropertyEvents);
+            }
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE HandleStructureChangedEvent(IUIAutomationElement* sender, StructureChangeType changeType, SAFEARRAY* runtimeId) override {
+            (void)sender;
+            (void)runtimeId;
+            InterlockedIncrement(&structureEvents);
+            InterlockedExchange(&lastStructureType, static_cast<LONG>(changeType));
+
+            return S_OK;
+        }
+    };
+
     struct UiaClickCounter {
         u32 count = 0;
 
@@ -831,6 +935,7 @@ namespace {
         cx::Button add;
         cx::String draft;
         cx::Label label;
+        cx::Label extra;
         cx::ViewRoot root;
         UiaClickCounter counter;
 
@@ -890,6 +995,52 @@ namespace {
         }
 
         return nullptr;
+    }
+
+    // Finds a button by name, calls IUIAutomationElement::SetFocus on it and
+    // drains the provider's queued focus target through the app path. Returns
+    // the SetFocus HRESULT so the caller can assert it.
+    HRESULT buttonSetFocus(UiaScene& scene, Win32Host& host, IUIAutomation* automation, IUIAutomationElement* root, IUIAutomationCondition* all, wchar_t const* name) {
+        (void)automation;
+        IUIAutomationElementArray* elements = nullptr;
+
+        if (root->FindAll(TreeScope_Children, all, &elements) != S_OK || elements == nullptr) {
+            return E_FAIL;
+        }
+
+        IUIAutomationElement* button = findElement(elements, name, UIA_ButtonControlTypeId);
+        elements->Release();
+
+        if (button == nullptr) {
+            return E_FAIL;
+        }
+
+        const HRESULT hr = button->SetFocus();
+        button->Release();
+
+        // UIA may marshal the provider call asynchronously; pump until the
+        // queued focus target shows up (the same pattern the Invoke test uses).
+        for (int attempt = 0; attempt < 300; ++attempt) {
+            pumpMessages();
+
+            View const* target = nullptr;
+            bool drained = false;
+
+            while (host.takeUiaFocus(target)) {
+                if (target == &scene.add) {
+                    scene.add.focus();
+                    drained = true;
+                }
+            }
+
+            if (drained) {
+                break;
+            }
+
+            Sleep(10);
+        }
+
+        return hr;
     }
 
     // Shared by the live client path and the direct-provider fallback: the
@@ -1118,7 +1269,7 @@ STD_TEST_SUITE(HostWin32Uia) {
         STD_INSIST(bounds.bottom - bounds.top == wantHeight);
 
         // Text field: name from the mirror, ValuePattern content and focus.
-        IUIAutomationElement* edit = findElement(children, L"buy milk", UIA_EditControlTypeId);
+        IUIAutomationElement* edit = findElement(children, L"what needs doing?", UIA_EditControlTypeId);
 
         STD_INSIST(edit != nullptr);
 
@@ -1145,7 +1296,7 @@ STD_TEST_SUITE(HostWin32Uia) {
         host.publishUia(scene.page);
         pumpMessages();
 
-        IUIAutomationElement* editAfterFocus = findElement(children, L"buy milk", UIA_EditControlTypeId);
+        IUIAutomationElement* editAfterFocus = findElement(children, L"what needs doing?", UIA_EditControlTypeId);
 
         STD_INSIST(editAfterFocus != nullptr);
         STD_INSIST(editAfterFocus->get_CurrentHasKeyboardFocus(&flag) == S_OK);
@@ -1251,8 +1402,15 @@ STD_TEST_SUITE(HostWin32Uia) {
 
         VARIANT value;
 
+        // Name and value are separate channels: the hint names the field, the
+        // text is ValueValue; a value write must not change the name.
         VariantInit(&value);
         STD_INSIST(secondSimple->GetPropertyValue(UIA_NamePropertyId, &value) == S_OK);
+        STD_INSIST(value.vt == VT_BSTR && wcscmp(value.bstrVal, L"what needs doing?") == 0);
+        VariantClear(&value);
+
+        VariantInit(&value);
+        STD_INSIST(secondSimple->GetPropertyValue(UIA_ValueValuePropertyId, &value) == S_OK);
         STD_INSIST(value.vt == VT_BSTR && wcscmp(value.bstrVal, L"buy milk") == 0);
         VariantClear(&value);
 
@@ -1261,6 +1419,11 @@ STD_TEST_SUITE(HostWin32Uia) {
 
         VariantInit(&value);
         STD_INSIST(secondSimple->GetPropertyValue(UIA_NamePropertyId, &value) == S_OK);
+        STD_INSIST(value.vt == VT_BSTR && wcscmp(value.bstrVal, L"what needs doing?") == 0);
+        VariantClear(&value);
+
+        VariantInit(&value);
+        STD_INSIST(secondSimple->GetPropertyValue(UIA_ValueValuePropertyId, &value) == S_OK);
         STD_INSIST(value.vt == VT_BSTR && wcscmp(value.bstrVal, L"second") == 0);
         VariantClear(&value);
 
@@ -1269,6 +1432,241 @@ STD_TEST_SUITE(HostWin32Uia) {
         firstSimple->Release();
         first->Release();
         fragment->Release();
+    }
+
+    // Events and writable actions: the same in-process UIA client subscribes to
+    // focus, property and structure events, drives SetFocus and
+    // IValueProvider::SetValue, and the scripted app changes must reach its
+    // handlers. If the live client cannot attach, the test prints live=0 and the
+    // gate treats that as a real failure (never a silent pass).
+    STD_TEST(UiaClientReceivesEventsAndWrites) {
+        UiaScene scene;
+        Win32Host host(HostConfig{u8"uia events", Size{400.0f, 300.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+        drainHostEvents(host);
+        STD_INSIST(host.enableUia(scene.page));
+        pumpMessages();
+
+        HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const bool comInitialized = SUCCEEDED(hr);
+
+        if (!comInitialized && hr != RPC_E_CHANGED_MODE) {
+            printf("win32uia: events live=0 reason=coinit 0x%08lx\n", (unsigned long)hr);
+            return;
+        }
+
+        IUIAutomation* automation = nullptr;
+
+        hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, (void**)&automation);
+
+        if (FAILED(hr) || automation == nullptr) {
+            printf("win32uia: events live=0 reason=cocreate 0x%08lx\n", (unsigned long)hr);
+
+            if (comInitialized) {
+                CoUninitialize();
+            }
+
+            return;
+        }
+
+        IUIAutomationElement* root = nullptr;
+
+        hr = automation->ElementFromHandle(nativeWindow(host), &root);
+
+        if (FAILED(hr) || root == nullptr) {
+            printf("win32uia: events live=0 reason=elementfromhandle 0x%08lx\n", (unsigned long)hr);
+            automation->Release();
+
+            if (comInitialized) {
+                CoUninitialize();
+            }
+
+            return;
+        }
+
+        auto* recorder = new UiaEventRecorder();
+        bool registered = automation->AddFocusChangedEventHandler(nullptr, recorder) == S_OK;
+
+        SAFEARRAY* watched = SafeArrayCreateVector(VT_I4, 0, 4);
+        PROPERTYID watchedProperties[4] = {UIA_NamePropertyId, UIA_ValueValuePropertyId, UIA_IsEnabledPropertyId, UIA_HasKeyboardFocusPropertyId};
+
+        STD_INSIST(watched != nullptr);
+
+        for (LONG i = 0; i < 4; ++i) {
+            SafeArrayPutElement(watched, &i, &watchedProperties[i]);
+        }
+
+        registered = registered && automation->AddPropertyChangedEventHandler(root, TreeScope_Subtree, nullptr, recorder, watched) == S_OK;
+        registered = registered && automation->AddStructureChangedEventHandler(root, TreeScope_Subtree, nullptr, recorder) == S_OK;
+        SafeArrayDestroy(watched);
+
+        if (!registered) {
+            printf("win32uia: events live=0 reason=register\n");
+            automation->RemoveAllEventHandlers();
+            static_cast<IUIAutomationFocusChangedEventHandler*>(recorder)->Release();
+            root->Release();
+            automation->Release();
+
+            if (comInitialized) {
+                CoUninitialize();
+            }
+
+            return;
+        }
+
+        // Focus: app-side focus plus republish must raise the automation focus
+        // event and the HasKeyboardFocus property change.
+        STD_INSIST(scene.draft.focus());
+        host.publishUia(scene.page);
+        STD_INSIST(waitForUia([&recorder] { return recorder->focusEvents > 0; }));
+        STD_INSIST(waitForUia([&recorder] { return recorder->focusPropertyEvents > 0; }));
+
+        // Name: changing the button label is an existing-node property change.
+        scene.add.setLabel(u8"Add now");
+        host.publishUia(scene.page);
+        STD_INSIST(waitForUia([&recorder] { return recorder->nameEvents > 0; }));
+
+        // Value: IValueProvider::SetValue queues the write, the app thread
+        // applies it through View::a11ySetValue(), republishing shows it to a
+        // fresh client walk.
+        IUIAutomationCondition* all = nullptr;
+
+        STD_INSIST(automation->CreateTrueCondition(&all) == S_OK);
+
+        IUIAutomationElementArray* children = nullptr;
+
+        STD_INSIST(root->FindAll(TreeScope_Children, all, &children) == S_OK);
+
+        IUIAutomationElement* edit = findElement(children, L"what needs doing?", UIA_EditControlTypeId);
+
+        STD_INSIST(edit != nullptr);
+
+        IUnknown* valuePatternUnknown = nullptr;
+
+        STD_INSIST(edit->GetCurrentPattern(UIA_ValuePatternId, &valuePatternUnknown) == S_OK);
+
+        IUIAutomationValuePattern* valuePattern = nullptr;
+
+        STD_INSIST(valuePatternUnknown->QueryInterface(IID_IUIAutomationValuePattern, (void**)&valuePattern) == S_OK);
+        STD_INSIST(valuePattern != nullptr);
+
+        BOOL readOnly = TRUE;
+
+        STD_INSIST(valuePattern->get_CurrentIsReadOnly(&readOnly) == S_OK);
+        STD_INSIST(readOnly == FALSE);
+        BSTR hello = SysAllocString(L"hello");
+
+        STD_INSIST(hello != nullptr);
+        STD_INSIST(valuePattern->SetValue(hello) == S_OK);
+        SysFreeString(hello);
+
+        View const* target = nullptr;
+        stl::Buffer text;
+        bool applied = false;
+
+        for (int attempt = 0; attempt < 300 && !applied; ++attempt) {
+            pumpMessages();
+
+            while (host.takeUiaEdit(target, text)) {
+                STD_INSIST(target == &scene.draft);
+                STD_INSIST(scene.draft.a11ySetValue(StringView(static_cast<const u8*>(text.data()), text.length())));
+                applied = true;
+            }
+
+            if (!applied) {
+                Sleep(10);
+            }
+        }
+
+        STD_INSIST(applied);
+        STD_INSIST(StringView(scene.draft.Value()) == u8"hello");
+
+        scene.page.arrange(Rect{0.0f, 0.0f, 400.0f, 300.0f});
+        host.publishUia(scene.page);
+        STD_INSIST(waitForUia([&recorder] { return recorder->valueEvents > 0; }));
+
+        IUIAutomationElementArray* fresh = nullptr;
+
+        STD_INSIST(root->FindAll(TreeScope_Children, all, &fresh) == S_OK);
+
+        IUIAutomationElement* freshEdit = findElement(fresh, L"what needs doing?", UIA_EditControlTypeId);
+
+        STD_INSIST(freshEdit != nullptr);
+
+        IUnknown* freshPatternUnknown = nullptr;
+
+        STD_INSIST(freshEdit->GetCurrentPattern(UIA_ValuePatternId, &freshPatternUnknown) == S_OK);
+
+        IUIAutomationValuePattern* freshPattern = nullptr;
+
+        STD_INSIST(freshPatternUnknown->QueryInterface(IID_IUIAutomationValuePattern, (void**)&freshPattern) == S_OK);
+
+        BSTR freshValue = nullptr;
+
+        STD_INSIST(freshPattern->get_CurrentValue(&freshValue) == S_OK);
+        STD_INSIST(freshValue != nullptr && wcscmp(freshValue, L"hello") == 0);
+        SysFreeString(freshValue);
+        freshPattern->Release();
+        freshPatternUnknown->Release();
+        freshEdit->Release();
+        fresh->Release();
+
+        // Structure: adding a view child changes the page's child count.
+        scene.extra.setText(u8"extra");
+        scene.page.addChild(&scene.extra);
+        scene.page.arrange(Rect{0.0f, 0.0f, 400.0f, 300.0f});
+        host.publishUia(scene.page);
+
+        STD_INSIST(waitForUia([&recorder] { return recorder->structureEvents > 0; }));
+        STD_INSIST(recorder->lastStructureType == StructureChangeType_ChildAdded);
+
+        // SetFocus through UIA queues the focus target; the app focuses it.
+        const LONG focusBefore = recorder->focusEvents;
+
+        STD_INSIST(buttonSetFocus(scene, host, automation, root, all, L"Add now") == S_OK);
+        STD_INSIST(scene.add.focused());
+        STD_INSIST(waitForUia([&recorder, focusBefore] { return recorder->focusEvents > focusBefore; }));
+
+        // Enabled: disabling the button in the app raises IsEnabled=false and
+        // a fresh element reads IsEnabled false.
+        scene.add.setDisabled(true);
+        host.publishUia(scene.page);
+
+        STD_INSIST(waitForUia([&recorder] { return recorder->enabledEvents > 0; }));
+
+        IUIAutomationElement* disabledButton = findElement(children, nullptr, UIA_ButtonControlTypeId);
+        BOOL enabled = TRUE;
+
+        if (disabledButton != nullptr) {
+            STD_INSIST(disabledButton->get_CurrentIsEnabled(&enabled) == S_OK);
+            disabledButton->Release();
+        }
+
+        STD_INSIST(enabled == FALSE);
+
+        printf(
+            "win32uia: events live=1 focus=%ld name=%ld value=%ld enabled=%ld structure=%ld\n",
+            (long)recorder->focusEvents,
+            (long)recorder->nameEvents,
+            (long)recorder->valueEvents,
+            (long)recorder->enabledEvents,
+            (long)recorder->structureEvents
+        );
+
+        valuePattern->Release();
+        valuePatternUnknown->Release();
+        edit->Release();
+        children->Release();
+        all->Release();
+        automation->RemoveAllEventHandlers();
+        static_cast<IUIAutomationFocusChangedEventHandler*>(recorder)->Release();
+        root->Release();
+        automation->Release();
+
+        if (comInitialized) {
+            CoUninitialize();
+        }
     }
 }
 

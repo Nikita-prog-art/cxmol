@@ -1141,8 +1141,22 @@ namespace cx {
         (void)out;
     }
 
-    void View::a11yText(stl::Buffer& out) const {
+    void View::a11yName(stl::Buffer& out) const {
         (void)out;
+    }
+
+    void View::a11yValue(stl::Buffer& out) const {
+        (void)out;
+    }
+
+    bool View::a11yEnabled() const noexcept {
+        return true;
+    }
+
+    bool View::a11ySetValue(stl::StringView text) {
+        (void)text;
+
+        return false;
     }
 
     void dumpViewTree(View const& root, stl::Buffer& out) {

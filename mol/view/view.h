@@ -275,9 +275,32 @@ namespace cx {
         // `dumpQuotedText`/`dumpFixed2` so the encoding stays uniform.
         virtual void dumpProps(stl::Buffer& out) const;
 
-        // The node's accessible name/value text (M3 a11y mirror). Bricks write
-        // their primary text here; the default is empty (a container).
-        virtual void a11yText(stl::Buffer& out) const;
+        // ---- accessibility ----------------------------------------------
+
+        // The node's accessible name: the stable, user-facing label a screen
+        // reader announces (a button's label, a page title, a label's text, an
+        // entry's hint). Bricks write it here; the default is empty (a
+        // container). It must not change just because the user types.
+        virtual void a11yName(stl::Buffer& out) const;
+
+        // The node's accessible value: the mutable content (an entry's text).
+        // Default empty. `name` and `value` are separate channels: AT-SPI maps
+        // them to Accessible.Name and Text/EditableText, UIA to Name and
+        // ValuePattern.
+        virtual void a11yValue(stl::Buffer& out) const;
+
+        // Whether the node accepts interaction. A disabled node still appears
+        // in the tree (a screen reader must be able to read it) but is reported
+        // as not ENABLED/SENSITIVE by AT-SPI and IsEnabled=false by UIA.
+        // Default true; Button overrides it with !Disabled().
+        virtual bool a11yEnabled() const noexcept;
+
+        // Writable accessible value: called on the app thread when an
+        // accessibility client writes the node (AT-SPI
+        // EditableText.SetTextContents, UIA IValueProvider::SetValue). Returns
+        // true when the value changed and the node invalidated itself, i.e.
+        // exactly one frame. The default reports "not writable".
+        virtual bool a11ySetValue(stl::StringView text);
 
         // ---- manual bind ------------------------------------------------
 

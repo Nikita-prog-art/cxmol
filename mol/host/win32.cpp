@@ -1709,6 +1709,38 @@ namespace cx {
         return true;
     }
 
+    bool Win32Host::takeUiaFocus(View const*& target) noexcept {
+        if (impl_ == nullptr || impl_->uia == nullptr) {
+            return false;
+        }
+
+        const View* pending = win32UiaTakeFocus(impl_->uia);
+
+        if (pending == nullptr) {
+            return false;
+        }
+
+        target = pending;
+
+        return true;
+    }
+
+    bool Win32Host::takeUiaEdit(View const*& target, stl::Buffer& text) noexcept {
+        if (impl_ == nullptr || impl_->uia == nullptr) {
+            return false;
+        }
+
+        const View* pending = win32UiaTakeEdit(impl_->uia, text);
+
+        if (pending == nullptr) {
+            return false;
+        }
+
+        target = pending;
+
+        return true;
+    }
+
     void* Win32Host::uiaProvider() const noexcept {
         return impl_ != nullptr ? impl_->uia : nullptr;
     }

@@ -54,13 +54,13 @@ namespace cx {
             return want;
         }
 
-        // Copies `name` into the snapshot's text arena, truncating on a code
+        // Copies `text` into the snapshot's text arena, truncating on a code
         // point boundary when the arena is full. Returns true when it fit.
-        bool appendName(A11ySnapshot& out, stl::StringView name) noexcept {
+        bool appendText(A11ySnapshot& out, stl::StringView text, bool value) noexcept {
             const u32 available = a11ySnapshotMaxText - out.textUsed;
-            u32 length = static_cast<u32>(name.length() < available ? name.length() : available);
-            const u8* bytes = name.data();
-            const bool fit = length == name.length();
+            u32 length = static_cast<u32>(text.length() < available ? text.length() : available);
+            const u8* bytes = text.data();
+            const bool fit = length == text.length();
 
             if (!fit) {
                 while (length > 0u && isContinuationByte(bytes[length])) {
@@ -70,8 +70,13 @@ namespace cx {
 
             A11ySnapshotNode& node = out.nodes[out.nodeCount - 1u];
 
-            node.nameOffset = out.textUsed;
-            node.nameLength = length;
+            if (value) {
+                node.valueOffset = out.textUsed;
+                node.valueLength = length;
+            } else {
+                node.nameOffset = out.textUsed;
+                node.nameLength = length;
+            }
 
             if (length != 0u) {
                 memcpy(out.text + out.textUsed, bytes, length);
@@ -105,14 +110,19 @@ namespace cx {
             node.bounds = windowBoundsOf(view);
             node.parent = parent;
             node.focused = view.focused();
-            // The mirror has no disabled source yet (M3c documents that
-            // deviation), so a node is enabled until a brick provides one.
-            node.enabled = true;
+            node.enabled = view.a11yEnabled();
 
             state.scratch.reset();
-            view.a11yText(state.scratch);
+            view.a11yName(state.scratch);
 
-            if (!appendName(out, stl::StringView(static_cast<const u8*>(state.scratch.data()), state.scratch.length()))) {
+            if (!appendText(out, stl::StringView(static_cast<const u8*>(state.scratch.data()), state.scratch.length()), false)) {
+                state.complete = false;
+            }
+
+            state.scratch.reset();
+            view.a11yValue(state.scratch);
+
+            if (!appendText(out, stl::StringView(static_cast<const u8*>(state.scratch.data()), state.scratch.length()), true)) {
                 state.complete = false;
             }
 
