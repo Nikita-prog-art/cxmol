@@ -92,7 +92,10 @@ if [ -x ./todo ]; then
         [ "$frames" -ge 1 ] && [ "$frames" -le 2 ] || fail "todo: ${step} took $frames frames (want 1..2)"
     done
 
-    say "todo bench (2560x1440, 10k rows, virtualized, p95 <= 4 ms)"
+    say "todo native text (Pango shaping through the tree-driven UI)"
+./todo --text=pango --headless >/dev/null 2>&1 || fail "todo --text=pango --headless failed"
+
+say "todo bench (2560x1440, 10k rows, virtualized, p95 <= 4 ms)"
     bench_line=$(./todo --bench) || fail "todo --bench exited non-zero (budget or virtualization violation)"
     bg() {
         printf '%s\n' "$bench_line" | sed -n "s/.* $1=\([0-9-]*\).*/\1/p" | tail -1
