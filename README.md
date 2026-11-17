@@ -119,9 +119,10 @@ cd .wt/feature
 
 - Damage tracking is conservative (8 rects, touching rects merge to a bounding
   box) and the interactive todo window still renders through the CPU path;
-  the Linux GL renderer is exercised through an EGL surfaceless surface, not an
-  SDL GL window, and Win32+GL runs headless (FBO + readback) because this
-  environment has no display.
+  the Linux GL renderer runs in an SDL window with the offscreen video driver
+  (EGL surfaceless as a no-SDL fallback) and Win32+GL runs headless (FBO +
+  readback) because this environment has no display; the interactive todo
+  window itself still uses the CPU path.
 - The GL text atlas is keyed per code point (no kerning/ligatures) and filters
   linearly, so GPU and CPU antialiasing differ on shape/text edges by design
   (cross-check tolerance: mean ≤ 4/255, ≤ 3% edge pixels).

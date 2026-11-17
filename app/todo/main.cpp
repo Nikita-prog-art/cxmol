@@ -274,6 +274,7 @@ namespace {
 
 #if CX_TODO_GL
         if (status == 0 && fourK) {
+            cx::sdl3glPreferOffscreen();
             todo_gl::GlTarget target;
             const i32 width = static_cast<i32>(config.canvas.w);
             const i32 height = static_cast<i32>(config.canvas.h);
@@ -304,6 +305,8 @@ namespace {
 
     int runCompare() {
 #if CX_TODO_GL
+        // Offscreen video: headless pixel comparison must not touch a desktop.
+        cx::sdl3glPreferOffscreen();
         constexpr i32 width = 800;
         constexpr i32 height = 600;
         const cx::Size size{static_cast<float>(width), static_cast<float>(height)};
