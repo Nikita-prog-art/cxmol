@@ -36,6 +36,7 @@ be mixed at runtime).
 ./.build/tst/test       # suite directly (filter: -f MolMem, -f AppTodo, ...)
 ./dev/accept.sh         # M0 + M1 acceptance gates (build, tests, todo, bench)
 ./dev/win.sh            # Windows cross build; runs test.exe/counter.exe/todo.exe --headless/--compare/--bench4k natively
+./dev/mac.sh            # macOS only (Apple toolchain); exits with instructions elsewhere
 ./hello                 # prints hello from cxmol
 ./counter --headless    # M0 slice: click increments, 1 frame, 0 allocations idle
 ./todo --headless       # M1 slice: type/submit/add/toggle/delete through the UI
@@ -46,6 +47,8 @@ be mixed at runtime).
 ./todo --inspector      # deterministic view-tree dump (kinds, bounds, flags, props)
 ./todo --theme=dark     # typed theme tokens, same layout
 ./todo --text=pango     # native Pango shaping instead of SDL_ttf (or ttf|stub)
+./todo --a11y           # runtime accessibility mirror (roles, names, bounds)
+./todo --gl --gl-idle   # interactive GL path / idle proof (no idle frames, actions or heap growth)
 bash tools/molc/selftest.sh   # codegen determinism and compile-fail gates
 ```
 
@@ -64,6 +67,8 @@ main worktree when run inside a linked worktree (see below).
 | `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend, A8 glyph atlas, committed DejaVuSans font |
 | `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`), WGL GL surface |
 | `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer, R8 glyph atlas, scissor-based damage |
+| `mol/a11y` | typed accessibility mirror (`dumpA11yTree`) provider for UIA/AT-SPI adapters |
+| `mol/host/embed` | `EmbedHost` for Qt/GTK-style embedding: caller canvas, thread-safe event queue, damage present |
 | `mol/text/pango` | native shaping: Pango itemize/shape over a FreeType font map, A8 rasterization in the shared backend contract |
 | `mol/view` inspector | `dumpViewTree`/`viewKind`/`dumpProps` runtime mirror of the arranged tree |
 | `mol/paint/damage` | bounded dirty-rect list, pixel snapping, partial present and raster scissoring |
