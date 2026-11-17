@@ -39,6 +39,29 @@ STD_TEST_SUITE(TextDWriteEnv) {
         // Note: Windows ships no DejaVu, so the backend must create its font
         // face from the committed TTF (CreateFontFileReference), not look it up
         // in the system collection.
+        // Creating a font face from a family is the API the backend uses; use a
+        // family that exists on Windows to prove the path (the backend itself
+        // will load the committed DejaVu bytes, not the system collection).
+        UINT32 uiIndex = 0;
+        BOOL uiExists = FALSE;
+        STD_INSIST(SUCCEEDED(collection->FindFamilyName(L"Segoe UI", &uiIndex, &uiExists)));
+        STD_INSIST(uiExists != FALSE);
+
+        IDWriteFontFamily* family = nullptr;
+        STD_INSIST(SUCCEEDED(collection->GetFontFamily(uiIndex, &family)));
+        STD_INSIST(family != nullptr);
+
+        IDWriteFont* font = nullptr;
+        STD_INSIST(SUCCEEDED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font)));
+        STD_INSIST(font != nullptr);
+
+        IDWriteFontFace* face = nullptr;
+        STD_INSIST(SUCCEEDED(font->CreateFontFace(&face)));
+        STD_INSIST(face != nullptr);
+
+        face->Release();
+        font->Release();
+        family->Release();
         collection->Release();
 
         // The backend will map clusters to our Glyph byte offsets, so the
