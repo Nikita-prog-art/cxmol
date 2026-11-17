@@ -27,6 +27,10 @@
 
 #include <cstring>
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #include <app/todo/todo_bench.h>
 #include <app/todo/todo_gl.h>
 #include <app/todo/todo_harness.h>
@@ -429,6 +433,124 @@ namespace {
     // Interactive window: the same scene as the headless check, real font, a
     // real SDL3 window, and an idle loop that sleeps in Host::wait instead of
     // spinning.
+    u64 heapInUse() noexcept {
+#if defined(__GLIBC__)
+        return static_cast<u64>(mallinfo2().uordblks);
+#else
+        return 0;
+#endif
+    }
+
+    // M3: proves the interactive GL path is idle when nothing happens. An SDL
+    // offscreen window holds the GL context; one warmed frame is drawn through
+    // GlRenderer, then the loop only waits (no paints, no actions, no pool
+    // allocations). One machine-readable line, non-zero on any idle work.
+    int runGlIdle() {
+#if CX_TODO_GL
+        cx::sdl3glPreferOffscreen();
+
+        cx::SDL3Host host(cx::HostConfig{u8"cxmol todo gl-idle", todoDefaultWindow, 1.0f});
+
+        if (!host.available()) {
+            fprintf(stderr, "todo: --gl-idle needs an SDL3 window (offscreen driver)\n");
+            return 2;
+        }
+        if (!host.enableGl()) {
+            fprintf(stderr, "todo: --gl-idle could not create a GL context\n");
+            return 2;
+        }
+
+        cx::gl::GlRenderer renderer;
+
+        if (!renderer.init(*host.glSurface())) {
+            fprintf(stderr, "todo: --gl-idle could not initialise the GL renderer\n");
+            return 2;
+        }
+        renderer.setTextBackend(&cx::bricksTextBackend());
+
+        TodoHarness harness(host.size(), 16);
+
+        for (u32 i = 0; i < 16u; ++i) {
+            u8 text[24];
+            const int length = snprintf(reinterpret_cast<char*>(text), sizeof(text), "gl item %u", static_cast<unsigned>(i));
+
+            harness.model().add(cx::StringView(text, static_cast<size_t>(length)));
+        }
+
+        cx::ViewRoot& root = harness.viewRoot();
+        cx::DrawList& list = harness.lastFrame();
+
+        root.invalidate();
+        harness.pump();
+
+        u64 frames = 0;
+        u64 presentedRects = 0;
+
+        for (u32 i = 0; i < 3u; ++i) {
+            harness.arrange();
+            root.invalidate();
+            list.clear();
+            if (!root.paint(list)) {
+                break;
+            }
+
+            cx::Damage taken{};
+            root.takeDamage(taken);
+            presentedRects += static_cast<u64>(taken.count());
+            renderer.draw(list, taken.rects(), taken.count());
+            host.glSurface()->swap();
+            ++frames;
+        }
+
+        const u64 allocBase = heapInUse();
+        u64 idleFrames = 0;
+        u64 idleActions = 0;
+
+        for (u32 i = 0; i < 50u; ++i) {
+            cx::Event event;
+
+            while (host.poll(event)) {
+                if (event.type == cx::EventType::Quit) {
+                    continue;
+                }
+
+                ++idleActions;
+                root.handle(event);
+            }
+
+            if (root.frameNeeded()) {
+                ++idleFrames;
+                list.clear();
+                if (root.paint(list)) {
+                    renderer.draw(list);
+                    host.glSurface()->swap();
+                } else {
+                    root.frame().run();
+                }
+            }
+
+            host.wait(cx::nowUs() + 2000u);
+        }
+
+        const u64 idleAllocDelta = heapInUse() - allocBase;
+
+        printf(
+            "todo gl-idle ok frames=%llu idle_frames=%llu idle_actions=%llu idle_pool_alloc_delta=%llu presented_rects=%llu renderer=%s\n",
+            static_cast<unsigned long long>(frames),
+            static_cast<unsigned long long>(idleFrames),
+            static_cast<unsigned long long>(idleActions),
+            static_cast<unsigned long long>(idleAllocDelta),
+            static_cast<unsigned long long>(presentedRects),
+            todo_gl::rendererName()
+        );
+
+        return (frames > 0u && idleFrames == 0u && idleActions == 0u && idleAllocDelta == 0u) ? 0 : 1;
+#else
+        fprintf(stderr, "todo: --gl-idle needs a GL build\n");
+        return 2;
+#endif
+    }
+
     int runInteractive(cx::Host& host) {
         TodoScene scene;
         cx::ViewRoot& root = scene.viewRoot();
@@ -510,6 +632,7 @@ int main(int argc, char** argv) {
     bool bench = false;
     bool bench4k = false;
     bool compare = false;
+    bool glIdle = false;
     bool haveTextOption = false;
     stl::StringView textOption;
     cx::ThemeKind theme = cx::ThemeKind::Light;
@@ -553,13 +676,17 @@ int main(int argc, char** argv) {
             compare = true;
             continue;
         }
+        if (arg == u8"--gl-idle") {
+            glIdle = true;
+            continue;
+        }
         if (arg.startsWith(u8"--text=")) {
             haveTextOption = true;
             textOption = arg.suffix(arg.length() - 7u);
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|stub, --bench, --bench4k, --compare)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|stub, --bench, --bench4k, --compare, --gl-idle)\n");
         return 2;
     }
 
@@ -603,6 +730,10 @@ int main(int argc, char** argv) {
 
     if (inspector) {
         return runInspector();
+    }
+
+    if (glIdle) {
+        return runGlIdle();
     }
 
     if (compare) {
