@@ -1020,6 +1020,8 @@ namespace {
 
         // UIA may marshal the provider call asynchronously; pump until the
         // queued focus target shows up (the same pattern the Invoke test uses).
+        bool focused = false;
+
         for (int attempt = 0; attempt < 300; ++attempt) {
             pumpMessages();
 
@@ -1034,10 +1036,17 @@ namespace {
             }
 
             if (drained) {
+                focused = true;
                 break;
             }
 
             Sleep(10);
+        }
+
+        // The app publishes after a focus change on its own loop; the snapshot
+        // diff is what raises HasKeyboardFocus and the focus-changed event.
+        if (focused) {
+            host.publishUia(scene.page);
         }
 
         return hr;
