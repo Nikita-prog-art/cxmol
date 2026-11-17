@@ -27,7 +27,11 @@ namespace cx {
     // The Windows text backend: shaping through IDWriteTextAnalyzer
     // (AnalyzeScript + GetGlyphs + GetGlyphPlacements, advances in DIPs), line
     // metrics from a cached IDWriteTextLayout (DWRITE_LINE_METRICS), and A8
-    // masks from IDWriteGlyphRunAnalysis with DWRITE_TEXTURE_ALIASED_1x1.
+    // masks with grayscale antialiasing from IDWriteGlyphRunAnalysis
+    // (IDWriteFactory2 GRAYSCALE antialias + DWRITE_TEXTURE_ALIASED_1x1). On a
+    // DirectWrite without that interface the ClearType 3x1 texture is averaged
+    // to one coverage byte; the historical 1-bit ALIASED texture remains only as
+    // the last-resort fallback, so old hosts degrade instead of failing.
     //
     // The font is the committed DejaVuSans.ttf next to the SDL_ttf backend.
     // Windows has no DejaVu family, so the backend reads the TTF itself and
@@ -77,7 +81,9 @@ namespace cx {
         // A8 coverage clipped to the caller's mask. `origin` is the top-left of
         // the line box, so the baseline is origin.y + shaped.ascent. Glyph masks
         // are merged with max(), and every pixel of the mask is written (padding
-        // bytes are not). Uses the size stamped by the last shape().
+        // bytes are not). Edge pixels carry intermediate coverage (grayscale
+        // antialiasing), never just 0/255 on a curved glyph. Uses the size
+        // stamped by the last shape().
         bool rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept override;
 
         TextMetrics metrics(TextStyle style) const noexcept override;

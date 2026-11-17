@@ -60,6 +60,49 @@ namespace {
         return count;
     }
 
+    // Coverage distribution of one mask. A 1-bit raster has distinct <= 2 and
+    // mid == 0; grayscale antialiasing fills the intermediate levels on the
+    // edges of a curved glyph.
+    struct CoverageLevels {
+        size_t zero = 0;
+        size_t mid = 0;
+        size_t full = 0;
+        size_t distinct = 0;
+        u8 lowest = 255;
+        u8 highest = 0;
+    };
+
+    CoverageLevels coverageLevels(const u8* mask, i32 pixels) noexcept {
+        CoverageLevels levels;
+        bool seen[256] = {};
+
+        for (i32 i = 0; i < pixels; ++i) {
+            const u8 value = mask[i];
+
+            if (value == 0) {
+                ++levels.zero;
+            } else if (value == 255) {
+                ++levels.full;
+            } else {
+                ++levels.mid;
+            }
+
+            if (!seen[value]) {
+                seen[value] = true;
+                ++levels.distinct;
+            }
+
+            if (value < levels.lowest) {
+                levels.lowest = value;
+            }
+            if (value > levels.highest) {
+                levels.highest = value;
+            }
+        }
+
+        return levels;
+    }
+
     bool sameGlyph(const cx::Glyph& left, const cx::Glyph& right) noexcept {
         return left.codepoint == right.codepoint && left.byteOffset == right.byteOffset && left.cluster == right.cluster && left.x == right.x && left.advance == right.advance;
     }
@@ -183,13 +226,105 @@ STD_TEST_SUITE(TextDWrite) {
             if (first[i] != second[i]) {
                 identical = false;
             }
-            if (first[i] != 0 && first[i] != 255) {
-                identical = false;
+        }
+
+        STD_INSIST(step(identical, "raster is deterministic"));
+        STD_INSIST(step(countInk(first, width * height) > 0, "raster has ink"));
+    }
+
+    // The antialiasing property, not just "some ink": a round glyph at a normal
+    // size must have partially covered edge pixels, full interior pixels, more
+    // than two coverage levels, and the same mask on every repeat. This is what
+    // distinguishes grayscale AA from the old 1-bit ALIASED texture.
+    STD_TEST(RasterGlyphHasGrayscaleAntialiasing) {
+        const u8* texts[3] = {u8"o", u8"e", u8"S"};
+
+        for (size_t which = 0; which < 3; ++which) {
+            cx::Glyph glyphs[4] = {};
+            const cx::ShapedText shaped = shared().shape(StringView(texts[which], 1), cx::TextStyle{20.0f}, glyphs, 4);
+            const cx::Size extent = cx::coverageSize(shaped);
+            const i32 width = static_cast<i32>(extent.w);
+            const i32 height = static_cast<i32>(extent.h);
+
+            STD_INSIST(step(shaped.count == 1, "shape one round glyph"));
+            STD_INSIST(step(width > 0 && height > 0 && width <= maxMask && height <= maxMask, "AA coverage extent"));
+
+            u8 first[maxMask * maxMask] = {};
+            u8 second[maxMask * maxMask] = {};
+
+            STD_INSIST(step(shared().rasterize(shaped, cx::Point{0.0f, 0.0f}, first, width, height, width), "rasterize AA glyph"));
+            STD_INSIST(step(shared().rasterize(shaped, cx::Point{0.0f, 0.0f}, second, width, height, width), "rasterize AA glyph again"));
+
+            bool identical = true;
+
+            for (i32 i = 0; i < width * height; ++i) {
+                if (first[i] != second[i]) {
+                    identical = false;
+                }
+            }
+
+            STD_INSIST(step(identical, "AA raster is deterministic across repeats"));
+
+            const CoverageLevels levels = coverageLevels(first, width * height);
+
+            STD_INSIST(step(levels.mid > 0, "edge pixels have intermediate coverage (not 1-bit)"));
+            STD_INSIST(step(levels.zero > 0, "mask has uncovered pixels"));
+            STD_INSIST(step(levels.full > 0, "mask has fully covered pixels"));
+            STD_INSIST(step(levels.distinct >= 3, "mask uses more than two coverage levels"));
+            STD_INSIST(step(levels.lowest == 0, "coverage reaches 0"));
+            STD_INSIST(step(levels.highest >= 240, "coverage reaches near 255"));
+        }
+    }
+
+    // Clipping and stride still hold for the AA texture: a negative origin only
+    // clips coverage, and no byte outside [0, width) x [0, height) is touched.
+    STD_TEST(RasterAAHonorsStrideAndClipping) {
+        cx::Glyph glyphs[4] = {};
+        const cx::ShapedText shaped = shared().shape(u8"o", cx::TextStyle{20.0f}, glyphs, 4);
+        const cx::Size extent = cx::coverageSize(shaped);
+        const i32 width = static_cast<i32>(extent.w);
+        const i32 height = static_cast<i32>(extent.h);
+        const i32 stride = width + 7;
+        u8 buffer[40 * 40];
+        const u8 sentinel = static_cast<u8>(0xAB);
+
+        STD_INSIST(step(shaped.count == 1, "shape o for the clip test"));
+        STD_INSIST(step(width > 0 && height > 0 && stride <= 40 && height <= 40, "clip test extent"));
+
+        memset(buffer, sentinel, sizeof(buffer));
+        STD_INSIST(step(shared().rasterize(shaped, cx::Point{-3.0f, -2.0f}, buffer, width, height, stride), "rasterize AA at a clipped origin"));
+
+        bool maskWritten = true;
+        bool paddingUntouched = true;
+
+        for (i32 y = 0; y < 40; ++y) {
+            for (i32 x = 0; x < stride; ++x) {
+                const u8 value = buffer[static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x)];
+
+                if (x < width && y < height) {
+                    if (value == sentinel) {
+                        maskWritten = false;
+                    }
+                } else if (value != sentinel) {
+                    paddingUntouched = false;
+                }
             }
         }
 
-        STD_INSIST(step(identical, "raster is deterministic and aliased (0 or 255)"));
-        STD_INSIST(step(countInk(first, width * height) > 0, "raster has ink"));
+        STD_INSIST(step(maskWritten, "AA raster writes every mask pixel"));
+        STD_INSIST(step(paddingUntouched, "AA raster writes no padding byte"));
+
+        size_t ink = 0;
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                if (buffer[static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x)] != 0) {
+                    ++ink;
+                }
+            }
+        }
+
+        STD_INSIST(step(ink > 0, "clipped AA mask still has ink"));
     }
 
     STD_TEST(RasterFillsTheMaskAndClipsAtEdges) {
