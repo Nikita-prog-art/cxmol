@@ -22,6 +22,10 @@ three separable tracks; gates stay `./dev/accept.sh` → `M0 ACCEPTED` /
 - Tests: deterministic dump; roles/names/bounds in pre-order; focused/disabled
   flags track state; child counts equal `dumpViewTree`; no allocation after the
   buffer warms; `--a11y` output has no addresses.
+- Implemented deviation: the model currently has one text channel per node
+  (`View::a11yText` → `name`), so the dump prints no separate `value=` field.
+  A field/button distinction (name vs value) needs a second virtual and is
+  deferred with the UIA/AT-SPI adapters.
 
 ## 8. Platform text backends (compile-time, not testable here)
 
