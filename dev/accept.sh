@@ -92,7 +92,15 @@ if [ -x ./todo ]; then
         [ "$frames" -ge 1 ] && [ "$frames" -le 2 ] || fail "todo: ${step} took $frames frames (want 1..2)"
     done
 
-    say "todo a11y mirror (roles/names/bounds dump)"
+    say "todo inspector (deterministic dump, theme-independent structure, no addresses)"
+./todo --inspector > .tmp/inspector-a.txt 2>&1 || fail "todo --inspector failed"
+./todo --inspector > .tmp/inspector-b.txt 2>&1 || fail "todo --inspector failed (second run)"
+cmp -s .tmp/inspector-a.txt .tmp/inspector-b.txt || fail "inspector dump is not deterministic"
+./todo --theme=dark --inspector > .tmp/inspector-dark.txt 2>&1 || fail "todo --theme=dark --inspector failed"
+cmp -s .tmp/inspector-a.txt .tmp/inspector-dark.txt || fail "theme changed the inspector structure"
+if grep -q "0x" .tmp/inspector-a.txt; then fail "inspector dump leaks addresses"; fi
+
+say "todo a11y mirror (roles/names/bounds dump)"
 ./todo --a11y >/dev/null 2>&1 || fail "todo --a11y failed"
 
 say "todo native text (Pango shaping through the tree-driven UI)"
