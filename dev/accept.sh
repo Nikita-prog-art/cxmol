@@ -107,6 +107,14 @@ cmp -s .tmp/a11y-a.txt .tmp/a11y-b.txt || fail "a11y dump is not deterministic"
 ./todo --theme=dark --a11y > .tmp/a11y-dark.txt 2>&1 || fail "todo --theme=dark --a11y failed"
 cmp -s .tmp/a11y-a.txt .tmp/a11y-dark.txt || fail "theme changed the a11y dump"
 
+say "AT-SPI2 live client (private session bus, real registry, libatspi assertions)"
+if ./dev/atspi.sh > .tmp/atspi-gate.log 2>&1; then
+    say "ok: $(grep '^todo atspi ok ' .tmp/atspi-gate.log | tail -n 1)"
+else
+    cat .tmp/atspi-gate.log >&2
+    fail "AT-SPI2 live client gate failed"
+fi
+
 say "todo deterministic stub text backend (--text=stub)"
 ./todo --text=stub --headless >/dev/null 2>&1 || fail "todo --text=stub --headless failed"
 

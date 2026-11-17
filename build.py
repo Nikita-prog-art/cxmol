@@ -74,6 +74,8 @@ else:
         pkg_config("pangoft2", required=False),
         qt6,
         gtk4,
+        pkg_config("dbus-1", required=False),
+        pkg_config("atspi-2", required=False),
     ]
     # The defines are dependencies (public compile flags), not plain cflags, so
     # the test binary sees them too: its *_ut.cpp files include the adapter
@@ -84,6 +86,16 @@ else:
         system_deps.append(dependency(cflags=["-DCX_WITH_QT6=1"]))
     if gtk4:
         system_deps.append(dependency(cflags=["-DCX_WITH_GTK4=1"]))
+
+    # Linux AT-SPI2 adapter (mol/a11y/atspi) in two independent halves: libdbus
+    # for the provider and libatspi for the live client check of
+    # `app/todo --atspi`. The macros go into the global C++ flags so every
+    # translation unit sees the same guarded declarations; a missing package
+    # leaves that half out instead of failing the build (mingw has neither).
+    if pkg_config("dbus-1", required=False):
+        system_deps.append(dependency(cflags=["-DCX_WITH_ATSPI=1"]))
+    if pkg_config("atspi-2", required=False):
+        system_deps.append(dependency(cflags=["-DCX_WITH_ATSPI_CLIENT=1"]))
 
 
 def stdwin_library():
