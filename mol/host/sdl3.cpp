@@ -320,11 +320,19 @@ namespace cx {
     }
 
     gl::GlSurface* SDL3Host::glSurface() noexcept {
+#if CX_HOST_HAS_SDL3
         return impl_ != nullptr ? impl_->glSurface : nullptr;
+#else
+        return nullptr;
+#endif
     }
 
     bool SDL3Host::glReady() const noexcept {
+#if CX_HOST_HAS_SDL3
         return impl_ != nullptr && impl_->glSurface != nullptr;
+#else
+        return false;
+#endif
     }
 
     Size SDL3Host::size() const noexcept {
