@@ -17,7 +17,10 @@
 //   ./todo --win32-shot=<path>
 //                       present one frame through the Win32 host and write the
 //                       client area as a BMP to the Windows path <path>
-//                       (Windows target only).
+//                       (Windows target only);
+//   ./todo --atspi      serve the arranged scene on the accessibility bus and
+//                       then verify it with a real libatspi client (needs a
+//                       session bus; dev/atspi.sh runs it under dbus-run-session).
 //
 // The self-check drives one `cx::HeadlessHost`: it focuses the input, types a
 // phrase through Key events, submits with Enter, clicks Add (the draft is
@@ -63,6 +66,32 @@
 #include <std/str/view.h>
 
 #include <stdio.h>
+
+#if defined(CX_WITH_ATSPI) && defined(CX_WITH_ATSPI_CLIENT) && __has_include(<atspi/atspi.h>)
+    #define CX_TODO_ATSPI 1
+
+    #include <atspi/atspi.h>
+
+    #include <mol/a11y/atspi.h>
+
+    #include <unistd.h>
+
+    // The wire numbers the provider sends are the ones this libatspi build
+    // expects; a shifted enum would otherwise only show up as a wrong role.
+    static_assert(static_cast<unsigned>(cx::AtspiRole::Frame) == static_cast<unsigned>(ATSPI_ROLE_FRAME));
+    static_assert(static_cast<unsigned>(cx::AtspiRole::Button) == static_cast<unsigned>(ATSPI_ROLE_BUTTON));
+    static_assert(static_cast<unsigned>(cx::AtspiRole::Entry) == static_cast<unsigned>(ATSPI_ROLE_ENTRY));
+    static_assert(static_cast<unsigned>(cx::AtspiRole::List) == static_cast<unsigned>(ATSPI_ROLE_LIST));
+    static_assert(static_cast<unsigned>(cx::AtspiRole::ListItem) == static_cast<unsigned>(ATSPI_ROLE_LIST_ITEM));
+    static_assert(static_cast<unsigned>(cx::AtspiRole::Label) == static_cast<unsigned>(ATSPI_ROLE_LABEL));
+    static_assert(static_cast<unsigned>(cx::AtspiRole::ScrollPane) == static_cast<unsigned>(ATSPI_ROLE_SCROLL_PANE));
+    static_assert(static_cast<unsigned>(cx::AtspiRole::Panel) == static_cast<unsigned>(ATSPI_ROLE_PANEL));
+    static_assert(static_cast<unsigned>(cx::AtspiRole::Application) == static_cast<unsigned>(ATSPI_ROLE_APPLICATION));
+    static_assert(static_cast<unsigned>(cx::AtspiRole::Unknown) == static_cast<unsigned>(ATSPI_ROLE_UNKNOWN));
+    static_assert(static_cast<unsigned>(cx::AtspiState::Focused) == (1u << ATSPI_STATE_FOCUSED));
+    static_assert(static_cast<unsigned>(cx::AtspiState::Editable) == (1u << ATSPI_STATE_EDITABLE));
+    static_assert(static_cast<unsigned>(cx::AtspiState::Focusable) == (1u << ATSPI_STATE_FOCUSABLE));
+#endif
 
 namespace {
     constexpr u64 selfCheckIdleMicros = 5000;
@@ -128,6 +157,483 @@ namespace {
 
         return 0;
     }
+
+#if defined(CX_TODO_ATSPI)
+    char const* const atspiAppName = "cxmol todo";
+
+    bool viewInTree(cx::View const& root, cx::View const* target) {
+        if (&root == target) {
+            return true;
+        }
+
+        for (size_t i = 0; i < root.childCount(); ++i) {
+            cx::View* child = root.child(i);
+
+            if (child != nullptr && viewInTree(*child, target)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    bool atspiRoleIs(AtspiAccessible* accessible, AtspiRole role) {
+        return atspi_accessible_get_role(accessible, nullptr) == role;
+    }
+
+    bool atspiNameIs(AtspiAccessible* accessible, char const* expected) {
+        gchar* name = atspi_accessible_get_name(accessible, nullptr);
+        const bool same = name != nullptr && strcmp(name, expected) == 0;
+
+        g_free(name);
+
+        return same;
+    }
+
+    bool atspiCheckRole(AtspiAccessible* accessible, AtspiRole expected, char const* what) {
+        const AtspiRole role = atspi_accessible_get_role(accessible, nullptr);
+
+        if (role != expected) {
+            fprintf(stderr, "todo: atspi: %s: role %d, want %d\n", what, (int)role, (int)expected);
+
+            return false;
+        }
+
+        gchar* name = atspi_accessible_get_role_name(accessible, nullptr);
+        gchar* canonical = atspi_role_get_name(expected);
+        const bool same = name != nullptr && canonical != nullptr && strcmp(name, canonical) == 0;
+
+        if (!same) {
+            fprintf(stderr, "todo: atspi: %s: role name \"%s\", atspi_role_get_name says \"%s\"\n", what, name != nullptr ? name : "(null)", canonical != nullptr ? canonical : "(null)");
+        }
+
+        g_free(name);
+        g_free(canonical);
+
+        return same;
+    }
+
+    // Returns a new reference or null. The recursive calls own their children
+    // and release them on the way out.
+    AtspiAccessible* atspiFind(AtspiAccessible* root, char const* name, AtspiRole role, int depth) {
+        if (root == nullptr || depth > 24) {
+            return nullptr;
+        }
+
+        if (atspiRoleIs(root, role) && (name == nullptr || atspiNameIs(root, name))) {
+            return static_cast<AtspiAccessible*>(g_object_ref(root));
+        }
+
+        const gint count = atspi_accessible_get_child_count(root, nullptr);
+
+        for (gint i = 0; i < count; ++i) {
+            AtspiAccessible* child = atspi_accessible_get_child_at_index(root, i, nullptr);
+
+            if (child == nullptr) {
+                continue;
+            }
+
+            AtspiAccessible* found = atspiFind(child, name, role, depth + 1);
+
+            g_object_unref(child);
+
+            if (found != nullptr) {
+                return found;
+            }
+        }
+
+        return nullptr;
+    }
+
+    // The desktop child registered by this process. The registry adds it on
+    // Embed, so a client that starts in the same tick has to wait a moment.
+    AtspiAccessible* atspiWaitForAppRoot(AtspiAccessible* desktop) {
+        for (int attempt = 0; attempt < 500; ++attempt) {
+            const gint count = atspi_accessible_get_child_count(desktop, nullptr);
+
+            for (gint i = 0; i < count; ++i) {
+                AtspiAccessible* child = atspi_accessible_get_child_at_index(desktop, i, nullptr);
+
+                if (child == nullptr) {
+                    continue;
+                }
+
+                if (atspiNameIs(child, atspiAppName)) {
+                    return child;
+                }
+
+                g_object_unref(child);
+            }
+
+            usleep(2000);
+        }
+
+        return nullptr;
+    }
+
+    // `--atspi`: build the real todo scene, expose it on the accessibility bus
+    // and then act as a real AT-SPI client (libatspi) against it: walk the tree
+    // from atspi_get_desktop, assert name/role/extents/focus, read the text
+    // field, and invoke the Add button through org.a11y.atspi.Action. Prints one
+    // machine-readable line and exits non-zero on the first mismatch.
+    int runAtspi() {
+        TodoHarness harness;
+        TodoApp& app = harness.app();
+        TodoModel& model = harness.model();
+
+        cx::AtspiProvider provider;
+        cx::AtspiProvider::Config config;
+        config.appName = atspiAppName;
+        config.toolkitName = "cxmol";
+        config.toolkitVersion = "0.1";
+
+        if (!provider.start(app, config)) {
+            fprintf(stderr, "todo: --atspi: cannot start the AT-SPI provider (no session bus or registry)\n");
+
+            return 1;
+        }
+
+        struct StopGuard {
+            cx::AtspiProvider* provider;
+
+            ~StopGuard() {
+                provider->stop();
+            }
+        } guard{&provider};
+
+        if (!provider.runThread()) {
+            fprintf(stderr, "todo: --atspi: cannot start the provider dispatcher\n");
+
+            return 1;
+        }
+
+        harness.pump();
+        provider.publish(app);
+
+        const int initialized = atspi_init();
+
+        if (initialized != 0 && initialized != 1) {
+            fprintf(stderr, "todo: --atspi: atspi_init failed (%d)\n", initialized);
+
+            return 1;
+        }
+
+        AtspiAccessible* desktop = atspi_get_desktop(0);
+
+        if (desktop == nullptr) {
+            fprintf(stderr, "todo: --atspi: atspi_get_desktop returned null\n");
+
+            return 1;
+        }
+
+        AtspiAccessible* appRoot = atspiWaitForAppRoot(desktop);
+
+        if (appRoot == nullptr) {
+            fprintf(stderr, "todo: --atspi: the registry never listed \"%s\"\n", atspiAppName);
+            g_object_unref(desktop);
+
+            return 1;
+        }
+
+        if (!atspiCheckRole(appRoot, ATSPI_ROLE_APPLICATION, "application root")) {
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        AtspiAccessible* frame = atspi_accessible_get_child_at_index(appRoot, 0, nullptr);
+
+        if (frame == nullptr || !atspiNameIs(frame, "Todos")) {
+            fprintf(stderr, "todo: --atspi: application root has no \"Todos\" frame child\n");
+            if (frame != nullptr) {
+                g_object_unref(frame);
+            }
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        if (!atspiCheckRole(frame, ATSPI_ROLE_FRAME, "page")) {
+            g_object_unref(frame);
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        // Focus the input through the app path (a real click), then read the
+        // focused state back over D-Bus.
+        harness.click(harness.scene().screenCenter(app.Input()));
+        harness.pump();
+        provider.publish(app);
+
+        AtspiAccessible* entry = atspiFind(frame, nullptr, ATSPI_ROLE_ENTRY, 0);
+
+        if (entry == nullptr) {
+            fprintf(stderr, "todo: --atspi: no entry in the accessible tree\n");
+            g_object_unref(frame);
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        {
+            AtspiStateSet* states = atspi_accessible_get_state_set(entry);
+            const bool focused = states != nullptr && atspi_state_set_contains(states, ATSPI_STATE_FOCUSED);
+
+            if (states != nullptr) {
+                g_object_unref(states);
+            }
+
+            if (!focused) {
+                fprintf(stderr, "todo: --atspi: the focused input does not report ATSPI_STATE_FOCUSED\n");
+                g_object_unref(entry);
+                g_object_unref(frame);
+                g_object_unref(appRoot);
+                g_object_unref(desktop);
+                return 1;
+            }
+        }
+
+        g_object_unref(entry);
+
+        // Type through Key events; the Text interface must expose the value.
+        harness.typeText(u8"buy milk");
+        harness.pump();
+        provider.publish(app);
+
+        entry = atspiFind(frame, nullptr, ATSPI_ROLE_ENTRY, 0);
+
+        if (entry == nullptr) {
+            fprintf(stderr, "todo: --atspi: the entry vanished after typing\n");
+            g_object_unref(frame);
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        gint characterCount = -1;
+        char* textValue = nullptr;
+
+        {
+            AtspiText* text = atspi_accessible_get_text(entry);
+
+            if (text != nullptr) {
+                characterCount = atspi_text_get_character_count(text, nullptr);
+                textValue = atspi_text_get_text(text, 0, characterCount, nullptr);
+                g_object_unref(text);
+            }
+        }
+
+        if (characterCount != 8 || textValue == nullptr || strcmp(textValue, "buy milk") != 0) {
+            fprintf(stderr, "todo: --atspi: text field reads count=%d text=\"%s\"\n", (int)characterCount, textValue != nullptr ? textValue : "(null)");
+            g_free(textValue);
+            g_object_unref(entry);
+            g_object_unref(frame);
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        g_free(textValue);
+        g_object_unref(entry);
+
+        // The Add button: name, control type, extents, contains() and the Action
+        // interface that must change the todo model.
+        AtspiAccessible* button = atspiFind(frame, "Add", ATSPI_ROLE_BUTTON, 0);
+
+        if (button == nullptr) {
+            fprintf(stderr, "todo: --atspi: no \"Add\" push button in the accessible tree\n");
+            g_object_unref(frame);
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        if (!atspiCheckRole(button, ATSPI_ROLE_BUTTON, "\"Add\"")) {
+            g_object_unref(button);
+            g_object_unref(frame);
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        const cx::Rect stored = app.Add()->bounds();
+        const gint wantX = static_cast<gint>(stored.x + 0.5f);
+        const gint wantY = static_cast<gint>(stored.y + 0.5f);
+        const gint wantW = static_cast<gint>(stored.w + 0.5f);
+        const gint wantH = static_cast<gint>(stored.h + 0.5f);
+        AtspiComponent* component = atspi_accessible_get_component(button);
+        AtspiRect* extents = component != nullptr ? atspi_component_get_extents(component, ATSPI_COORD_TYPE_SCREEN, nullptr) : nullptr;
+
+        if (extents == nullptr || extents->x != wantX || extents->y != wantY || extents->width != wantW || extents->height != wantH) {
+            fprintf(
+                stderr,
+                "todo: --atspi: \"Add\" extents %d,%d,%d,%d want %d,%d,%d,%d\n",
+                extents != nullptr ? extents->x : -1,
+                extents != nullptr ? extents->y : -1,
+                extents != nullptr ? extents->width : -1,
+                extents != nullptr ? extents->height : -1,
+                (int)wantX,
+                (int)wantY,
+                (int)wantW,
+                (int)wantH
+            );
+            g_free(extents);
+
+            if (component != nullptr) {
+                g_object_unref(component);
+            }
+
+            g_object_unref(button);
+            g_object_unref(frame);
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        const gboolean inside = atspi_component_contains(component, wantX + wantW / 2, wantY + wantH / 2, ATSPI_COORD_TYPE_SCREEN, nullptr);
+
+        if (!inside) {
+            fprintf(stderr, "todo: --atspi: Component.Contains says the button centre is outside its extents\n");
+            g_free(extents);
+
+            if (component != nullptr) {
+                g_object_unref(component);
+            }
+
+            g_object_unref(button);
+            g_object_unref(frame);
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        g_free(extents);
+
+        if (component != nullptr) {
+            g_object_unref(component);
+        }
+
+        AtspiAction* action = atspi_accessible_get_action(button);
+        gint actionCount = 0;
+        gboolean invoked = FALSE;
+
+        if (action != nullptr) {
+            actionCount = atspi_action_get_n_actions(action, nullptr);
+            invoked = atspi_action_do_action(action, 0, nullptr);
+            g_object_unref(action);
+        }
+
+        g_object_unref(button);
+
+        if (action == nullptr || actionCount < 1 || !invoked) {
+            fprintf(stderr, "todo: --atspi: the \"Add\" button exposed no click action (n=%d invoked=%d)\n", (int)actionCount, invoked ? 1 : 0);
+            g_object_unref(frame);
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        // The provider only queues the activation; the app thread executes it on
+        // its own loop, exactly like a click.
+        const u32 rowsBefore = model.count();
+        u32 attempts = 0;
+
+        while (model.count() == rowsBefore && attempts < 500) {
+            harness.pump();
+
+            cx::View const* target = nullptr;
+
+            while (provider.takeAction(target)) {
+                if (target != nullptr && viewInTree(app, target) && stl::StringView(target->viewKind()) == u8"button") {
+                    harness.click(harness.scene().screenCenter(target));
+                }
+            }
+
+            provider.publish(app);
+            ++attempts;
+            usleep(1000);
+        }
+
+        const u32 rowsAfter = model.count();
+
+        if (rowsAfter != rowsBefore + 1u) {
+            fprintf(stderr, "todo: --atspi: DoAction did not add a row (rows %u -> %u)\n", (unsigned)rowsBefore, (unsigned)rowsAfter);
+            g_object_unref(frame);
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        // The added row is part of the tree the client walks next.
+        harness.pump();
+        provider.publish(app);
+
+        g_object_unref(frame);
+        frame = atspi_accessible_get_child_at_index(appRoot, 0, nullptr);
+
+        if (frame == nullptr) {
+            fprintf(stderr, "todo: --atspi: the frame vanished after the action\n");
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        AtspiAccessible* list = atspiFind(frame, nullptr, ATSPI_ROLE_LIST, 0);
+        gint listChildren = -1;
+
+        if (list != nullptr) {
+            listChildren = atspi_accessible_get_child_count(list, nullptr);
+        }
+
+        if (listChildren != 1) {
+            fprintf(stderr, "todo: --atspi: the list reports %d children after one add\n", (int)listChildren);
+            if (list != nullptr) {
+                g_object_unref(list);
+            }
+            g_object_unref(frame);
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        AtspiAccessible* rowLabel = atspiFind(list, "buy milk", ATSPI_ROLE_LABEL, 0);
+
+        if (rowLabel == nullptr) {
+            fprintf(stderr, "todo: --atspi: the new row has no \"buy milk\" label in the accessible tree\n");
+            g_object_unref(list);
+            g_object_unref(frame);
+            g_object_unref(appRoot);
+            g_object_unref(desktop);
+            return 1;
+        }
+
+        g_object_unref(rowLabel);
+        g_object_unref(list);
+
+        static cx::A11ySnapshot snapshot;
+        cx::buildA11ySnapshot(app, snapshot);
+
+        printf(
+            "todo atspi ok app=\"%s\" nodes=%u role=application frame=\"Todos\" button=\"Add\" extents=%d,%d,%d,%d "
+            "focused=entry text=\"buy milk\" chars=%d rows=%u action=click\n",
+            atspiAppName,
+            (unsigned)snapshot.nodeCount,
+            (int)wantX,
+            (int)wantY,
+            (int)wantW,
+            (int)wantH,
+            (int)characterCount,
+            (unsigned)rowsAfter
+        );
+
+        g_object_unref(frame);
+        g_object_unref(appRoot);
+        g_object_unref(desktop);
+
+        return 0;
+    }
+#endif
 
     int runHeadlessCheck() {
         TodoHarness harness;
@@ -1089,6 +1595,7 @@ int main(int argc, char** argv) {
     bool win32Idle = false;
     bool win32Shot = false;
     stl::StringView win32ShotPath;
+    bool atspiMode = false;
     bool haveTextOption = false;
     stl::StringView textOption;
     cx::ThemeKind theme = cx::ThemeKind::Light;
@@ -1154,13 +1661,17 @@ int main(int argc, char** argv) {
             win32ShotPath = arg.suffix(arg.length() - 13u);
             continue;
         }
+        if (arg == u8"--atspi") {
+            atspiMode = true;
+            continue;
+        }
         if (arg.startsWith(u8"--text=")) {
             haveTextOption = true;
             textOption = arg.suffix(arg.length() - 7u);
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --gl-idle, --gl, --a11y, --win32-idle, --win32-shot=<path>)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --gl-idle, --gl, --a11y, --atspi, --win32-idle, --win32-shot=<path>)\n");
         return 2;
     }
 
@@ -1242,6 +1753,17 @@ int main(int argc, char** argv) {
 #else
     if (win32Idle || win32Shot) {
         fprintf(stderr, "todo: --win32-idle and --win32-shot need the Windows target\n");
+        return 2;
+    }
+#endif
+
+#if defined(CX_TODO_ATSPI)
+    if (atspiMode) {
+        return runAtspi();
+    }
+#else
+    if (atspiMode) {
+        fprintf(stderr, "todo: --atspi is unavailable in this build (needs dbus-1 and atspi-2)\n");
         return 2;
     }
 #endif

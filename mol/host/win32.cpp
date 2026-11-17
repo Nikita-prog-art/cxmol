@@ -1,4 +1,5 @@
 #include <mol/host/win32.h>
+#include <mol/host/win32_uia.h>
 
 #include <mol/time/clock.h>
 
@@ -348,6 +349,10 @@ namespace cx {
         u64 checksum = 0;
         u64 presents = 0;
 
+        // UI Automation provider (mol/host/win32_uia.cpp); null until
+        // enableUia() and on builds without the uiautomation headers.
+        Win32UiaProvider* uia = nullptr;
+
         // WGL state. Entry points are loaded from opengl32 so no GL symbol is
         // imported at link time.
         HMODULE glLib = nullptr;
@@ -695,6 +700,17 @@ namespace cx {
                 emitResize();
 
                 return 0;
+            }
+            case WM_GETOBJECT: {
+                if (uia != nullptr) {
+                    i64 result = 0;
+
+                    if (win32UiaHandleGetObject(uia, hwnd, (u64)wParam, (i64)lParam, result)) {
+                        return (LRESULT)result;
+                    }
+                }
+
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
             }
             case WM_PAINT:
                 paint();
@@ -1109,6 +1125,11 @@ namespace cx {
     Win32Host::~Win32Host() {
         if (!impl_) {
             return;
+        }
+
+        if (impl_->uia != nullptr) {
+            win32UiaDestroy(impl_->uia);
+            impl_->uia = nullptr;
         }
 
         impl_->destroyGl();
@@ -1540,6 +1561,52 @@ namespace cx {
         const u8* pixel = impl_->dibBits + ((size_t)y * (size_t)impl_->dibWidth + (size_t)x) * 4u;
 
         return Color{pixel[2], pixel[1], pixel[0], pixel[3]};
+    }
+
+    bool Win32Host::enableUia(View const& root) noexcept {
+        if (!impl_ || impl_->hwnd == nullptr) {
+            return false;
+        }
+
+        if (impl_->uia != nullptr) {
+            win32UiaPublish(impl_->uia, root, impl_->scale());
+
+            return true;
+        }
+
+        impl_->uia = win32UiaCreate(root, impl_->hwnd, impl_->scale());
+
+        return impl_->uia != nullptr;
+    }
+
+    void Win32Host::publishUia(View const& root) noexcept {
+        if (impl_ != nullptr && impl_->uia != nullptr) {
+            win32UiaPublish(impl_->uia, root, impl_->scale());
+        }
+    }
+
+    bool Win32Host::uiaEnabled() const noexcept {
+        return impl_ != nullptr && impl_->uia != nullptr;
+    }
+
+    bool Win32Host::takeUiaAction(View const*& target) noexcept {
+        if (impl_ == nullptr || impl_->uia == nullptr) {
+            return false;
+        }
+
+        const View* pending = win32UiaTakeAction(impl_->uia);
+
+        if (pending == nullptr) {
+            return false;
+        }
+
+        target = pending;
+
+        return true;
+    }
+
+    void* Win32Host::uiaProvider() const noexcept {
+        return impl_ != nullptr ? impl_->uia : nullptr;
     }
 
     u32 Win32Host::classRegistrationCount() noexcept {

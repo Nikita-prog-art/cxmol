@@ -7,6 +7,8 @@
 namespace cx {
 #if defined(_WIN32)
     inline constexpr bool win32Compiled = true;
+
+    class View;
 #else
     inline constexpr bool win32Compiled = false;
 #endif
@@ -143,6 +145,28 @@ namespace cx {
         u64 presentCount() const noexcept;
         u64 presentedChecksum() const noexcept;
         Color presentedPixel(i32 x, i32 y) const noexcept;
+
+        // ---- UI Automation ------------------------------------------------
+        //
+        // Exposes the arranged view tree to UI Automation (mol/host/win32_uia).
+        // enableUia() creates the provider and publishes the first snapshot;
+        // publishUia() must run on the app thread after a tree change (never from
+        // paint). WM_GETOBJECT/UiaRootObjectId is answered by the provider, so
+        // Narrator/Inspect see Accessible-free, Name/ControlType/Bounding-
+        // Rectangle/InvokePattern/ValuePattern data. Invoke() only queues: the app
+        // drains it with takeUiaAction() and performs its own click.
+        //
+        // False when the build has no uiautomation headers or no window.
+        bool enableUia(View const& root) noexcept;
+        void publishUia(View const& root) noexcept;
+        bool uiaEnabled() const noexcept;
+
+        // One queued accessible activation (IInvokeProvider::Invoke). The caller
+        // validates the pointer against its live tree before acting.
+        bool takeUiaAction(View const*& target) noexcept;
+
+        // Opaque provider pointer for direct-provider tests and diagnostics.
+        void* uiaProvider() const noexcept;
 
         // How many times this process registered the window class: 0 before
         // the first host, 1 forever after.
