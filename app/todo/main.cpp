@@ -37,6 +37,7 @@
 #include <mol/host/sdl3.h>
 #include <mol/paint/draw_list.h>
 #include <mol/raster/raster.h>
+#include <mol/text/pango/pango.h>
 #include <mol/text/sdl_ttf/ttf.h>
 #include <mol/time/clock.h>
 
@@ -509,6 +510,8 @@ int main(int argc, char** argv) {
     bool bench = false;
     bool bench4k = false;
     bool compare = false;
+    bool haveTextOption = false;
+    stl::StringView textOption;
     cx::ThemeKind theme = cx::ThemeKind::Light;
 
     for (int i = 1; i < argc; ++i) {
@@ -550,8 +553,13 @@ int main(int argc, char** argv) {
             compare = true;
             continue;
         }
+        if (arg.startsWith(u8"--text=")) {
+            haveTextOption = true;
+            textOption = arg.suffix(arg.length() - 7u);
+            continue;
+        }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --bench, --bench4k, --compare)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|stub, --bench, --bench4k, --compare)\n");
         return 2;
     }
 
@@ -564,9 +572,33 @@ int main(int argc, char** argv) {
     // before any tree is built: the list reads the line height while it is
     // constructed.
     cx::SdlTtfBackend ttf;
+#if CX_PANGO_COMPILED_IN
+    cx::PangoTextBackend pango;
+#endif
 
-    if (ttf.valid()) {
-        cx::setBricksTextBackend(&ttf);
+    if (haveTextOption && textOption == u8"pango") {
+#if CX_PANGO_COMPILED_IN
+        if (!pango.valid()) {
+            fprintf(stderr, "todo: --text=pango is unavailable (Pango/font not found)\n");
+            return 2;
+        }
+        cx::setBricksTextBackend(&pango);
+#else
+        fprintf(stderr, "todo: --text=pango is unavailable in this build\n");
+        return 2;
+#endif
+    } else if (haveTextOption && textOption == u8"stub") {
+        // The deterministic stub stays installed.
+    } else if (!haveTextOption || textOption == u8"ttf") {
+        if (ttf.valid()) {
+            cx::setBricksTextBackend(&ttf);
+        } else if (haveTextOption) {
+            fprintf(stderr, "todo: --text=ttf is unavailable (SDL_ttf/font not found)\n");
+            return 2;
+        }
+    } else {
+        fprintf(stderr, "todo: --text must be ttf, pango or stub\n");
+        return 2;
     }
 
     if (inspector) {
