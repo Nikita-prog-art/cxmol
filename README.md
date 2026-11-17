@@ -8,10 +8,11 @@ display list. No CSS, no runtime DOM, no golden screenshots: layout and paint
 are verified by invariants, display-list dumps, frame/allocation counters and a
 1440p benchmark.
 
-Status: **M2** — the todo app from M1 plus a GPU renderer (one SDF/text shader,
-damage-scissored batches), damage tracking with partial present, and a Win32
-host with a WGL 3.3-core surface whose cross-built `.exe` runs natively in WSL
-(`test.exe`, `counter.exe`, `todo.exe`, and `todo.exe --compare/--bench4k`).
+Status: **M3 wave 1** — M2 plus the product layer: native shaping through Pango
+(`todo --text=pango`), a runtime inspector (`todo --inspector`), typed
+light/dark theme tokens (`--theme=`), and localized labels generated from
+`loc/<locale>.json` (`cx::setLocale/tr`). Windows cross suite is green, and the
+4K/compare gates keep their M2 numbers.
 
 ## Requirements
 
@@ -42,6 +43,9 @@ be mixed at runtime).
 ./todo --bench          # 10k rows, 2560x1440, prints p50/p95 and verifies p95 <= 4 ms
 ./todo --bench4k        # 3840x2160, per renderer (cpu, gl): p95 <= 16.6 ms
 ./todo --compare        # same scene through CPU and GL, pixel comparison (cpu vs gl)
+./todo --inspector      # deterministic view-tree dump (kinds, bounds, flags, props)
+./todo --theme=dark     # typed theme tokens, same layout
+./todo --text=pango     # native Pango shaping instead of SDL_ttf (or ttf|stub)
 bash tools/molc/selftest.sh   # codegen determinism and compile-fail gates
 ```
 
@@ -60,6 +64,8 @@ main worktree when run inside a linked worktree (see below).
 | `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend, A8 glyph atlas, committed DejaVuSans font |
 | `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`), WGL GL surface |
 | `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer, R8 glyph atlas, scissor-based damage |
+| `mol/text/pango` | native shaping: Pango itemize/shape over a FreeType font map, A8 rasterization in the shared backend contract |
+| `mol/view` inspector | `dumpViewTree`/`viewKind`/`dumpProps` runtime mirror of the arranged tree |
 | `mol/paint/damage` | bounded dirty-rect list, pixel snapping, partial present and raster scissoring |
 | `mol/time` | frozen shared monotonic clock (`nowUs`, `foreverUs`, `noWaitUs`) |
 | `mol/layout` | flexbox subset (row/column, grow/shrink/basis, gap, align, justify, min/max), `MeasureCache` |
