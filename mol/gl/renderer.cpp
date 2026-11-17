@@ -157,6 +157,7 @@ void main() {
 
         i32 width = 0;
         i32 height = 0;
+        f32 contentScale = 1.0f;
 
         stl::Vector<Vertex> vertices;
         stl::Vector<u32> indices;
@@ -551,6 +552,14 @@ void main() {
         impl_->height = height > 0 ? height : 0;
     }
 
+    void GlRenderer::setContentScale(f32 scale) noexcept {
+        impl_->contentScale = (scale > 0.0f && scale <= 8.0f) ? scale : 1.0f;
+    }
+
+    f32 GlRenderer::contentScale() const noexcept {
+        return impl_->contentScale;
+    }
+
     void GlRenderer::setTextBackend(cx::TextBackend* backend) noexcept {
         impl_->text = backend != nullptr ? backend : &impl_->stub;
     }
@@ -569,7 +578,17 @@ void main() {
         impl_->build(list);
 
         gl.BindFramebuffer(Framebuffer, impl_->surface->framebuffer());
-        gl.Viewport(0, 0, impl_->width, impl_->height);
+        // The draw list is in logical coordinates (u_size); a windowed HiDPI
+        // surface maps them onto a larger physical viewport.
+        const f32 contentScale = impl_->contentScale;
+        const auto toPixels = [contentScale](f32 value) noexcept {
+            // Truncation (values are clamped >= 0): at scale 1 this matches the
+            // pre-content-scale scissor math exactly.
+            return static_cast<i32>(value * contentScale);
+        };
+        const i32 pixelWidth = toPixels(static_cast<f32>(impl_->width));
+        const i32 pixelHeight = toPixels(static_cast<f32>(impl_->height));
+        gl.Viewport(0, 0, pixelWidth, pixelHeight);
         gl.UseProgram(impl_->program);
         gl.Uniform2f(impl_->uniformSize, static_cast<f32>(impl_->width), static_cast<f32>(impl_->height));
         gl.Uniform1i(impl_->uniformTexture, 0);
@@ -605,10 +624,14 @@ void main() {
             if (!(x1 > x0) || !(y1 > y0)) {
                 return;
             }
-            const GLint sx = static_cast<GLint>(x0);
-            const GLint sy = static_cast<GLint>(static_cast<f32>(impl_->height) - y1);
-            const GLsizei sw = static_cast<GLsizei>(x1) - sx;
-            const GLsizei sh = static_cast<GLsizei>(y1) - static_cast<GLint>(y0);
+            const GLint px0 = toPixels(x0);
+            const GLint px1 = toPixels(x1);
+            const GLint py0 = toPixels(y0);
+            const GLint py1 = toPixels(y1);
+            const GLint sx = px0;
+            const GLint sy = pixelHeight - py1;
+            const GLsizei sw = px1 - px0;
+            const GLsizei sh = py1 - py0;
             if (sw <= 0 || sh <= 0) {
                 return;
             }

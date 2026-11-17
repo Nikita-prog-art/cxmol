@@ -2,6 +2,7 @@
 
 #if defined(_WIN32)
 #include <mol/gl/gl_api.h>
+#include <mol/host/win32.h>
 
 #include <windows.h>
 #include <GL/gl.h>
@@ -199,6 +200,64 @@ namespace cx {
 
     const char* Win32GlSurface::rendererString() const noexcept {
         return renderer_;
+    }
+
+    Win32WindowGlSurface::Win32WindowGlSurface(Win32Host& host) noexcept : host_(&host) {
+    }
+
+    bool Win32WindowGlSurface::init() noexcept {
+        if (host_ == nullptr || !host_->ensureGl()) {
+            return false;
+        }
+
+        return width() > 0 && height() > 0;
+    }
+
+    bool Win32WindowGlSurface::valid() const noexcept {
+        return host_ != nullptr && host_->glAvailable() && width() > 0 && height() > 0;
+    }
+
+    bool Win32WindowGlSurface::makeCurrent() {
+        return host_ != nullptr && host_->glMakeCurrent();
+    }
+
+    gl::GetProcAddress Win32WindowGlSurface::getProcAddress() {
+        return &wglProc;
+    }
+
+    i32 Win32WindowGlSurface::width() const {
+        if (host_ == nullptr) {
+            return 0;
+        }
+
+        const Size pixels = host_->pixelSize();
+
+        return pixels.w > 0.0f ? static_cast<i32>(pixels.w + 0.5f) : 0;
+    }
+
+    i32 Win32WindowGlSurface::height() const {
+        if (host_ == nullptr) {
+            return 0;
+        }
+
+        const Size pixels = host_->pixelSize();
+
+        return pixels.h > 0.0f ? static_cast<i32>(pixels.h + 0.5f) : 0;
+    }
+
+    u32 Win32WindowGlSurface::framebuffer() const {
+        // The window itself, not a private FBO.
+        return 0u;
+    }
+
+    void Win32WindowGlSurface::present(cx::Rect) {
+        // The GL frame reaches the screen through swap().
+    }
+
+    void Win32WindowGlSurface::swap() {
+        if (host_ != nullptr) {
+            host_->glSwapBuffers();
+        }
     }
 }
 #endif
