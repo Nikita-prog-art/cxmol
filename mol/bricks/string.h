@@ -48,6 +48,17 @@ namespace cx {
 
         Cursor cursor() const override;
         bool onKeyDown(Event const& event) override;
+        bool onEvent(Event const& event) override;
+
+        // IME composition: a preview shown instead of the value; commit folds it
+        // into the value, cancel drops it. Both are one frame and clamp to
+        // valueCapacity like typed text.
+        void startComposition(cx::StringView preview);
+        void updateComposition(cx::StringView preview);
+        void commitComposition();
+        void cancelComposition();
+        cx::StringView composition() const noexcept;
+        bool composing() const noexcept;
         void paint(DrawList& out) const override;
 
     protected:
@@ -58,5 +69,8 @@ namespace cx {
 
         u8 value_[valueCapacity]{};
         u32 valueLength_ = 0;
+        u8 composition_[valueCapacity]{};
+        u32 compositionLength_ = 0;
+        bool composing_ = false;
     };
 }
