@@ -6,6 +6,7 @@
 
 #if __has_include(<SDL3/SDL.h>)
     #include <SDL3/SDL.h>
+    #include <mol/host/sdl3_gl.h>
     #define CX_HOST_HAS_SDL3 1
 #else
     #define CX_HOST_HAS_SDL3 0
@@ -54,6 +55,7 @@ namespace cx {
         bool initialized = false;
         bool hasPending = false;
         Event pending{};
+        Sdl3GlSurface* glSurface = nullptr;
 #endif
     };
 
@@ -263,6 +265,8 @@ namespace cx {
         }
 
 #if CX_HOST_HAS_SDL3
+        delete impl_->glSurface;
+        impl_->glSurface = nullptr;
         if (impl_->texture) {
             SDL_DestroyTexture(impl_->texture);
         }
@@ -287,6 +291,40 @@ namespace cx {
 #else
         return false;
 #endif
+    }
+
+    bool SDL3Host::enableGl() noexcept {
+#if CX_HOST_HAS_SDL3
+        if (!available()) {
+            return false;
+        }
+        if (impl_->glSurface != nullptr) {
+            return true;
+        }
+
+        int width = 0;
+        int height = 0;
+        SDL_GetWindowSize(impl_->window, &width, &height);
+        auto* surface = new Sdl3GlSurface();
+        if (!surface->initFromWindow(impl_->window, width, height)) {
+            delete surface;
+
+            return false;
+        }
+        impl_->glSurface = surface;
+
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    gl::GlSurface* SDL3Host::glSurface() noexcept {
+        return impl_ != nullptr ? impl_->glSurface : nullptr;
+    }
+
+    bool SDL3Host::glReady() const noexcept {
+        return impl_ != nullptr && impl_->glSurface != nullptr;
     }
 
     Size SDL3Host::size() const noexcept {

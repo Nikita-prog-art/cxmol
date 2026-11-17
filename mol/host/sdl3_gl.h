@@ -24,6 +24,9 @@ namespace cx {
         ~Sdl3GlSurface() noexcept override;
 
         bool init(i32 width, i32 height) noexcept;
+        // Uses an existing SDL window (host-owned; not destroyed here) and its
+        // default framebuffer instead of a private window + FBO.
+        bool initFromWindow(void* window, i32 width, i32 height) noexcept;
         bool valid() const noexcept;
 
         bool makeCurrent() override;
@@ -44,6 +47,7 @@ namespace cx {
     private:
         void* window_ = nullptr;
         void* context_ = nullptr;
+        bool ownsWindow_ = false;
         u32 fbo_ = 0;
         u32 texture_ = 0;
         i32 width_ = 0;
