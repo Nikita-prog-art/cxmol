@@ -95,7 +95,14 @@ if grep -q 'ERR' "$log"; then
     die "test.exe reported ERR"
 fi
 grep -q 'OK:' "$log" || die "test.exe printed no OK summary"
-say "test.exe: $(tail -n 1 "$log" | tr -d '\033' | sed 's/\[[0-9;]*m//g')"
+# The Win32 host tests live in mol/host/win32_ut.cpp and are part of test.exe;
+# a gate that silently lost them (a stale object, a wrong guard) must not pass.
+grep -q 'HostWin32::' "$log" || die "test.exe did not run the HostWin32 suite"
+clean_log=$(tr -d '\033' <"$log" | sed 's/\[[0-9;]*m//g')
+say "test.exe: $(printf '%s\n' "$clean_log" | grep 'OK:' | tail -n 1)"
+printf '%s\n' "$clean_log" | grep '^win32host:' | while IFS= read -r line; do
+    say "test.exe: $line"
+done
 
 if ! counter=$("./$build_dir/app/counter.exe" --headless); then
     die "counter.exe --headless failed"

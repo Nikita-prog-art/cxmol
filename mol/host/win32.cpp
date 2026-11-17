@@ -1,0 +1,1266 @@
+#include <mol/host/win32.h>
+
+#include <mol/time/clock.h>
+
+#include <std/sys/atomic.h>
+
+#if defined(_WIN32)
+
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+
+namespace cx {
+    namespace {
+        // The native target only sees GL 1.1 headers (or none at all), so the
+        // host carries the handful of GL declarations it needs instead of
+        // including <GL/gl.h>. Entry points are resolved at run time through
+        // wglGetProcAddress/opengl32; there is no link-time GL symbol.
+        using GlEnum = unsigned int;
+        using GlUchar = unsigned char;
+
+        constexpr GlEnum glVersionEnum = 0x1F02;
+
+        // WGL_ARB_create_context attributes. Named locally because the mingw
+        // headers do not ship wglext.h either.
+        constexpr int wglContextMajorVersion = 0x2091;
+        constexpr int wglContextMinorVersion = 0x2092;
+        constexpr int wglContextFlags = 0x2094;
+        constexpr int wglContextProfileMask = 0x9126;
+        constexpr int wglContextCoreProfileBit = 0x00000001;
+        constexpr int wglContextForwardCompatibleBit = 0x00000002;
+
+        using GlGetStringFn = GlUchar const*(WINAPI*)(GlEnum);
+
+        // user32 entry points that need a Windows 10 SDK newer than the target
+        // baseline are resolved dynamically, so the .exe still starts when a
+        // symbol is absent and the host can fall back.
+        using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+        using GetDpiForSystemFn = UINT(WINAPI*)();
+        using SetProcessDpiAwarenessContextFn = BOOL(WINAPI*)(HANDLE);
+        using SetProcessDpiAwareFn = BOOL(WINAPI*)();
+        using AdjustWindowRectExForDpiFn = BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, spelled out to keep the
+        // header dependency at _WIN32_WINNT=0x0A00. A cast from an integer to
+        // HANDLE is not a constant expression, so this is a runtime constant.
+        HANDLE const dpiAwarenessPerMonitorV2 = (HANDLE)(LONG_PTR)-4;
+
+        constexpr wchar_t windowClassName[] = L"cxmol.win32.host";
+
+        // How often this process registered the class: 0 before the first host,
+        // then exactly 1. Deliberately never unregistered, so a later host can
+        // always reuse the class (unregistering races with windows still alive).
+        u32 g_classRegistrations = 0;
+
+        // Hosts may be created from several threads (the test runner does
+        // exactly that), so both one-time initialisations below go through
+        // InitOnceExecuteOnce and the registration count is read atomically.
+        INIT_ONCE g_classOnce = INIT_ONCE_STATIC_INIT;
+
+        template <typename Fn>
+        Fn user32Proc(char const* name) noexcept {
+            HMODULE module = GetModuleHandleW(L"user32.dll");
+
+            if (!module) {
+                return nullptr;
+            }
+
+            return reinterpret_cast<Fn>(GetProcAddress(module, name));
+        }
+
+        BOOL CALLBACK dpiAwarenessOnce(PINIT_ONCE, PVOID, PVOID*) noexcept {
+            auto setContext = user32Proc<SetProcessDpiAwarenessContextFn>("SetProcessDpiAwarenessContext");
+
+            if (setContext && setContext(dpiAwarenessPerMonitorV2)) {
+                return TRUE;
+            }
+
+            // Older Windows and a host whose manifest already set awareness:
+            // the system-wide call is the documented fallback.
+            auto setAware = user32Proc<SetProcessDpiAwareFn>("SetProcessDPIAware");
+
+            if (setAware) {
+                setAware();
+            }
+
+            return TRUE;
+        }
+
+        void enableDpiAwareness() noexcept {
+            static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+
+            InitOnceExecuteOnce(&once, &dpiAwarenessOnce, nullptr, nullptr);
+        }
+
+        UINT dpiFromDeviceCaps(HDC dc) noexcept {
+            int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSY) : 0;
+
+            return dpi > 0 ? (UINT)dpi : 96u;
+        }
+
+        UINT systemDpi() noexcept {
+            auto getDpi = user32Proc<GetDpiForSystemFn>("GetDpiForSystem");
+
+            if (getDpi) {
+                UINT dpi = getDpi();
+
+                if (dpi) {
+                    return dpi;
+                }
+            }
+
+            HDC screen = GetDC(nullptr);
+            UINT dpi = dpiFromDeviceCaps(screen);
+
+            if (screen) {
+                ReleaseDC(nullptr, screen);
+            }
+
+            return dpi;
+        }
+
+        UINT windowDpi(HWND hwnd, HDC dc) noexcept {
+            auto getDpi = user32Proc<GetDpiForWindowFn>("GetDpiForWindow");
+
+            if (getDpi) {
+                UINT dpi = getDpi(hwnd);
+
+                if (dpi) {
+                    return dpi;
+                }
+            }
+
+            return dpiFromDeviceCaps(dc);
+        }
+
+        BOOL adjustWindowRect(RECT& rect, DWORD style, DWORD exStyle, UINT dpi) noexcept {
+            auto adjust = user32Proc<AdjustWindowRectExForDpiFn>("AdjustWindowRectExForDpi");
+
+            if (adjust) {
+                return adjust(&rect, style, FALSE, exStyle, dpi);
+            }
+
+            return AdjustWindowRectEx(&rect, style, FALSE, exStyle);
+        }
+
+        int logicalToPixels(f32 value, UINT dpi) noexcept {
+            f32 pixels = value * (f32)dpi / 96.0f + 0.5f;
+
+            if (!(pixels > 1.0f)) {
+                return 1;
+            }
+            if (pixels > 32767.0f) {
+                return 32767;
+            }
+
+            return (int)pixels;
+        }
+
+        Mods modsNow() noexcept {
+            Mods res = Mods::None;
+
+            if (GetKeyState(VK_SHIFT) & 0x8000) {
+                res = res | Mods::Shift;
+            }
+            if (GetKeyState(VK_CONTROL) & 0x8000) {
+                res = res | Mods::Ctrl;
+            }
+            if (GetKeyState(VK_MENU) & 0x8000) {
+                res = res | Mods::Alt;
+            }
+            if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) {
+                res = res | Mods::Super;
+            }
+
+            return res;
+        }
+
+        Key keyFromVirtualKey(WPARAM vk) noexcept {
+            if (vk >= 'A' && vk <= 'Z') {
+                return (Key)((u16)Key::A + (u16)(vk - 'A'));
+            }
+            if (vk >= '0' && vk <= '9') {
+                return (Key)((u16)Key::Digit0 + (u16)(vk - '0'));
+            }
+            if (vk >= VK_F1 && vk <= VK_F12) {
+                return (Key)((u16)Key::F1 + (u16)(vk - VK_F1));
+            }
+
+            switch (vk) {
+                case VK_ESCAPE:
+                    return Key::Escape;
+                case VK_RETURN:
+                    return Key::Enter;
+                case VK_TAB:
+                    return Key::Tab;
+                case VK_BACK:
+                    return Key::Backspace;
+                case VK_SPACE:
+                    return Key::Space;
+                case VK_DELETE:
+                    return Key::Delete;
+                case VK_INSERT:
+                    return Key::Insert;
+                case VK_LEFT:
+                    return Key::Left;
+                case VK_RIGHT:
+                    return Key::Right;
+                case VK_UP:
+                    return Key::Up;
+                case VK_DOWN:
+                    return Key::Down;
+                case VK_HOME:
+                    return Key::Home;
+                case VK_END:
+                    return Key::End;
+                case VK_PRIOR:
+                    return Key::PageUp;
+                case VK_NEXT:
+                    return Key::PageDown;
+                case VK_LSHIFT:
+                    return Key::ShiftLeft;
+                case VK_RSHIFT:
+                    return Key::ShiftRight;
+                case VK_LCONTROL:
+                    return Key::CtrlLeft;
+                case VK_RCONTROL:
+                    return Key::CtrlRight;
+                case VK_LMENU:
+                    return Key::AltLeft;
+                case VK_RMENU:
+                    return Key::AltRight;
+                default:
+                    return Key::Unknown;
+            }
+        }
+
+        MouseButton buttonFromMessage(UINT msg, WPARAM wParam) noexcept {
+            switch (msg) {
+                case WM_LBUTTONDOWN:
+                case WM_LBUTTONUP:
+                    return MouseButton::Left;
+                case WM_MBUTTONDOWN:
+                case WM_MBUTTONUP:
+                    return MouseButton::Middle;
+                case WM_RBUTTONDOWN:
+                case WM_RBUTTONUP:
+                    return MouseButton::Right;
+                case WM_XBUTTONDOWN:
+                case WM_XBUTTONUP:
+                    return HIWORD(wParam) == XBUTTON1 ? MouseButton::X1 : MouseButton::X2;
+                default:
+                    return MouseButton::None;
+            }
+        }
+
+        Point mousePoint(LPARAM lParam, f32 scale) noexcept {
+            auto x = (f32)(i32)(short)LOWORD(lParam);
+            auto y = (f32)(i32)(short)HIWORD(lParam);
+
+            return Point{x / scale, y / scale};
+        }
+
+        void wideTitle(stl::StringView title, wchar_t (&out)[256]) noexcept {
+            out[0] = 0;
+
+            if (title.empty()) {
+                return;
+            }
+
+            int len = MultiByteToWideChar(CP_UTF8, 0, (char const*)title.data(), (int)title.length(), out, 255);
+
+            if (len > 0) {
+                out[len] = 0;
+            }
+        }
+    }
+
+    struct Win32Host::Impl {
+        // Window state.
+        HWND hwnd = nullptr;
+        HDC windowDc = nullptr;
+        UINT dpi = 96;
+        Size logical{1024.0f, 768.0f};
+        Size pixels{1024.0f, 768.0f};
+        bool frameNeeded = true;
+        bool quit = false;
+        bool destroyed = false;
+
+        // One translated event per dispatched message; poll() hands it out and
+        // resumes PeekMessage, so no event queue has to grow here.
+        Event pending{};
+        bool hasPending = false;
+
+        // Retained frame: a top-down 32bpp DIB, so WM_PAINT can repaint the
+        // window without the app handing the canvas over again.
+        HDC memDc = nullptr;
+        HBITMAP dib = nullptr;
+        HGDIOBJ oldBitmap = nullptr;
+        u8* dibBits = nullptr;
+        i32 dibWidth = 0;
+        i32 dibHeight = 0;
+        u64 checksum = 0;
+        u64 presents = 0;
+
+        // WGL state. Entry points are loaded from opengl32 so no GL symbol is
+        // imported at link time.
+        HMODULE glLib = nullptr;
+        void*(WINAPI* wglGetProcAddress)(char const*) = nullptr;
+        BOOL(WINAPI* wglMakeCurrent)(HDC, HGLRC) = nullptr;
+        BOOL(WINAPI* wglDeleteContext)(HGLRC) = nullptr;
+        HGLRC legacyGl = nullptr;
+        HGLRC coreGl = nullptr;
+        bool glTried = false;
+        bool glOk = false;
+        bool glCore = false;
+        char glVersion[256] = {};
+
+        f32 scale() const noexcept;
+        Size logicalFromPixels() const noexcept;
+        void refreshClient();
+        bool resizeToLogical(Size size);
+
+        void emit(Event const& event) noexcept;
+        void emitResize();
+        void blit(HDC dc);
+        void paint();
+        bool ensureDib(i32 width, i32 height);
+        void deleteDib();
+        void copyCanvas(Canvas const& canvas);
+
+        bool createGl();
+        bool makeGlCurrent();
+        void destroyGl();
+        void* proc(char const* name);
+
+        LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+        static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+        static bool ensureClass() noexcept;
+        static BOOL CALLBACK registerClassOnce(PINIT_ONCE, PVOID, PVOID*) noexcept;
+    };
+
+    f32 Win32Host::Impl::scale() const noexcept {
+        return (f32)dpi / 96.0f;
+    }
+
+    Size Win32Host::Impl::logicalFromPixels() const noexcept {
+        f32 value = scale();
+
+        return Size{pixels.w / value, pixels.h / value};
+    }
+
+    void Win32Host::Impl::refreshClient() {
+        if (!hwnd) {
+            return;
+        }
+
+        RECT rect;
+
+        if (!GetClientRect(hwnd, &rect)) {
+            return;
+        }
+
+        pixels = Size{(f32)(rect.right - rect.left), (f32)(rect.bottom - rect.top)};
+        logical = logicalFromPixels();
+    }
+
+    bool Win32Host::Impl::resizeToLogical(Size size) {
+        if (!hwnd || !(size.w > 0.0f) || !(size.h > 0.0f)) {
+            return false;
+        }
+
+        auto style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+        auto exStyle = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        int clientWidth = logicalToPixels(size.w, dpi);
+        int clientHeight = logicalToPixels(size.h, dpi);
+        RECT rect{0, 0, clientWidth, clientHeight};
+
+        if (!adjustWindowRect(rect, style, exStyle, dpi)) {
+            return false;
+        }
+
+        RECT current;
+
+        if (GetClientRect(hwnd, &current) && current.right == clientWidth && current.bottom == clientHeight) {
+            refreshClient();
+            return true;
+        }
+
+        SetWindowPos(hwnd, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        refreshClient();
+
+        return true;
+    }
+
+    void Win32Host::Impl::emit(Event const& event) noexcept {
+        pending = event;
+        hasPending = true;
+    }
+
+    void Win32Host::Impl::emitResize() {
+        Event event;
+
+        event.type = EventType::Resize;
+        event.size = logical;
+        emit(event);
+    }
+
+    void Win32Host::Impl::blit(HDC dc) {
+        if (!dc || !memDc || !dib) {
+            return;
+        }
+
+        RECT rect;
+
+        if (!GetClientRect(hwnd, &rect)) {
+            return;
+        }
+
+        int width = rect.right - rect.left;
+        int height = rect.bottom - rect.top;
+
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+
+        if (dibWidth == width && dibHeight == height) {
+            BitBlt(dc, 0, 0, width, height, memDc, 0, 0, SRCCOPY);
+            return;
+        }
+
+        // The canvas is size() logical pixels; the window is dpiScale() times
+        // larger. Scale only in that case, so the 100% path stays a pure
+        // BitBlt and wave 2 can add partial copies without touching the scale
+        // branch.
+        SetStretchBltMode(dc, COLORONCOLOR);
+        SetBrushOrgEx(dc, 0, 0, nullptr);
+        StretchBlt(dc, 0, 0, width, height, memDc, 0, 0, dibWidth, dibHeight, SRCCOPY);
+    }
+
+    void Win32Host::Impl::paint() {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+
+        if (dc) {
+            if (dib) {
+                blit(dc);
+            } else {
+                RECT rect;
+
+                if (GetClientRect(hwnd, &rect)) {
+                    FillRect(dc, &rect, (HBRUSH)GetStockObject(BLACK_BRUSH));
+                }
+            }
+        }
+
+        EndPaint(hwnd, &ps);
+    }
+
+    bool Win32Host::Impl::ensureDib(i32 width, i32 height) {
+        if (width <= 0 || height <= 0) {
+            return false;
+        }
+
+        if (dib && dibWidth == width && dibHeight == height) {
+            return true;
+        }
+
+        deleteDib();
+
+        if (!windowDc) {
+            return false;
+        }
+
+        BITMAPINFO info{};
+
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height; // top-down: row 0 is the top
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+
+        void* bits = nullptr;
+
+        dib = CreateDIBSection(windowDc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+
+        if (!dib || !bits) {
+            deleteDib();
+            return false;
+        }
+
+        memDc = CreateCompatibleDC(windowDc);
+
+        if (!memDc) {
+            deleteDib();
+            return false;
+        }
+
+        oldBitmap = SelectObject(memDc, dib);
+        dibBits = (u8*)bits;
+        dibWidth = width;
+        dibHeight = height;
+
+        return true;
+    }
+
+    void Win32Host::Impl::deleteDib() {
+        if (memDc) {
+            if (oldBitmap) {
+                SelectObject(memDc, oldBitmap);
+                oldBitmap = nullptr;
+            }
+
+            DeleteDC(memDc);
+            memDc = nullptr;
+        }
+
+        if (dib) {
+            DeleteObject(dib);
+            dib = nullptr;
+        }
+
+        dibBits = nullptr;
+        dibWidth = 0;
+        dibHeight = 0;
+        checksum = 0;
+    }
+
+    void Win32Host::Impl::copyCanvas(Canvas const& canvas) {
+        // A 32bpp BI_RGB DIB stores B,G,R,A, while a Canvas is R,G,B,A.
+        // Swapping here keeps the DIB in the one layout BitBlt understands.
+        constexpr u64 fnvOffset = 14695981039346656037ull;
+        constexpr u64 fnvPrime = 1099511628211ull;
+
+        u64 hash = fnvOffset;
+        i32 width = canvas.width;
+        i32 height = canvas.height;
+
+        for (i32 y = 0; y < height; ++y) {
+            const u8* src = canvas.row(y);
+            u8* dst = dibBits + (size_t)y * (size_t)dibWidth * 4u;
+
+            for (i32 x = 0; x < width; ++x) {
+                u8 r = src[0];
+                u8 g = src[1];
+                u8 b = src[2];
+                u8 a = src[3];
+
+                dst[0] = b;
+                dst[1] = g;
+                dst[2] = r;
+                dst[3] = a;
+                hash = (hash ^ (u64)b) * fnvPrime;
+                hash = (hash ^ (u64)g) * fnvPrime;
+                hash = (hash ^ (u64)r) * fnvPrime;
+                hash = (hash ^ (u64)a) * fnvPrime;
+                src += 4;
+                dst += 4;
+            }
+        }
+
+        checksum = hash;
+    }
+
+    bool Win32Host::Impl::ensureClass() noexcept {
+        InitOnceExecuteOnce(&g_classOnce, &Win32Host::Impl::registerClassOnce, nullptr, nullptr);
+
+        return stdAtomicFetch(&g_classRegistrations, stl::MemoryOrder::Acquire) != 0;
+    }
+
+    BOOL CALLBACK Win32Host::Impl::registerClassOnce(PINIT_ONCE, PVOID, PVOID*) noexcept {
+        WNDCLASSEXW cls{};
+
+        cls.cbSize = sizeof(cls);
+        // CS_OWNDC: one stable DC for the whole window, so the pixel format and
+        // the DIB blits always hit the same device context.
+        cls.style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC;
+        cls.lpfnWndProc = &Win32Host::Impl::wndProc;
+        cls.hInstance = GetModuleHandleW(nullptr);
+        cls.hCursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
+        cls.hbrBackground = nullptr; // present() owns every pixel
+        cls.lpszClassName = windowClassName;
+
+        if (RegisterClassExW(&cls)) {
+            stdAtomicStore(&g_classRegistrations, 1u, stl::MemoryOrder::Release);
+        }
+
+        return TRUE;
+    }
+
+    LRESULT CALLBACK Win32Host::Impl::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        if (msg == WM_NCCREATE) {
+            auto create = (CREATESTRUCTW const*)lParam;
+
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)create->lpCreateParams);
+
+            return TRUE;
+        }
+
+        auto self = (Impl*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+
+        if (!self) {
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+
+        return self->handleMessage(hwnd, msg, wParam, lParam);
+    }
+
+    LRESULT Win32Host::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        switch (msg) {
+            case WM_SIZE: {
+                if (wParam == SIZE_MINIMIZED) {
+                    return 0;
+                }
+
+                i32 width = (i32)LOWORD(lParam);
+                i32 height = (i32)HIWORD(lParam);
+
+                if (width > 0 && height > 0) {
+                    pixels = Size{(f32)width, (f32)height};
+                    logical = logicalFromPixels();
+                    frameNeeded = true;
+                    emitResize();
+                }
+
+                return 0;
+            }
+            case WM_DPICHANGED: {
+                UINT newDpi = HIWORD(wParam) ? (UINT)HIWORD(wParam) : (UINT)LOWORD(wParam);
+
+                if (newDpi) {
+                    dpi = newDpi;
+                }
+
+                // The suggested rectangle is physical; applying it keeps the
+                // window on the new monitor's scale. A synthetic message may
+                // pass lParam = 0 to change only the reported scale.
+                if (lParam) {
+                    auto suggested = (RECT const*)lParam;
+
+                    SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, suggested->right - suggested->left, suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+
+                refreshClient();
+                frameNeeded = true;
+                emitResize();
+
+                return 0;
+            }
+            case WM_PAINT:
+                paint();
+                return 0;
+            case WM_ERASEBKGND:
+                // present()/WM_PAINT cover the whole client area.
+                return 1;
+            case WM_CLOSE:
+                quit = true;
+                emit(Event{EventType::Quit});
+                return 0;
+            case WM_DESTROY:
+                // The window handle stays for teardown: a synthetic WM_DESTROY
+                // does not destroy the real window, and a real one still needs
+                // the subclass data released from the matching DC.
+                quit = true;
+                destroyed = true;
+                emit(Event{EventType::Quit});
+                return 0;
+            case WM_MOUSEMOVE: {
+                Event event;
+
+                event.type = EventType::MouseMove;
+                event.pos = mousePoint(lParam, scale());
+                event.mods = modsNow();
+                emit(event);
+                return 0;
+            }
+            case WM_LBUTTONDOWN:
+            case WM_MBUTTONDOWN:
+            case WM_RBUTTONDOWN:
+            case WM_XBUTTONDOWN: {
+                Event event;
+
+                event.type = EventType::MouseDown;
+                event.pos = mousePoint(lParam, scale());
+                event.button = buttonFromMessage(msg, wParam);
+                event.mods = modsNow();
+                emit(event);
+                return msg == WM_XBUTTONDOWN ? TRUE : 0;
+            }
+            case WM_LBUTTONUP:
+            case WM_MBUTTONUP:
+            case WM_RBUTTONUP:
+            case WM_XBUTTONUP: {
+                Event event;
+
+                event.type = EventType::MouseUp;
+                event.pos = mousePoint(lParam, scale());
+                event.button = buttonFromMessage(msg, wParam);
+                event.mods = modsNow();
+                emit(event);
+                return msg == WM_XBUTTONUP ? TRUE : 0;
+            }
+            case WM_MOUSEWHEEL:
+            case WM_MOUSEHWHEEL: {
+                POINT point{(i32)(short)LOWORD(lParam), (i32)(short)HIWORD(lParam)};
+
+                ScreenToClient(hwnd, &point);
+
+                auto delta = (f32)(i32)(short)HIWORD(wParam) / (f32)WHEEL_DELTA;
+                Event event;
+
+                event.type = EventType::Wheel;
+                event.pos = Point{(f32)point.x / scale(), (f32)point.y / scale()};
+                event.wheel = msg == WM_MOUSEWHEEL ? Point{0.0f, delta} : Point{delta, 0.0f};
+                event.mods = modsNow();
+                emit(event);
+                return 0;
+            }
+            case WM_KEYDOWN:
+            case WM_SYSKEYDOWN: {
+                Event event;
+
+                event.type = EventType::KeyDown;
+                event.key = keyFromVirtualKey(wParam);
+                event.mods = modsNow();
+                emit(event);
+                return 0;
+            }
+            case WM_KEYUP:
+            case WM_SYSKEYUP: {
+                Event event;
+
+                event.type = EventType::KeyUp;
+                event.key = keyFromVirtualKey(wParam);
+                event.mods = modsNow();
+                emit(event);
+                return 0;
+            }
+            case WM_IME_SETCONTEXT:
+            case WM_IME_STARTCOMPOSITION:
+            case WM_IME_COMPOSITION:
+            case WM_IME_ENDCOMPOSITION:
+            case WM_IME_CHAR:
+            case WM_IME_REQUEST:
+            case WM_IME_NOTIFY:
+            case WM_IME_SELECT:
+            case WM_IME_COMPOSITIONFULL:
+            case WM_CHAR:
+            case WM_SYSCHAR:
+                // No text-input event exists in the Host interface, so the IME
+                // is a deterministic stub: consumed here, never forwarded to
+                // DefWindowProc, no composition window and no side effects.
+                return 0;
+            default:
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+    }
+
+    bool Win32Host::Impl::createGl() {
+        if (!hwnd || !windowDc) {
+            return false;
+        }
+
+        glLib = LoadLibraryW(L"opengl32.dll");
+
+        if (!glLib) {
+            return false;
+        }
+
+        auto wglCreateContext = (HGLRC(WINAPI*)(HDC))GetProcAddress(glLib, "wglCreateContext");
+
+        wglMakeCurrent = (BOOL(WINAPI*)(HDC, HGLRC))GetProcAddress(glLib, "wglMakeCurrent");
+        wglDeleteContext = (BOOL(WINAPI*)(HGLRC))GetProcAddress(glLib, "wglDeleteContext");
+        wglGetProcAddress = (void*(WINAPI*)(char const*))GetProcAddress(glLib, "wglGetProcAddress");
+
+        if (!wglCreateContext || !wglMakeCurrent || !wglDeleteContext) {
+            return false;
+        }
+
+        PIXELFORMATDESCRIPTOR format{};
+
+        format.nSize = sizeof(format);
+        format.nVersion = 1;
+        format.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+        format.iPixelType = PFD_TYPE_RGBA;
+        format.cColorBits = 32;
+        format.cAlphaBits = 8;
+        format.cDepthBits = 24;
+        format.cStencilBits = 8;
+        format.iLayerType = PFD_MAIN_PLANE;
+
+        int pixelFormat = ChoosePixelFormat(windowDc, &format);
+
+        if (!pixelFormat || !SetPixelFormat(windowDc, pixelFormat, &format)) {
+            return false;
+        }
+
+        // A legacy context must exist before wglCreateContextAttribsARB can be
+        // resolved on drivers that only export it for a current context.
+        HGLRC legacy = wglCreateContext(windowDc);
+
+        if (!legacy) {
+            return false;
+        }
+
+        if (!wglMakeCurrent(windowDc, legacy)) {
+            wglDeleteContext(legacy);
+            return false;
+        }
+
+        legacyGl = legacy;
+
+        if (wglGetProcAddress) {
+            using CreateAttribsFn = HGLRC(WINAPI*)(HDC, HGLRC, int const*);
+            auto createAttribs = (CreateAttribsFn)wglGetProcAddress("wglCreateContextAttribsARB");
+
+            if (createAttribs) {
+                int const forwardCompatible[] = {
+                    wglContextMajorVersion,
+                    3,
+                    wglContextMinorVersion,
+                    3,
+                    wglContextProfileMask,
+                    wglContextCoreProfileBit,
+                    wglContextFlags,
+                    wglContextForwardCompatibleBit,
+                    0,
+                };
+                int const coreOnly[] = {
+                    wglContextMajorVersion,
+                    3,
+                    wglContextMinorVersion,
+                    3,
+                    wglContextProfileMask,
+                    wglContextCoreProfileBit,
+                    0,
+                };
+                HGLRC core = createAttribs(windowDc, nullptr, forwardCompatible);
+
+                if (!core) {
+                    core = createAttribs(windowDc, nullptr, coreOnly);
+                }
+
+                if (core && wglMakeCurrent(windowDc, core)) {
+                    wglDeleteContext(legacy);
+                    legacyGl = nullptr;
+                    coreGl = core;
+                    glCore = true;
+                } else if (core) {
+                    wglDeleteContext(core);
+                }
+            }
+        }
+
+        glOk = true;
+
+        auto getString = (GlGetStringFn)proc("glGetString");
+
+        if (getString) {
+            auto version = getString(glVersionEnum);
+
+            if (version) {
+                size_t i = 0;
+
+                while (i + 1 < sizeof(glVersion) && version[i]) {
+                    glVersion[i] = (char)version[i];
+                    ++i;
+                }
+
+                glVersion[i] = 0;
+            }
+        }
+
+        return true;
+    }
+
+    void* Win32Host::Impl::proc(char const* name) {
+        if (!name) {
+            return nullptr;
+        }
+
+        if (wglGetProcAddress) {
+            void* address = wglGetProcAddress(name);
+
+            // wglGetProcAddress reports failure as 0, 1, 2, 3 or -1.
+            if (address && address != (void*)1 && address != (void*)2 && address != (void*)3 && address != (void*)-1) {
+                return address;
+            }
+        }
+
+        if (glLib) {
+            FARPROC address = GetProcAddress(glLib, name);
+
+            if (address) {
+                return (void*)address;
+            }
+        }
+
+        return nullptr;
+    }
+
+    bool Win32Host::Impl::makeGlCurrent() {
+        if (!windowDc || !wglMakeCurrent) {
+            return false;
+        }
+
+        HGLRC context = coreGl ? coreGl : legacyGl;
+
+        if (!context) {
+            return false;
+        }
+
+        return wglMakeCurrent(windowDc, context) != FALSE;
+    }
+
+    void Win32Host::Impl::destroyGl() {
+        if (!glLib) {
+            return;
+        }
+
+        if (wglMakeCurrent) {
+            wglMakeCurrent(nullptr, nullptr);
+        }
+
+        if (wglDeleteContext) {
+            if (coreGl) {
+                wglDeleteContext(coreGl);
+                coreGl = nullptr;
+            }
+            if (legacyGl) {
+                wglDeleteContext(legacyGl);
+                legacyGl = nullptr;
+            }
+        }
+
+        glOk = false;
+        glCore = false;
+        wglGetProcAddress = nullptr;
+        wglMakeCurrent = nullptr;
+        wglDeleteContext = nullptr;
+        FreeLibrary(glLib);
+        glLib = nullptr;
+        glVersion[0] = 0;
+    }
+
+    Win32Host::Win32Host(HostConfig const& config) {
+        Size requested = config.size;
+
+        // A zero or negative request would make AdjustWindowRect and the DIB
+        // arithmetic meaningless; fall back to the HostConfig default.
+        if (!(requested.w > 0.0f)) {
+            requested.w = 1024.0f;
+        }
+        if (!(requested.h > 0.0f)) {
+            requested.h = 768.0f;
+        }
+
+        impl_ = new Impl;
+        impl_->logical = requested;
+        impl_->pixels = requested;
+        impl_->dpi = 96;
+
+        enableDpiAwareness();
+
+        HINSTANCE instance = GetModuleHandleW(nullptr);
+
+        if (!Impl::ensureClass()) {
+            return;
+        }
+
+        impl_->dpi = systemDpi();
+
+        int clientWidth = logicalToPixels(requested.w, impl_->dpi);
+        int clientHeight = logicalToPixels(requested.h, impl_->dpi);
+        // WS_OVERLAPPEDWINDOW carries no WS_VISIBLE: the host never shows its
+        // window unless the app asks for it.
+        DWORD style = WS_OVERLAPPEDWINDOW;
+        RECT rect{0, 0, clientWidth, clientHeight};
+
+        if (!adjustWindowRect(rect, style, 0, impl_->dpi)) {
+            return;
+        }
+
+        wchar_t title[256];
+
+        wideTitle(config.title, title);
+
+        HWND hwnd = CreateWindowExW(0, windowClassName, title, style, CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr, instance, impl_);
+
+        if (!hwnd) {
+            return;
+        }
+
+        impl_->hwnd = hwnd;
+        impl_->windowDc = GetDC(hwnd);
+        impl_->dpi = windowDpi(hwnd, impl_->windowDc);
+        // CreateWindow only knows the requested window rectangle; once the
+        // window's real DPI is known, resize so the client area is exactly
+        // config.size logical pixels.
+        impl_->resizeToLogical(requested);
+        impl_->refreshClient();
+        impl_->frameNeeded = true;
+    }
+
+    Win32Host::~Win32Host() {
+        if (!impl_) {
+            return;
+        }
+
+        impl_->destroyGl();
+
+        if (impl_->windowDc) {
+            if (impl_->hwnd) {
+                ReleaseDC(impl_->hwnd, impl_->windowDc);
+            }
+            impl_->windowDc = nullptr;
+        }
+
+        if (impl_->hwnd) {
+            if (IsWindow(impl_->hwnd)) {
+                DestroyWindow(impl_->hwnd);
+            }
+            impl_->hwnd = nullptr;
+        }
+
+        impl_->deleteDib();
+
+        delete impl_;
+        impl_ = nullptr;
+    }
+
+    bool Win32Host::available() const noexcept {
+        return impl_ && impl_->hwnd && !impl_->destroyed;
+    }
+
+    void* Win32Host::windowHandle() const noexcept {
+        return impl_ ? impl_->hwnd : nullptr;
+    }
+
+    Size Win32Host::size() const noexcept {
+        return impl_ ? impl_->logical : Size{};
+    }
+
+    Size Win32Host::pixelSize() const noexcept {
+        return impl_ ? impl_->pixels : Size{};
+    }
+
+    f32 Win32Host::dpiScale() const noexcept {
+        return impl_ ? impl_->scale() : 1.0f;
+    }
+
+    bool Win32Host::poll(Event& event) {
+        if (!impl_) {
+            return false;
+        }
+
+        if (impl_->hasPending) {
+            event = impl_->pending;
+            impl_->hasPending = false;
+            return true;
+        }
+
+        if (!impl_->hwnd || impl_->destroyed) {
+            return false;
+        }
+
+        MSG msg;
+
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                impl_->quit = true;
+                event = Event{};
+                event.type = EventType::Quit;
+                return true;
+            }
+
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+
+            if (impl_->hasPending) {
+                event = impl_->pending;
+                impl_->hasPending = false;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    bool Win32Host::wait(u64 deadlineUs) {
+        if (!impl_) {
+            return false;
+        }
+
+        for (;;) {
+            if (impl_->hasPending) {
+                return true;
+            }
+
+            if (!impl_->hwnd || impl_->destroyed) {
+                return false;
+            }
+
+            MSG msg;
+
+            // Readiness, not delivery: PeekMessage with PM_NOREMOVE leaves the
+            // message queued for poll(), which is what the Host contract asks
+            // for.
+            if (PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE)) {
+                return true;
+            }
+
+            if (deadlineUs == cx::noWaitUs) {
+                return false;
+            }
+
+            DWORD timeout = INFINITE;
+
+            if (deadlineUs != cx::foreverUs) {
+                u64 now = cx::nowUs();
+
+                if (now >= deadlineUs) {
+                    return false;
+                }
+
+                // Round up: a one-millisecond timeout that expired early would
+                // return before the deadline and make a caller spin.
+                u64 left = deadlineUs - now;
+                u64 ms = (left + 999u) / 1000u;
+
+                timeout = ms > 0x7fffffffu ? 0x7fffffffu : (DWORD)ms;
+            }
+
+            // MWMO_INPUTAVAILABLE: a message already seen by an earlier
+            // PeekMessage still counts as input, so wait cannot miss it and
+            // then block for the whole timeout.
+            DWORD res = MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+
+            if (res == WAIT_TIMEOUT || res == WAIT_FAILED) {
+                return false;
+            }
+            // Input is ready: loop, PeekMessage reports it and wait returns
+            // without consuming it.
+        }
+    }
+
+    void Win32Host::present(Canvas const& canvas) {
+        if (!impl_) {
+            return;
+        }
+
+        ++impl_->presents;
+        impl_->frameNeeded = false;
+
+        if (!impl_->hwnd || impl_->destroyed || canvas.empty() || !impl_->ensureDib(canvas.width, canvas.height)) {
+            return;
+        }
+
+        impl_->copyCanvas(canvas);
+
+        if (impl_->windowDc) {
+            impl_->blit(impl_->windowDc);
+        }
+    }
+
+    bool Win32Host::quitRequested() const noexcept {
+        return impl_ && impl_->quit;
+    }
+
+    bool Win32Host::frameNeeded() const noexcept {
+        return impl_ && impl_->frameNeeded;
+    }
+
+    void Win32Host::clearFrameNeeded() noexcept {
+        if (impl_) {
+            impl_->frameNeeded = false;
+        }
+    }
+
+    bool Win32Host::ensureGl() noexcept {
+        if (!impl_ || !impl_->hwnd) {
+            return false;
+        }
+
+        if (!impl_->glTried) {
+            impl_->glTried = true;
+            impl_->glOk = impl_->createGl();
+        }
+
+        if (!impl_->glOk) {
+            return false;
+        }
+
+        return impl_->makeGlCurrent();
+    }
+
+    bool Win32Host::glAvailable() const noexcept {
+        return impl_ && impl_->glOk;
+    }
+
+    bool Win32Host::glCore() const noexcept {
+        return impl_ && impl_->glCore;
+    }
+
+    stl::StringView Win32Host::glVersion() const noexcept {
+        if (!impl_ || !impl_->glOk) {
+            return {};
+        }
+
+        size_t len = 0;
+
+        while (len < sizeof(impl_->glVersion) && impl_->glVersion[len]) {
+            ++len;
+        }
+
+        return stl::StringView((u8 const*)impl_->glVersion, len);
+    }
+
+    void* Win32Host::glProc(char const* name) noexcept {
+        if (!impl_ || !impl_->glOk) {
+            return nullptr;
+        }
+
+        return impl_->proc(name);
+    }
+
+    bool Win32Host::glMakeCurrent() noexcept {
+        return impl_ && impl_->glOk && impl_->makeGlCurrent();
+    }
+
+    void Win32Host::glSwapBuffers() {
+        if (impl_ && impl_->glOk && impl_->windowDc) {
+            SwapBuffers(impl_->windowDc);
+        }
+    }
+
+    u64 Win32Host::presentCount() const noexcept {
+        return impl_ ? impl_->presents : 0;
+    }
+
+    u64 Win32Host::presentedChecksum() const noexcept {
+        return impl_ ? impl_->checksum : 0;
+    }
+
+    Color Win32Host::presentedPixel(i32 x, i32 y) const noexcept {
+        if (!impl_ || !impl_->dibBits || x < 0 || y < 0 || x >= impl_->dibWidth || y >= impl_->dibHeight) {
+            return Color{(u8)0, (u8)0, (u8)0, (u8)0};
+        }
+
+        const u8* pixel = impl_->dibBits + ((size_t)y * (size_t)impl_->dibWidth + (size_t)x) * 4u;
+
+        return Color{pixel[2], pixel[1], pixel[0], pixel[3]};
+    }
+
+    u32 Win32Host::classRegistrationCount() noexcept {
+        return stdAtomicFetch(&g_classRegistrations, stl::MemoryOrder::Acquire);
+    }
+}
+
+#endif
