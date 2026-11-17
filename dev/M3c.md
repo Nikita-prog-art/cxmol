@@ -49,6 +49,11 @@ three separable tracks; gates stay `./dev/accept.sh` → `M0 ACCEPTED` /
   `.exe` created the shared factory, a "DejaVu Sans 16" text format and a text
   layout for "Hi" and read `DWRITE_TEXT_METRICS` (width 15.23, height 21.28,
   1 line) — the API is live under WSL, so the backend plan is sound.
+  Two Windows-only facts learned the hard way: (a) Windows has no "DejaVu Sans"
+  family, so the backend must load the committed TTF; (b) loading that TTF by
+  path from the cross `test.exe` failed (`CreateFontFileReference` on the WSL
+  UNC path) — the Windows backend needs either a Windows-visible font path
+  (`CX_FONT_PATH`) or `CreateCustomFontFileReference` over the embedded bytes.
 - No new dependencies in `build.py` for other platforms; Windows links
   `dwrite`/`d2d1` only in the Windows branch, macOS frameworks only on macOS.
 
