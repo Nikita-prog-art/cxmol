@@ -14,10 +14,13 @@
 //                       --headless and --theme;
 //   ./todo --win32-idle run the headless script through a real hidden Win32
 //                       window (Windows target only) and print one gate line;
+//                       with --gl the frames go through the host's windowed WGL
+//                       surface (renderer=win32+gl);
 //   ./todo --win32-shot=<path>
 //                       present one frame through the Win32 host and write the
 //                       client area as a BMP to the Windows path <path>
-//                       (Windows target only);
+//                       (Windows target only); --gl renders through WGL and
+//                       reads the GL back buffer before SwapBuffers;
 //   ./todo --atspi      serve the arranged scene on the accessibility bus and
 //                       then verify it with a real libatspi client (needs a
 //                       session bus; dev/atspi.sh runs it under dbus-run-session).
@@ -1136,19 +1139,38 @@ namespace {
         }
     }
 
-    // `--win32-idle`: the headless self-check's scripted sequence, driven
-    // through a real (hidden, never activated) Win32Host. Input is posted as
-    // real window messages, every painted frame goes through present(), and
-    // the idle window blocks in Win32Host::wait (MsgWaitForMultipleObjects, so
-    // it pumps messages instead of sleeping) with an empty queue. Exactly one
-    // machine-readable line; any idle frame/action/allocation, a frame outside
-    // the 1..2 budget or a failed scripted assertion exits non-zero.
-    int runWin32Idle() {
+    // `--win32-idle [--gl]`: the headless self-check's scripted sequence,
+    // driven through a real (hidden, never activated) Win32Host. Input is
+    // posted as real window messages, every painted frame goes through
+    // present() (CPU) or GlRenderer::draw + swap (--gl), and the idle window
+    // blocks in Win32Host::wait (MsgWaitForMultipleObjects, so it pumps messages
+    // instead of sleeping) with an empty queue. Exactly one machine-readable
+    // line; any idle frame/action/allocation, a frame outside the 1..2 budget
+    // or a failed scripted assertion exits non-zero.
+    int runWin32Idle(bool useGl) {
         cx::Win32Host host(cx::HostConfig{u8"cxmol todo win32-idle", todoDefaultWindow, 1.0f});
 
         if (!host.available()) {
             fprintf(stderr, "todo: --win32-idle needs a real Win32 window\n");
             return 2;
+        }
+
+        // --gl: the real windowed WGL surface (default framebuffer, SwapBuffers).
+        // The scene stays laid out in logical points; the renderer scales its
+        // viewport to the physical client pixels.
+        cx::gl::GlRenderer glRenderer;
+        bool glReady = false;
+
+        if (useGl) {
+            if (!host.enableGl() || host.glSurface() == nullptr || !glRenderer.init(*host.glSurface())) {
+                fprintf(stderr, "todo: --win32-idle --gl could not create a window GL surface\n");
+                return 2;
+            }
+
+            glRenderer.setTextBackend(&cx::bricksTextBackend());
+            glRenderer.setContentScale(host.dpiScale());
+            glRenderer.resize(static_cast<i32>(host.size().w), static_cast<i32>(host.size().h));
+            glReady = true;
         }
 
         HWND window = static_cast<HWND>(host.windowHandle());
@@ -1170,6 +1192,10 @@ namespace {
                 }
                 if (event.type == cx::EventType::Resize) {
                     frame.resize(event.size);
+                    if (glReady) {
+                        glRenderer.resize(static_cast<i32>(event.size.w), static_cast<i32>(event.size.h));
+                        glRenderer.setContentScale(host.dpiScale());
+                    }
                     root.invalidate();
                     continue;
                 }
@@ -1183,8 +1209,15 @@ namespace {
                 drawList.clear();
 
                 if (root.paint(drawList)) {
-                    cx::rasterize(drawList, frame.canvas, &cx::bricksTextBackend());
-                    host.present(frame.canvas);
+                    if (glReady) {
+                        cx::Damage taken{};
+                        root.takeDamage(taken);
+                        glRenderer.draw(drawList, taken.rects(), taken.count());
+                        host.glSurface()->swap();
+                    } else {
+                        cx::rasterize(drawList, frame.canvas, &cx::bricksTextBackend());
+                        host.present(frame.canvas);
+                    }
                     ++presents;
                 } else {
                     root.frame().run();
@@ -1304,10 +1337,12 @@ namespace {
         const u64 idleFramesBase = root.frame().frames();
         const u64 idleActionsBase = root.frame().actionsRun();
         const u64 idleAllocBase = model.memPool().allocations();
+        const u64 idleGlSwapsBase = host.glSwapCount();
         const bool idleReady = host.wait(cx::nowUs() + selfCheckIdleMicros);
         const u64 idleFrames = root.frame().frames() - idleFramesBase;
         const u64 idleActions = root.frame().actionsRun() - idleActionsBase;
         const u64 idlePoolAllocDelta = model.memPool().allocations() - idleAllocBase;
+        const u64 idleGlSwaps = host.glSwapCount() - idleGlSwapsBase;
 
         const u64 interactionFrames[] = {focusFrames, typeFrames, submitFrames, addFrames, toggleFrames, deleteFrames};
         u64 clickLow = interactionFrames[0];
@@ -1355,6 +1390,7 @@ namespace {
         require(idleFrames == 0u, "idle window ran frames");
         require(idleActions == 0u, "idle window ran actions");
         require(idlePoolAllocDelta == 0u, "idle window allocated from the model pool");
+        require(idleGlSwaps == 0u, "idle window swapped a GL frame");
         require(!host.quitRequested(), "the hidden window was closed");
 
         if (failures != 0u) {
@@ -1362,23 +1398,28 @@ namespace {
         }
 
         printf(
-            "todo win32-idle ok frames=%llu idle_frames=%llu idle_actions=%llu click_frames=%llu..%llu idle_pool_alloc_delta=%llu renderer=win32\n",
+            "todo win32-idle ok frames=%llu idle_frames=%llu idle_actions=%llu click_frames=%llu..%llu idle_pool_alloc_delta=%llu renderer=%s\n",
             static_cast<unsigned long long>(frames),
             static_cast<unsigned long long>(idleFrames),
             static_cast<unsigned long long>(idleActions),
             static_cast<unsigned long long>(clickLow),
             static_cast<unsigned long long>(clickHigh),
-            static_cast<unsigned long long>(idlePoolAllocDelta)
+            static_cast<unsigned long long>(idlePoolAllocDelta),
+            glReady ? "win32+gl" : "win32"
         );
 
         return 0;
     }
 
-    // `--win32-shot=<path>`: one real frame through the Win32 present path,
-    // then a GDI BitBlt of the client area into a 32-bit DIB, written as a
-    // self-contained 24-bit BMP. The window is shown with SW_SHOWNOACTIVATE
-    // (never activated) so the compositor and the window DC hold the frame.
-    int runWin32Shot(stl::StringView path) {
+    // `--win32-shot=<path> [--gl]`: one real frame through the Win32 present
+    // path, then a 24-bit BMP of the client area. The CPU path (the default)
+    // reads the window DC or the retained DIB and writes it unchanged. With
+    // --gl the frame is drawn through the windowed WGL surface (default
+    // framebuffer 0) and read back with glReadPixels from the back buffer
+    // before SwapBuffers: a windowed GL surface is not reliably GDI-readable.
+    // The BMP and the gate line have the same shape; the GL run appends
+    // `renderer=win32+gl` and reports capture=backbuffer.
+    int runWin32Shot(stl::StringView path, bool useGl) {
         if (path.empty()) {
             fprintf(stderr, "todo: --win32-shot needs a Windows path (--win32-shot=C:\\...)\n");
             return 2;
@@ -1411,6 +1452,85 @@ namespace {
         cx::ViewRoot& root = scene.viewRoot();
 
         root.invalidate();
+
+        if (useGl) {
+            cx::gl::GlRenderer renderer;
+
+            if (!host.enableGl() || host.glSurface() == nullptr || !renderer.init(*host.glSurface())) {
+                fprintf(stderr, "todo: --win32-shot --gl could not create a window GL surface\n");
+                return 2;
+            }
+
+            renderer.setTextBackend(&cx::bricksTextBackend());
+            // Logical scene coordinates, physical client pixels.
+            const cx::Size logical = host.size();
+
+            renderer.resize(static_cast<i32>(logical.w), static_cast<i32>(logical.h));
+            renderer.setContentScale(host.dpiScale());
+
+            if (!root.paint(drawList)) {
+                fprintf(stderr, "todo: --win32-shot could not paint a frame\n");
+                return 1;
+            }
+
+            renderer.draw(drawList);
+
+            stl::Buffer rgba;
+
+            if (!host.readGlPixels(rgba)) {
+                fprintf(stderr, "todo: --win32-shot --gl could not read the GL back buffer\n");
+                return 1;
+            }
+
+            const cx::Size pixelSize = host.pixelSize();
+            const i32 width = static_cast<i32>(pixelSize.w + 0.5f);
+            const i32 height = static_cast<i32>(pixelSize.h + 0.5f);
+
+            if (width <= 0 || height <= 0) {
+                fprintf(stderr, "todo: --win32-shot --gl read an empty client area\n");
+                return 1;
+            }
+
+            const cx::Canvas canvas{width, height, width * 4, static_cast<u8*>(rgba.mutData())};
+            const u8* first = canvas.row(0);
+            u64 nonblank = 0;
+
+            for (i32 y = 0; y < canvas.height; ++y) {
+                const u8* row = canvas.row(y);
+
+                for (i32 x = 0; x < canvas.width; ++x) {
+                    const u8* pixel = row + static_cast<size_t>(x) * 4u;
+
+                    if (pixel[0] != first[0] || pixel[1] != first[1] || pixel[2] != first[2]) {
+                        ++nonblank;
+                    }
+                }
+            }
+
+            if (nonblank == 0u) {
+                fprintf(stderr, "todo: --win32-shot --gl captured a blank GL frame\n");
+                return 1;
+            }
+
+            if (!cx::Win32Host::writeBmp(path, canvas)) {
+                fprintf(stderr, "todo: --win32-shot could not write %.*s (use a Windows path, e.g. %%TEMP%%)\n", static_cast<int>(path.length()), reinterpret_cast<char const*>(path.data()));
+                return 1;
+            }
+
+            printf(
+                "todo win32-shot ok path=%.*s width=%d height=%d nonblank=%llu capture=backbuffer renderer=win32+gl\n",
+                static_cast<int>(path.length()),
+                reinterpret_cast<char const*>(path.data()),
+                width,
+                height,
+                static_cast<unsigned long long>(nonblank)
+            );
+
+            // The frame was read from the back buffer, so swap only now.
+            host.glSurface()->swap();
+
+            return 0;
+        }
 
         if (!root.paint(drawList)) {
             fprintf(stderr, "todo: --win32-shot could not paint a frame\n");
@@ -1506,20 +1626,17 @@ namespace {
         bool glReady = false;
 
         if (useGl) {
-#if defined(_WIN32)
-            // The Win32 host owns a WGL context for the offscreen Win32GlSurface
-            // (--compare/--bench4k) but does not lend a window gl::GlSurface
-            // yet, so the interactive window keeps the CPU present path.
-            fprintf(stderr, "todo: --gl has no window GL surface on the Win32 host; using the CPU path\n");
-#else
-            if (!host.enableGl() || !host.glSurface() || !glRenderer.init(*host.glSurface())) {
-                fprintf(stderr, "todo: --gl needs a GL context on this host\n");
-                return 2;
+            // Both window hosts lend an interactive surface: SDL3 on Linux and
+            // the Win32 host's WGL surface on the Windows target. A host
+            // without GL keeps the CPU present path instead of failing.
+            if (!host.enableGl() || host.glSurface() == nullptr || !glRenderer.init(*host.glSurface())) {
+                fprintf(stderr, "todo: --gl has no window GL surface on this host; using the CPU path\n");
+            } else {
+                glRenderer.setTextBackend(&cx::bricksTextBackend());
+                glRenderer.resize(static_cast<i32>(host.size().w), static_cast<i32>(host.size().h));
+                glRenderer.setContentScale(host.dpiScale());
+                glReady = true;
             }
-
-            glRenderer.setTextBackend(&cx::bricksTextBackend());
-            glReady = true;
-#endif
         }
 
         resizeCanvas(host.size());
@@ -1538,6 +1655,7 @@ namespace {
                     resizeCanvas(event.size);
                     if (glReady) {
                         glRenderer.resize(static_cast<i32>(event.size.w), static_cast<i32>(event.size.h));
+                        glRenderer.setContentScale(host.dpiScale());
                     }
                     scene.arrange(event.size);
                     root.invalidate();
@@ -1744,11 +1862,11 @@ int main(int argc, char** argv) {
 
 #if defined(_WIN32)
     if (win32Idle) {
-        return runWin32Idle();
+        return runWin32Idle(gl);
     }
 
     if (win32Shot) {
-        return runWin32Shot(win32ShotPath);
+        return runWin32Shot(win32ShotPath, gl);
     }
 #else
     if (win32Idle || win32Shot) {

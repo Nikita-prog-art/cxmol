@@ -297,6 +297,67 @@ fi
 say "win32-shot (dwrite): $dwrite_copy (${dwrite_size} bytes, $dwrite_dims)"
 cmd.exe /c rmdir /s /q "$shot_dir" >/dev/null 2>&1 || true
 
+# M5a: the interactive Win32+GL path. The same hidden, never-activated window,
+# now through the host's windowed WGL surface (default framebuffer, SwapBuffers)
+# plus the GlRenderer: the scripted sequence must render through GL and swap,
+# while the idle window stays at zero frames/actions/allocations/swaps; the shot
+# renders through GL and reads the frame back with glReadPixels from the back
+# buffer before SwapBuffers (a windowed GL surface is not reliably
+# GDI-readable). This block only adds checks; it is independent of the gates
+# above and keeps its own Windows temp dir.
+gl_idle_log=.tmp/win32-gl-idle.log
+if ! gl_idle=$("./$build_dir/app/todo.exe" --gl --win32-idle 2>"$gl_idle_log"); then
+    cat "$gl_idle_log" >&2
+    die "todo.exe --gl --win32-idle failed"
+fi
+say "todo.exe (gl): $gl_idle"
+printf '%s\n' "$gl_idle" | grep -q '^todo win32-idle ok ' || die "todo.exe --gl --win32-idle printed no gate line"
+printf '%s\n' "$gl_idle" | grep -q 'renderer=win32+gl' || die "todo.exe --gl --win32-idle did not render through win32+gl"
+printf '%s\n' "$gl_idle" | grep -q 'idle_frames=0' || die "todo.exe --gl --win32-idle ran idle frames"
+printf '%s\n' "$gl_idle" | grep -q 'idle_actions=0' || die "todo.exe --gl --win32-idle ran idle actions"
+printf '%s\n' "$gl_idle" | grep -q 'idle_pool_alloc_delta=0' || die "todo.exe --gl --win32-idle allocated while idle"
+gl_click_range=$(printf '%s\n' "$gl_idle" | sed -n 's/.* click_frames=\([0-9][0-9]*\)\.\.\([0-9][0-9]*\) .*/\1 \2/p')
+[ -n "$gl_click_range" ] || die "todo.exe --gl --win32-idle printed no click_frames range"
+# shellcheck disable=SC2086
+set -- $gl_click_range
+[ "$1" -ge 1 ] && [ "$2" -le 2 ] && [ "$1" -le "$2" ] || die "todo.exe --gl --win32-idle reported interaction frames outside 1..2 ($1..$2)"
+if grep -q 'using the CPU path' "$gl_idle_log"; then
+    die "todo.exe --gl --win32-idle fell back to the CPU present path"
+fi
+
+gl_shot_dir="$win_tmp\\cxmol-gl-$$"
+cmd.exe /c mkdir "$gl_shot_dir" >/dev/null 2>&1 || die "could not create the Windows temp dir $gl_shot_dir"
+gl_shot_win="$gl_shot_dir\\todo-shot-gl.bmp"
+gl_shot_log=.tmp/win32-gl-shot.log
+if ! gl_shot=$("./$build_dir/app/todo.exe" --gl --win32-shot="$gl_shot_win" 2>"$gl_shot_log"); then
+    cat "$gl_shot_log" >&2
+    die "todo.exe --gl --win32-shot failed"
+fi
+say "todo.exe (gl): $gl_shot"
+printf '%s\n' "$gl_shot" | grep -q '^todo win32-shot ok path=' || die "todo.exe --gl --win32-shot printed no gate line"
+printf '%s\n' "$gl_shot" | grep -q 'renderer=win32+gl' || die "todo.exe --gl --win32-shot did not render through win32+gl"
+gl_shot_path=$(printf '%s\n' "$gl_shot" | sed -n 's/.* path=\([^ ]*\) width=.*/\1/p')
+gl_shot_dims=$(printf '%s\n' "$gl_shot" | sed -n 's/.* width=\([0-9][0-9]*\) height=\([0-9][0-9]*\) nonblank=\([0-9][0-9]*\).*/\1 \2 \3/p')
+[ -n "$gl_shot_path" ] && [ -n "$gl_shot_dims" ] || die "todo.exe --gl --win32-shot printed no path/dimensions"
+case "$gl_shot_path" in
+    [A-Za-z]:\\*) ;;
+    *) die "todo.exe --gl --win32-shot reported a non-Windows path: $gl_shot_path" ;;
+esac
+# shellcheck disable=SC2086
+set -- $gl_shot_dims
+[ "$1" -gt 0 ] && [ "$2" -gt 0 ] && [ "$3" -gt 0 ] || die "todo.exe --gl --win32-shot reported an empty or blank capture"
+gl_drive=$(printf '%s' "$gl_shot_path" | cut -c1 | tr 'A-Z' 'a-z')
+gl_tail=$(printf '%s' "$gl_shot_path" | cut -c3- | tr '\\' '/')
+gl_src="/mnt/$gl_drive$gl_tail"
+[ -f "$gl_src" ] || die "the GL BMP is not visible from WSL: $gl_src"
+gl_copy=.tmp/win32-shot-gl.bmp
+cp "$gl_src" "$gl_copy" || die "could not copy $gl_src into $gl_copy"
+[ "$(dd if="$gl_copy" bs=1 count=2 2>/dev/null)" = "BM" ] || die "$gl_copy is not a BMP (missing BM header)"
+gl_size=$(wc -c <"$gl_copy")
+[ "$gl_size" -gt 1000 ] || die "$gl_copy is implausibly small ($gl_size bytes)"
+say "win32-shot (gl): $gl_copy (${gl_size} bytes, ${1}x${2} nonblank=${3})"
+cmd.exe /c rmdir /s /q "$gl_shot_dir" >/dev/null 2>&1 || true
+
 if [ -x "./$build_dir/app/hello.exe" ]; then
     if ! hello=$("./$build_dir/app/hello.exe"); then
         die "hello.exe failed"
