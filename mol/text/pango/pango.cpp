@@ -158,11 +158,42 @@ namespace cx {
     }
 
     bool PangoTextBackend::match(stl::StringView family) const noexcept {
-        if (family.length() == 0) {
-            return true;
+        if (!valid() || family.length() == 0) {
+            return valid();
         }
 
-        return true;
+        // Only the family this backend actually loads: claiming every name would
+        // silently shadow another backend in a chain.
+        const char* known[] = {"sans", "pango", "dejavu", "dejavu sans", "dejavusans"};
+
+        for (const char* name : known) {
+            size_t nameLength = 0;
+
+            while (name[nameLength] != '\0') {
+                ++nameLength;
+            }
+
+            const stl::StringView candidate(reinterpret_cast<const u8*>(name), nameLength);
+            if (family.length() == candidate.length()) {
+                bool equal = true;
+                for (size_t i = 0; i < family.length(); ++i) {
+                    u8 a = static_cast<u8>(family[i]);
+                    u8 b = static_cast<u8>(candidate[i]);
+                    if (a >= u8'A' && a <= u8'Z') {
+                        a = static_cast<u8>(a - u8'A' + u8'a');
+                    }
+                    if (a != b) {
+                        equal = false;
+                        break;
+                    }
+                }
+                if (equal) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     ShapedText PangoTextBackend::shape(stl::StringView text, TextStyle style, Glyph* glyphs, size_t capacity) const noexcept {

@@ -29,6 +29,20 @@ STD_TEST_SUITE(TextPango) {
         STD_INSIST(backend.valid() == backend.available());
     }
 
+    STD_TEST(MatchClaimsOnlyItsOwnFamilies) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        STD_INSIST(backend.match(u8""));
+        STD_INSIST(backend.match(u8"sans"));
+        STD_INSIST(backend.match(u8"DejaVu Sans"));
+        STD_INSIST(!backend.match(u8"monospace"));
+        STD_INSIST(!backend.match(u8"Comic Sans"));
+    }
+
     STD_TEST(MetricsGrowWithSize) {
         cx::PangoTextBackend backend;
 
