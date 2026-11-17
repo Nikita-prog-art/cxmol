@@ -8,11 +8,15 @@ display list. No CSS, no runtime DOM, no golden screenshots: layout and paint
 are verified by invariants, display-list dumps, frame/allocation counters and a
 1440p benchmark.
 
-Status: **M3 wave 1** — M2 plus the product layer: native shaping through Pango
+Status: **M3** — M2 plus the product layer: native shaping through Pango
 (`todo --text=pango`), a runtime inspector (`todo --inspector`), typed
-light/dark theme tokens (`--theme=`), and localized labels generated from
-`loc/<locale>.json` (`cx::setLocale/tr`). Windows cross suite is green, and the
-4K/compare gates keep their M2 numbers.
+light/dark theme tokens (`--theme=`), localized labels from `loc/<locale>.json`
+(`cx::setLocale/tr`), IME composition on text fields, an accessibility mirror
+(`todo --a11y`), interactive GL with an idle proof (`--gl`, `--gl-idle`), and
+`EmbedHost` for Qt/GTK-style embedding. Windows cross suite is green
+(268 tests), and the 4K/compare gates keep their M2 numbers. Remaining M3
+backlog: Win32 `WM_IME_*` mapping, UIA/AT-SPI adapters, DirectWrite/CoreText
+backends, Qt6/GTK4 adapters, Pango shaping cache.
 
 ## Requirements
 
