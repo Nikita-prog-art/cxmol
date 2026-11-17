@@ -141,6 +141,7 @@ grep -q 'OK:' "$log" || die "test.exe printed no OK summary"
 # The Win32 host tests live in mol/host/win32_ut.cpp and are part of test.exe;
 # a gate that silently lost them (a stale object, a wrong guard) must not pass.
 grep -q 'HostWin32::' "$log" || die "test.exe did not run the HostWin32 suite"
+grep -q 'HostWin32Uia::' "$log" || die "test.exe did not run the HostWin32Uia suite"
 # The DirectWrite suite is the only place the Windows text backend is exercised;
 # a gate that silently skipped it must not pass.
 grep -q 'TextDWrite::' "$log" || die "test.exe did not run the TextDWrite suite"

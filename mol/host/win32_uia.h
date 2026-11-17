@@ -1,0 +1,56 @@
+#pragma once
+
+// UI Automation adapter hooks for the Win32 host.
+//
+// The provider itself lives in win32_uia.cpp and is compiled only when the
+// toolchain has <uiautomation.h>/<uiautomationcore.h>; the class is opaque here
+// so mol/host/win32.cpp never includes the COM headers. A provider serves one
+// host window and one published snapshot (mol/a11y/snapshot.h); the app thread
+// republishes it after a tree change and drains queued accessible actions
+// (IInvokeProvider::Invoke) on its own loop, exactly like the AT-SPI adapter.
+
+#include <mol/paint/geom.h>
+
+#include <std/sys/types.h>
+
+namespace cx {
+    class View;
+
+#if defined(_WIN32)
+    class Win32UiaProvider;
+
+    // True when the build has the UI Automation headers, i.e. when the provider
+    // is compiled in. False keeps enableUia() a no-op instead of failing.
+    bool win32UiaAvailable() noexcept;
+
+    // Creates the provider for `hwnd` and publishes `root`. The returned object
+    // is owned by the caller (release it with win32UiaDestroy).
+    Win32UiaProvider* win32UiaCreate(View const& root, void* hwnd, f32 dpiScale) noexcept;
+
+    // Drops the caller's reference; the provider (and its node objects) stay
+    // alive while a UI Automation client still holds a reference. Safe to call
+    // with nullptr.
+    void win32UiaDestroy(Win32UiaProvider* provider) noexcept;
+
+    // App thread: rebuilds the published snapshot from `root`. Node objects are
+    // index-bound and read the new snapshot in place, so UIA elements a client
+    // already holds keep working; elements for nodes that disappeared answer
+    // UIA_E_ELEMENTNOTAVAILABLE.
+    void win32UiaPublish(Win32UiaProvider* provider, View const& root, f32 dpiScale) noexcept;
+
+    // App thread: one queued IInvokeProvider::Invoke target, or null. The caller
+    // validates the view against its live tree before acting.
+    View const* win32UiaTakeAction(Win32UiaProvider* provider) noexcept;
+
+    // Borrowed IRawElementProviderSimple* for the root node, as void* so this
+    // header stays free of the COM headers. Null without a snapshot. Test and
+    // diagnostic hook for the direct-provider path.
+    void* win32UiaRootProvider(Win32UiaProvider* provider) noexcept;
+
+    // WM_GETOBJECT: handles UiaRootObjectId and returns true with `result` set to
+    // the LRESULT for the window procedure (UiaReturnRawElementProvider). Returns
+    // false for every other object id, so win32.cpp can fall through to
+    // DefWindowProc.
+    bool win32UiaHandleGetObject(Win32UiaProvider* provider, void* hwnd, u64 wParam, i64 lParam, i64& result) noexcept;
+#endif
+}
