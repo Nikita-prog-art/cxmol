@@ -441,3 +441,149 @@ STD_TEST_SUITE(TextStub) {
         STD_INSIST(countBytes(mask, sizeof(mask), static_cast<u8>(0xAA)) == sizeof(mask));
     }
 }
+
+// M5c: paragraph direction and editing-cluster boundaries. These helpers are
+// what the Pango backend uses for its paragraph direction and what String uses
+// for caret movement, so they are tested independently of any backend.
+STD_TEST_SUITE(TextDirection) {
+    STD_TEST(EmptyAndNeutralTextIsNeutral) {
+        STD_INSIST(cx::textDirection(u8"") == cx::TextDirection::Neutral);
+        STD_INSIST(cx::textDirection(u8"42") == cx::TextDirection::Neutral);
+        STD_INSIST(cx::textDirection(u8"  !? ...") == cx::TextDirection::Neutral);
+        STD_INSIST(cx::textDirection(u8"\u00AB\u00BB") == cx::TextDirection::Neutral);
+        STD_INSIST(cx::textDirection(u8"\U0001F600") == cx::TextDirection::Neutral);
+    }
+
+    STD_TEST(FirstStrongCharacterDecidesTheBaseDirection) {
+        STD_INSIST(cx::textDirection(u8"Hello") == cx::TextDirection::Ltr);
+        STD_INSIST(cx::textDirection(u8"caf\u00E9") == cx::TextDirection::Ltr);
+        STD_INSIST(cx::textDirection(u8"\u03B1\u03B2\u03B3") == cx::TextDirection::Ltr);
+        STD_INSIST(cx::textDirection(u8"\u043C\u0438\u0440") == cx::TextDirection::Ltr);
+        STD_INSIST(cx::textDirection(u8"\u6F22\u5B57") == cx::TextDirection::Ltr);
+
+        STD_INSIST(cx::textDirection(u8"\u05E9\u05DC\u05D5\u05DD") == cx::TextDirection::Rtl);
+        STD_INSIST(cx::textDirection(u8"\u0633\u0644\u0627\u0645") == cx::TextDirection::Rtl);
+        STD_INSIST(cx::textDirection(u8"\u05E9\u05B8\u05DC\u05D5\u05DD") == cx::TextDirection::Rtl);
+
+        // Leading neutrals are skipped, so punctuation before the first letter
+        // does not fix the direction.
+        STD_INSIST(cx::textDirection(u8"\u00AB\u05E9\u05DC\u05D5\u05DD\u00BB") == cx::TextDirection::Rtl);
+        STD_INSIST(cx::textDirection(u8"42 \u05E9\u05DC\u05D5\u05DD") == cx::TextDirection::Rtl);
+        STD_INSIST(cx::textDirection(u8"42 abc") == cx::TextDirection::Ltr);
+
+        // The direct paragraph marks are strong by definition.
+        STD_INSIST(cx::textDirection(u8"\u200F") == cx::TextDirection::Rtl);
+        STD_INSIST(cx::textDirection(u8"\u200E") == cx::TextDirection::Ltr);
+        STD_INSIST(cx::textDirection(u8"\u200Fabc") == cx::TextDirection::Rtl);
+        STD_INSIST(cx::textDirection(u8"\u200E\u05E9") == cx::TextDirection::Ltr);
+
+        // Whichever strong character comes first wins.
+        STD_INSIST(cx::textDirection(u8"abc \u05E9\u05DC\u05D5\u05DD") == cx::TextDirection::Ltr);
+        STD_INSIST(cx::textDirection(u8"\u05E9\u05DC\u05D5\u05DD abc") == cx::TextDirection::Rtl);
+    }
+
+    STD_TEST(AsciiAndUtf8ClusterBoundaries) {
+        const StringView ascii = u8"abc";
+
+        STD_INSIST(cx::nextClusterBoundary(ascii, 0) == 1);
+        STD_INSIST(cx::nextClusterBoundary(ascii, 2) == 3);
+        STD_INSIST(cx::nextClusterBoundary(ascii, 3) == 3);
+        STD_INSIST(cx::nextClusterBoundary(ascii, 100) == 3);
+        STD_INSIST(cx::prevClusterBoundary(ascii, 3) == 2);
+        STD_INSIST(cx::prevClusterBoundary(ascii, 1) == 0);
+        STD_INSIST(cx::prevClusterBoundary(ascii, 0) == 0);
+        STD_INSIST(cx::prevClusterBoundary(ascii, 100) == 2);
+
+        // "éß漢": 7 bytes with code point starts 0, 2, 4. No boundary ever
+        // lands inside a sequence.
+        const StringView utf8 = u8"\u00E9\u00DF\u6F22";
+
+        STD_INSIST(utf8.length() == 7);
+        STD_INSIST(cx::nextClusterBoundary(utf8, 0) == 2);
+        STD_INSIST(cx::nextClusterBoundary(utf8, 1) == 2);
+        STD_INSIST(cx::nextClusterBoundary(utf8, 2) == 4);
+        STD_INSIST(cx::nextClusterBoundary(utf8, 3) == 4);
+        STD_INSIST(cx::nextClusterBoundary(utf8, 4) == 7);
+        // From inside a sequence the next byte is the next one-byte malformed
+        // cluster (an offset inside a code point is never a caret position).
+        STD_INSIST(cx::nextClusterBoundary(utf8, 5) == 6);
+        STD_INSIST(cx::nextClusterBoundary(utf8, 6) == 7);
+        STD_INSIST(cx::prevClusterBoundary(utf8, 7) == 4);
+        STD_INSIST(cx::prevClusterBoundary(utf8, 6) == 4);
+        STD_INSIST(cx::prevClusterBoundary(utf8, 5) == 4);
+        STD_INSIST(cx::prevClusterBoundary(utf8, 4) == 2);
+        STD_INSIST(cx::prevClusterBoundary(utf8, 3) == 2);
+        STD_INSIST(cx::prevClusterBoundary(utf8, 2) == 0);
+        STD_INSIST(cx::prevClusterBoundary(utf8, 1) == 0);
+
+        STD_INSIST(cx::nextClusterBoundary(u8"", 0) == 0);
+        STD_INSIST(cx::prevClusterBoundary(u8"", 0) == 0);
+    }
+
+    STD_TEST(CombiningMarksStayInTheirBaseCluster) {
+        // "e" + U+0301 + "x": the boundary after the base swallows the mark.
+        const StringView latin = u8"e\u0301x";
+
+        STD_INSIST(latin.length() == 4);
+        STD_INSIST(cx::nextClusterBoundary(latin, 0) == 3);
+        STD_INSIST(cx::nextClusterBoundary(latin, 1) == 3);
+        STD_INSIST(cx::nextClusterBoundary(latin, 2) == 3);
+        STD_INSIST(cx::nextClusterBoundary(latin, 3) == 4);
+        STD_INSIST(cx::prevClusterBoundary(latin, 4) == 3);
+        STD_INSIST(cx::prevClusterBoundary(latin, 3) == 0);
+        STD_INSIST(cx::prevClusterBoundary(latin, 2) == 0);
+
+        // Hebrew shin + qamats: one editing cluster, two code points.
+        const StringView hebrew = u8"\u05E9\u05B8";
+
+        STD_INSIST(hebrew.length() == 4);
+        STD_INSIST(cx::nextClusterBoundary(hebrew, 0) == 4);
+        STD_INSIST(cx::prevClusterBoundary(hebrew, 4) == 0);
+    }
+
+    STD_TEST(BoundariesNeverSplitMalformedUtf8) {
+        // 0xC3 0x28 is a truncated two-byte sequence: each byte is its own
+        // one-byte code point, exactly like the mol/text decoders.
+        static const u8 bytes[] = {static_cast<u8>(0xC3), static_cast<u8>(0x28)};
+        const StringView malformed(bytes, sizeof(bytes));
+
+        STD_INSIST(malformed.length() == 2);
+        STD_INSIST(cx::nextClusterBoundary(malformed, 0) == 1);
+        STD_INSIST(cx::nextClusterBoundary(malformed, 1) == 2);
+        STD_INSIST(cx::prevClusterBoundary(malformed, 2) == 1);
+        STD_INSIST(cx::prevClusterBoundary(malformed, 1) == 0);
+    }
+
+    STD_TEST(BreakLinesKeepsRtlCodePointsWhole) {
+        // Two Hebrew words. The stub advances 8 px per code point, so maxWidth
+        // 20 splits each 4-code-point word into two 2-code-point lines: the
+        // ASCII-space rule and the code-point split boundary are unchanged by
+        // the RTL script, and no span boundary lands inside a UTF-8 sequence.
+        const StringView rtl = u8"\u05E9\u05DC\u05D5\u05DD \u05E9\u05DC\u05D5\u05DD";
+        cx::LineSpan spans[8];
+        const cx::LineLayout layout = backend.breakLines(rtl, style, 20.0f, spans, 8);
+
+        STD_INSIST(layout.count == 4);
+        STD_INSIST(layout.stored == 4);
+        STD_INSIST(!layout.truncated);
+        STD_INSIST(layout.height == 4.0f * cx::stubTextMetrics.lineHeight);
+
+        const cx::LineSpan expected[4] = {{0, 4}, {4, 8}, {9, 13}, {13, 17}};
+
+        for (size_t i = 0; i < 4; ++i) {
+            STD_INSIST(spans[i].begin == expected[i].begin);
+            STD_INSIST(spans[i].end == expected[i].end);
+            STD_INSIST((rtl[spans[i].begin] & 0xC0u) != 0x80u);
+            STD_INSIST(spans[i].end == rtl.length() || (rtl[spans[i].end] & 0xC0u) != 0x80u);
+        }
+
+        // Deterministic across calls, and LTR wrapping is untouched.
+        cx::LineSpan again[8];
+        const cx::LineLayout repeat = backend.breakLines(rtl, style, 20.0f, again, 8);
+
+        STD_INSIST(repeat.count == layout.count && repeat.height == layout.height);
+        for (size_t i = 0; i < 4; ++i) {
+            STD_INSIST(again[i].begin == spans[i].begin && again[i].end == spans[i].end);
+        }
+    }
+}

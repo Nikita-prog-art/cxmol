@@ -19,10 +19,12 @@ namespace cx {
         // footprint is a compile-time constant and the hit path allocates
         // nothing. The key holds the exact UTF-8 bytes (up to shapeKeyBytes),
         // so matching is exact and a hash collision can never serve a wrong
-        // shape; text longer than the key is not shape-cached.
-        constexpr u32 shapeCacheCapacity = 128;
-        constexpr size_t shapeKeyBytes = 128;
-        constexpr u32 shapeGlyphSlots = 128;
+        // shape; text longer than the key is not shape-cached. M5c raised the
+        // key from 128 to 512 bytes so longer RTL/CJK lines stay cached and
+        // halved the entry count to keep the fixed footprint bounded.
+        constexpr u32 shapeCacheCapacity = 64;
+        constexpr size_t shapeKeyBytes = 512;
+        constexpr u32 shapeGlyphSlots = 512;
         constexpr u32 metricsCacheCapacity = 8;
 
         // A cached key is at most shapeKeyBytes bytes, so it can never carry
@@ -439,8 +441,25 @@ namespace cx {
             pango_font_metrics_unref(fontMetrics);
         }
 
+        // Paragraph direction comes from the first strong character: a pure RTL
+        // line gets an RTL paragraph level, neutral text (digits, punctuation,
+        // spaces) keeps the historical LTR default. Pango then assigns the
+        // per-run levels of the Unicode bidi algorithm.
+        const TextDirection baseDirection = textDirection(text);
+
+        pango_context_set_base_dir(impl_->context, baseDirection == TextDirection::Rtl ? PANGO_DIRECTION_RTL : PANGO_DIRECTION_LTR);
+
         impl_->noteAllocation(); // item list and its PangoItems
         GList* items = pango_itemize(impl_->context, reinterpret_cast<const char*>(text.data()), 0, static_cast<int>(text.length()), nullptr, nullptr);
+
+        // Itemization returns items in logical order; pango_reorder_items turns
+        // them into visual order using the levels above (it takes ownership of
+        // the logical list). Laying the reordered items left to right with a
+        // growing pen is then correct for any mix of runs, including an RTL
+        // paragraph whose LTR runs sit to the left of the RTL ones. Without the
+        // reorder a pure RTL run only worked because it is a single item.
+        items = pango_reorder_items(items);
+
         f32 penX = 0.0f;
         size_t stored = 0;
         size_t total = 0;
@@ -472,14 +491,18 @@ namespace cx {
                 penX += advance;
             }
 
-            shaped.width = penX;
-            shaped.clusters = static_cast<size_t>(item->offset + item->length);
-
             pango_glyph_string_free(glyphsRun);
             pango_item_free(item);
         }
 
         g_list_free(items);
+        shaped.width = penX;
+        // Whole-run cluster count, the same meaning as the stub and SDL_ttf
+        // backends (their `clusters` is the glyph count). Summing here instead
+        // of reading the last visual item's offset+length keeps the count
+        // correct after reordering: in an RTL paragraph the last visual item is
+        // usually the leftmost LTR run, not the end of the text.
+        shaped.clusters = total;
         pango_font_description_free(description);
 
         // Contract conformance shared with the stub and SDL_ttf backends: with
