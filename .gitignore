@@ -11,3 +11,5 @@
 /hello
 /counter
 /todo
+# Windows-only external UIA client (app/uia_client, dev/uia.sh)
+/uia_client
