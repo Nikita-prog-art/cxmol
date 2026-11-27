@@ -258,7 +258,7 @@ Rules that hold across backends:
 | Host | Notes |
 | --- | --- |
 | `HeadlessHost` | scriptable events, in-memory presents, counters; drives every UI test without a display |
-| `SDL3Host` | SDL3 window + `Sdl3GlSurface`; `SDL_VIDEODRIVER=offscreen` for headless GL; compiles out under `__has_include` |
+| `SDL3Host` | SDL3 window + `Sdl3GlSurface`; `SDL_VIDEODRIVER=offscreen` for headless GL; compiles out under `__has_include`; native builds only — on Windows it is the inert stub (see the rule below) |
 | `Win32Host` | `WM_SIZE`/`WM_DPICHANGED`/`WM_PAINT`/`WM_IME_*`, DPI from `GetDpiForWindow`, idle via `MsgWaitForMultipleObjectsEx`, DIB `BitBlt` present, WGL 3.3 core, GDI `captureClientArea`/`writeBmp`, UIA provider hooks |
 | `EmbedHost` | platform-free: caller canvas, thread-safe event queue, damage present; the shape Qt/GTK adapters sit on |
 | `Qt6Embed` | `QWidget` without `Q_OBJECT`/signals; `QImage::Format_RGBA8888` matches `Canvas`, so present is a copy |
@@ -266,6 +266,28 @@ Rules that hold across backends:
 
 Rule for embedding and a11y: a provider thread **queues**, the app loop
 validates and **applies**. Nothing touches the live tree from a foreign thread.
+
+**Rule — the UIA provider is Win32-host-only on Windows (B3).** SDL3 is not
+part of the Windows target: `build.py` consults pkg-config only for the native
+build, the nix mingw-clang 23 sysroot has no `<SDL3/SDL.h>` (probed directly:
+the cross compiler reports the header missing; `pkg-config` finds the *native*
+SDL3, which is a different ABI), and `dev/win.sh` links no SDL3 — so
+`mol/host/sdl3.cpp` compiles to its inert stub and there is no SDL3 window to
+wrap. `test.exe` asserts that (`HostSDL3::WindowsBuildHasNoSdl3Window`) and
+`dev/win.sh` fails unless the printed line stays
+`sdl3: windows compiled=0 uia=win32-only`, so a Windows build cannot silently
+gain an SDL3 window that answers neither `WM_GETOBJECT` nor this rule.
+
+If SDL3 ever ships in the Windows target, `SDL_SetWindowsMessageHook` is **not**
+the answer: it runs before `TranslateMessage()` in SDL's own pump, while UIA
+*sends* `WM_GETOBJECT` straight to the window procedure, so the hook never sees
+it and cannot supply the `LRESULT`. SDL3 does not let the app own the wndproc;
+the host must subclass it (`SetWindowLongPtrW(hwnd, GWLP_WNDPROC, …)`, keeping
+and forwarding to the saved SDL proc) and answer `WM_GETOBJECT` there with
+`UiaReturnRawElementProvider` around the same `Win32UiaProvider`, wrapping the
+HWND from `SDL_PROP_WINDOW_WIN32_HWND_POINTER`. `WM_GETOBJECT` handling itself
+is already factored into `win32UiaHandleGetObject`, so the subclass path and
+`Win32Host` share it.
 
 ## 11. Tree language and codegen
 
