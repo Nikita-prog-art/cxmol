@@ -11,7 +11,7 @@ namespace {
     const cx::TextStyle style{16.0f};
 
     bool sameGlyph(const cx::Glyph& l, const cx::Glyph& r) {
-        return l.codepoint == r.codepoint && l.byteOffset == r.byteOffset && l.cluster == r.cluster && l.x == r.x && l.advance == r.advance;
+        return l.codepoint == r.codepoint && l.byteOffset == r.byteOffset && l.cluster == r.cluster && l.x == r.x && l.advance == r.advance && l.glyph == r.glyph;
     }
 
     bool sameShaped(const cx::ShapedText& l, const cx::ShapedText& r) {
@@ -143,6 +143,45 @@ STD_TEST_SUITE(TextStub) {
         STD_INSIST(glyphs[2].codepoint == 0x1F600u);
         STD_INSIST(glyphs[2].byteOffset == 3);
         STD_INSIST(glyphs[2].x == 16.0f);
+    }
+
+    // B4: the stub has no shaper, so it must leave Glyph::glyph unset and keep
+    // rasterizing its box from the code point. This is the backward-compatibility
+    // half of the contract.
+    STD_TEST(GlyphsCarryNoShapedId) {
+        cx::Glyph glyphs[5];
+        const cx::ShapedText shaped = backend.shape(u8"hello", style, glyphs, 5);
+
+        STD_INSIST(shaped.count == 5);
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            STD_INSIST(glyphs[i].glyph == cx::noGlyphId);
+        }
+
+        // And the run still inks, one solid box per code point, via the fallback.
+        const i32 width = 40;
+        const i32 height = 14;
+        u8 mask[40 * 14];
+
+        for (size_t i = 0; i < sizeof(mask); ++i) {
+            mask[i] = static_cast<u8>(0xCD);
+        }
+
+        STD_INSIST(backend.rasterize(shaped, cx::Point{0.0f, 0.0f}, mask, width, height, width));
+        STD_INSIST(mask[0] == 255 && mask[width * 13 + 39] == 255);
+    }
+
+    // The pre-B4 aggregate spelling still compiles and still means "no id", so a
+    // backend that never learned about the field keeps working.
+    STD_TEST(FiveFieldAggregateKeepsTheIdUnset) {
+        const cx::Glyph legacy{0x41u, 1u, 2u, 3.0f, 4.0f};
+
+        STD_INSIST(legacy.codepoint == 0x41u);
+        STD_INSIST(legacy.byteOffset == 1u);
+        STD_INSIST(legacy.cluster == 2u);
+        STD_INSIST(legacy.x == 3.0f);
+        STD_INSIST(legacy.advance == 4.0f);
+        STD_INSIST(legacy.glyph == cx::noGlyphId);
     }
 
     STD_TEST(ShapeTreatsMalformedUtf8AsOneByte) {
