@@ -54,6 +54,19 @@ what the gate proves — the historical detail lives in the commit.
   quotes, only ASCII SP is a delimiter; proportional backends still measure
   advance per code point.
 
+- **B4 — Shaped-glyph ink**
+  `Glyph` carries `u32 glyph` (last field, defaults to `noGlyphId`), so shaper
+  indices survive into `rasterize()`: Pango stamps `pango_glyph_string` ids
+  behind a font-program guard (`checkSumAdjustment`), DirectWrite stamps
+  analyzer indices, stub/sdl_ttf keep the codepoint path byte-identically.
+  `InkStats` counts glyph vs codepoint loads. Gate: recording tests (3 glyph /
+  0 codepoint loads for "سلام"), joined vs isolated ink differs by ~30 % of
+  pixels and repeats byte-identically, "لا" and "fi" collapse to one glyph at
+  the same width; 7 new tests, red before (ERR 4); window gate `test.exe` 337.
+  Not covered: the GL atlas is still keyed by codepoint (B13), sdl_ttf has no
+  shaper, an id is only valid for the same font program, DWrite has no visual
+  joined-form check, bidi stays at B6.
+
 ## Backlog
 
 ### Platform coverage
