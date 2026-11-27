@@ -289,6 +289,20 @@ Rules that hold across backends:
 - `GlSurface` is what a host lends the renderer: `makeCurrent`, `width/height`,
   `framebuffer()` (0 = window), `present(Rect)`, `swap()`. Implementations:
   EGL surfaceless + FBO (tests), SDL3 window, Win32 windowed WGL.
+- **Windowed GL capture: read the back buffer before the swap.** A surface with
+  `framebuffer() == 0` draws into the window's default framebuffer. The capture
+  calls `glReadPixels` while those pixels are still the *back* buffer and swaps
+  only afterwards (`Win32Host::readGlPixels` + `glSurface()->swap()`,
+  `Sdl3GlSurface::readPixels` in `--live-idle`); `SwapBuffers` presents and may
+  leave the old contents undefined, so a post-swap read is a blank frame. The
+  gate line carries `capture=backbuffer` and the swap counter (`swaps=<n>`,
+  counted after the read), which is what makes the order visible instead of
+  assumed. The window stays **hidden** for the whole Win32 shot: no compositor,
+  DWM repaint or activation can then touch the pixels, and `dev/win.sh` runs the
+  same command twice and requires two byte-identical BMPs (measured: hidden and
+  shown-non-activating runs are byte-identical too — 1250×875, 950 650 non-blank
+  pixels). The CPU/GDI shot is the exception: GDI has no back buffer, so that
+  path calls `showNoActivate()` and reads the retained DIB (§10).
 - **Damage** (`mol/paint/damage.h`): up to 8 disjoint rects, touching or
   overlapping rects unite. A rect that does not fit merges the stored pair whose
   bounding union adds the least area and bumps `overflow()`, so a deep edit storm
@@ -449,8 +463,9 @@ stdwin) and fails on the first red test.
 | Gate | Command | Proves |
 | --- | --- | --- |
 | native | `JOBS=8 ./dev/build.sh` | build + full suite, **467** tests, 0 ERR |
-| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--bench4k`, `--gl-idle`; AT-SPI line |
+| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--bench4k` (with the budget lines), `--gl-idle`; `dev/shot.sh --selftest`; AT-SPI line |
 | windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **415** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL; fails unless `sdl3: windows compiled=0 uia=win32-only` is still the honest B3 line |
+| visual | `./dev/shot.sh <bmp> [x,y,w,h ...]` | the human visual check (B17): BMP → PNG plus one PNG per crop under `.tmp/`, with python3 `zlib`/`struct` only (no ImageMagick CLI, no netpbm, no PIL/ffmpeg — none of them is a project requirement); one `shot:` line per image with `pixels`, `differing`, `nonblank_share` and `colors`. Exits non-zero on a missing, unreadable, truncated, empty or flat BMP, and `--selftest` (run by `accept.sh`) asserts exactly those failures |
 | live | `./dev/live.sh` | one interactive session per platform on a real display: a visible Wayland SDL3 window through `GlRenderer` (frames, swaps, non-blank GL back buffer, BMP→PNG under `.tmp/`) plus idle CPU sampled from `/proc/<pid>/stat` (1 s settle, then 3 s; 0.00 % on WSLg/llvmpipe), and Win32+GL through WSL interop in the Console session (`--win32-idle --gl` counters, back-buffer `--win32-shot --gl` BMP→PNG); honestly SKIPs without a Wayland socket or interop |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener, plus a raw libdbus `Cache.GetItems`/`AddAccessible`/`RemoveAccessible` probe before/after a todo row add and delete |
 | uia-xproc | `./dev/uia.sh` | two Windows processes: `todo --uia-provider` (pid/HWND printed) and the external `uia_client.exe`; the client walks the tree (10 nodes) and must receive focus/name/value/enabled/structure/text events, with `provider_pid != client_pid` and a value write the provider applied |
@@ -458,10 +473,31 @@ stdwin) and fails on the first red test.
 | matrix | `./dev/matrix.sh` | the build/accept/win/atspi/codegen gates in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2. The live gate stays separate: it needs a real display and a quiet CPU sample. |
 | embed IME | `./.build/tst/test EmbedIme` | Qt `QInputMethodEvent` and the GTK IM bridge → `Composition*` → focused `String` (preview, preedit cursor, commit, cancel), exactly **1** frame per commit, `inputMethodQuery` from the published caret; the wheel/mouse/key fields B25 left ungated run in `HostQt6` |
 
-Budgets: CPU 1440p scroll p95 ≤ 4500 µs (p50 ≈ 2.5 ms); 4K p95 ≤ 16 600 µs
-per renderer, 25 000 µs for the software rasterizer (llvmpipe); CPU-vs-GL
-`mean_abs_diff ≤ 4/255` and `diff_fraction(>32) ≤ 3 %` — at unit scale and at
-the display densities the acceptance gate runs (`--compare --scale=1.25|1.5|2.0`).
+Budgets live in one place — `mol/gl/budget.h` (`p95Budget60fpsUs`,
+`p95BudgetSoftwareGlUs`, `p95BudgetUs(renderer, vendor)`). `todo --bench4k`
+prints one `budget: renderer=<...> p95_limit_us=<...>` line per renderer, and
+`dev/accept.sh` asserts each result against the limit the app reported, so the
+shell has no hard-coded 16 600 and no llvmpipe special case.
+
+| Gate | p95 limit | Chosen by |
+| --- | --- | --- |
+| CPU scroll, 1440p | 4 500 µs | fixed (`TodoBenchConfig::budgetUs`) |
+| 4K, CPU rasterizer | 16 600 µs | fixed (`p95Budget60fpsUs`, 60 fps) |
+| 4K, hardware GL | 16 600 µs | `GL_RENDERER`/`GL_VENDOR` names no software rasterizer |
+| 4K, software GL | 25 000 µs | `GL_RENDERER`/`GL_VENDOR` contains `llvmpipe`, `softpipe` or `software` (ASCII case-insensitive) |
+| CPU vs GL pixels | `mean_abs_diff ≤ 4/255`, `diff_fraction(>32) ≤ 3 %` | at unit scale and at `--compare --scale=1.25/1.5/2.0` |
+
+The limit follows the renderer that actually answered, not the platform: the same
+`todo --bench4k` picks 25 000 µs under llvmpipe on WSLg and under a software
+Windows driver, and 16 600 µs on a real GPU. Only those three tokens count — a
+driver that falls back to the CPU without naming it (e.g. "Microsoft Basic
+Render Driver") is honestly gated at 16 600 µs. `mol/gl/budget_ut.cpp` covers
+both branches of the selection.
+
+The visual recipe itself is the release checklist in [README](../README.md)
+("Release checklist"): BMP from `dev/live.sh` or `todo --win32-shot`, PNG plus
+crops from `dev/shot.sh` under `.tmp/`, then a human look. The script proves
+"not a flat frame"; only the eye checks the layout.
 
 ## 14. Invariants and how they are enforced
 

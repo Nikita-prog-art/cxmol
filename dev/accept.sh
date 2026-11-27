@@ -160,9 +160,18 @@ if [ -x ./todo ]; then
 fi
 
 if [ -x ./todo ]; then
-    say "todo bench4k (3840x2160, 60 fps gate: p95 <= 16.6 ms per renderer)"
+    say "todo bench4k (3840x2160, p95 limits from the app: 16.6 ms hardware, 25 ms software GL)"
     bench4k=$(./todo --bench4k) || fail "todo --bench4k exited non-zero"
     printf '%s\n' "$bench4k" | grep -q 'todo bench ok' || fail "todo --bench4k printed no result"
+    # B14: one `budget: renderer=<...> p95_limit_us=<...>` line per renderer,
+    # printed from mol/gl/budget.h (the actual GL_RENDERER/GL_VENDOR decides
+    # between the hardware 16 600 us and the software 25 000 us limit). The gate
+    # asserts the limit the app reported instead of hard-coding one and
+    # special-casing llvmpipe here.
+    printf '%s\n' "$bench4k" | grep -q '^budget: renderer=' || fail "todo --bench4k printed no budget line"
+    printf '%s\n' "$bench4k" | grep '^budget: renderer=' | while IFS= read -r line; do
+        say "$line"
+    done
     while IFS= read -r line; do
         case "$line" in
             *"todo bench ok"*) ;;
@@ -170,9 +179,11 @@ if [ -x ./todo ]; then
         esac
         renderer=$(printf '%s\n' "$line" | sed -n 's/.* renderer=\([a-z0-9+]*\).*/\1/p')
         p95=$(printf '%s\n' "$line" | sed -n 's/.* p95_us=\([0-9]*\).*/\1/p')
+        limit=$(printf '%s\n' "$bench4k" | sed -n "s/^budget: renderer=$renderer p95_limit_us=\([0-9]*\).*/\1/p" | tail -n 1)
         [ -n "$p95" ] || fail "todo --bench4k: no p95 for renderer ${renderer:-?}"
-        [ "$p95" -le 16600 ] || fail "todo --bench4k: renderer ${renderer:-?} p95 ${p95} us exceeds 16600 us (60 fps)"
-        say "ok: renderer=${renderer:-?} p95=$p95 us"
+        [ -n "$limit" ] || fail "todo --bench4k: renderer ${renderer:-?} printed no budget line"
+        [ "$p95" -le "$limit" ] || fail "todo --bench4k: renderer ${renderer:-?} p95 ${p95} us exceeds its ${limit} us budget"
+        say "ok: renderer=${renderer:-?} p95=$p95 us (limit $limit)"
     done <<MARK
 $bench4k
 MARK
@@ -195,6 +206,14 @@ if [ -x ./todo ]; then
         line=$(./todo --compare --scale=$scale) || fail "todo --compare --scale=$scale failed (renderer mismatch or tolerance)"
         say "compare scale=$scale: $(printf '%s\n' "$line" | tail -n 1)"
     done
+fi
+
+say "shot.sh visual check (BMP -> PNG + crops: fails on an empty or unreadable BMP)"
+if ./dev/shot.sh --selftest > .tmp/shot-selftest.log 2>&1; then
+    say "ok: $(tail -n 1 .tmp/shot-selftest.log)"
+else
+    cat .tmp/shot-selftest.log >&2
+    fail "dev/shot.sh --selftest failed"
 fi
 
 say "todo GL idle (SDL offscreen window + GlRenderer: no idle frames/actions/allocs)"

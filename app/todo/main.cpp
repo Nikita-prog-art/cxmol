@@ -64,6 +64,7 @@
 #include <app/todo/todo_harness.h>
 
 #include <mol/bricks/theme.h>
+#include <mol/gl/budget.h>
 #include <mol/host/headless.h>
 #include <mol/host/host.h>
 #include <mol/host/sdl3.h>
@@ -2256,7 +2257,10 @@ namespace {
 
         if (fourK) {
             config.canvas = cx::Size{3840.0f, 2160.0f};
-            config.budgetUs = 16600;
+            // B14: the limits and the software-GL rule live in mol/gl/budget.h;
+            // the CPU rasterizer shares the hardware 60 fps budget at 4K.
+            config.budgetUs = cx::gl::p95Budget60fpsUs;
+            printf("budget: renderer=cpu p95_limit_us=%llu\n", static_cast<unsigned long long>(config.budgetUs));
         }
 
         int status = 0;
@@ -2277,14 +2281,30 @@ namespace {
             }
             target.renderer.setTextBackend(&cx::bricksTextBackend());
 
-            // llvmpipe is a software rasterizer: 4K fill on the CPU has a
-            // different budget than a real GPU, which is covered by the Win32+GL
-            // cross-check. Gate software GL at 60 fps of 25 ms, hardware at 16.6.
+            // B14: the budget comes from the renderer that actually answered,
+            // not from the platform: llvmpipe/softpipe/software fill 4K on the
+            // CPU and are gated at 25 ms, a real GPU at 16.6 ms (60 fps). This
+            // is the only place the decision is made; dev/accept.sh asserts the
+            // limit printed here instead of hard-coding one.
             TodoBenchConfig glConfig = config;
-            const bool software = stl::StringView(target.surface.rendererString()).search(u8"llvmpipe") != nullptr;
-            if (software) {
-                glConfig.budgetUs = 25000;
+            char const* glRenderer = target.surface.rendererString();
+            char const* glVendor = reinterpret_cast<char const*>(cx::gl::api().GetString(cx::gl::Vendor));
+
+            if (glRenderer == nullptr) {
+                glRenderer = "";
             }
+            if (glVendor == nullptr) {
+                glVendor = "";
+            }
+
+            glConfig.budgetUs = cx::gl::p95BudgetUs(glRenderer, glVendor);
+            printf(
+                "budget: renderer=%s p95_limit_us=%llu gl_renderer=\"%s\" gl_vendor=\"%s\"\n",
+                todo_gl::rendererName(),
+                static_cast<unsigned long long>(glConfig.budgetUs),
+                glRenderer,
+                glVendor
+            );
 
             const TodoBenchResult glResult = runTodoBench(glConfig, TodoBenchPresenter{&glBenchPresent, &target});
             if (!reportBench(todo_gl::rendererName(), glResult)) {
@@ -3448,12 +3468,15 @@ namespace {
 
     // `--win32-shot=<path> [--gl]`: one real frame through the Win32 present
     // path, then a 24-bit BMP of the client area. The CPU path (the default)
-    // reads the window DC or the retained DIB and writes it unchanged. With
-    // --gl the frame is drawn through the windowed WGL surface (default
-    // framebuffer 0) and read back with glReadPixels from the back buffer
-    // before SwapBuffers: a windowed GL surface is not reliably GDI-readable.
-    // The BMP and the gate line have the same shape; the GL run appends
-    // `renderer=win32+gl` and reports capture=backbuffer.
+    // shows the window without activating it, reads the window DC or the
+    // retained DIB and writes it unchanged. With --gl the frame is drawn
+    // through the windowed WGL surface (default framebuffer 0), read back with
+    // glReadPixels from the back buffer and swapped only afterwards: a windowed
+    // GL surface is not reliably GDI-readable, and a swap may discard the back
+    // buffer. The GL window stays hidden — that is what makes the shot
+    // deterministic (ARCH section 9). The BMP and the gate line have the same
+    // shape; the GL run appends `renderer=win32+gl` and reports
+    // capture=backbuffer.
     int runWin32Shot(stl::StringView path, bool useGl) {
         if (path.empty()) {
             fprintf(stderr, "todo: --win32-shot needs a Windows path (--win32-shot=C:\\...)\n");
@@ -3510,12 +3533,15 @@ namespace {
 
             renderer.draw(drawList);
 
-            // B15: put the rendered frame on the desktop for the capture, the
-            // same non-activating show the CPU path uses just below. The back
-            // buffer is read before SwapBuffers either way, and no focus is
-            // stolen, so the hidden-gate determinism rule still holds.
-            host.showNoActivate();
-
+            // B17: the window stays hidden. Win32Host never shows the window on
+            // construction, and a hidden window is what makes the capture
+            // deterministic: no compositor, no DWM repaint and no activation
+            // can change what the default framebuffer holds. The read is
+            // strictly before the swap — SwapBuffers presents and may leave the
+            // back buffer undefined, so a post-swap glReadPixels is a blank
+            // capture (this rule is why `capture=backbuffer` is in the gate
+            // line). Hidden and shown non-activating runs were measured
+            // byte-identical: 1250x875, 950650 non-blank pixels, 3283054 bytes.
             stl::Buffer rgba;
 
             if (!host.readGlPixels(rgba)) {
