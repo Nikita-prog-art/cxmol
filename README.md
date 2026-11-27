@@ -37,6 +37,7 @@ be mixed at runtime).
 ./dev/uia.sh            # Windows UIA cross-process gate: todo.exe --uia-provider + a separate uia_client.exe that walks the tree and receives focus/name/value/enabled/structure events
 ./dev/live.sh           # B15 live gate: visible Wayland SDL3+GL window (frames, swaps, GL capture, idle CPU from /proc/<pid>/stat) and Win32+GL through WSL interop (idle counters, back-buffer BMP->PNG)
 ./dev/matrix.sh         # every gate in one run: one log per step + numbers and PASS/FAIL in .tmp/matrix-<timestamp>/report.md
+./dev/shot.sh .tmp/live-win32.bmp 0,0,640,120   # a captured BMP -> PNG + crops under .tmp/ (python3 only, no ImageMagick)
 ./dev/mac.sh            # macOS only (Apple toolchain); exits with instructions elsewhere
 ./hello                 # prints hello from cxmol
 ./counter --headless    # M0 slice: click increments, 1 frame, 0 allocations idle
@@ -117,6 +118,7 @@ retries a loaded run.
 | `docs/BACKLOG.md` | status, milestone history, remaining work with acceptance criteria |
 | `dev/atspi.sh` | live accessibility gate: private bus + registryd + libatspi client |
 | `dev/uia.sh` | cross-process UIA gate: provider process + external client process by pid |
+| `dev/shot.sh` | visual check helper: a BMP from `--win32-shot`/`--live-shot`/`dev/live.sh` becomes a PNG plus crops (one encoder for the gates and the release checklist) |
 
 Unit tests are `*_ut.cpp` next to the code using stdwin's `STD_TEST_SUITE` /
 `STD_TEST` with inline expectations; golden files are forbidden.
@@ -141,6 +143,35 @@ namespace; `<=>` binds `CX_PROP_MEM` properties, `=>` binds an action to a
 generated `virtual void peer()`. `@ \Text` goes to `loc.json` + a sorted table
 in `loc.h`; unknown properties or types are C++ compile errors, and regenerating
 the same tree is byte-identical.
+
+## Release checklist
+
+Run on an unloaded machine (ARCH §15: the 1440p gate drifts under parallel
+builds), and paste the numbers into the release report.
+
+1. `./dev/build.sh` — build + the whole suite, `0 ERR`.
+2. `./dev/matrix.sh` — every gate in one run, numbers and PASS/FAIL in
+   `.tmp/matrix-<timestamp>/report.md`. `--quick` is not enough for a release:
+   it skips the Windows and AT-SPI gates.
+3. `./dev/live.sh` — the interactive gate on a real display: a visible Wayland
+   window (frames = swaps, non-blank GL back buffer, idle CPU from
+   `/proc/<pid>/stat`) and the Win32+GL shot through WSL interop.
+4. `./dev/uia.sh` — the external UIA client against the provider process.
+5. **Look at the pixels** (the one check no assertion replaces):
+   - Take a BMP. `./dev/live.sh` already writes `.tmp/live-win32.bmp` (Win32+GL)
+     and `.tmp/live-wayland.bmp` (Wayland); on its own, Windows produces one with
+     `todo.exe --gl --win32-shot=%TEMP%\shot.bmp`, which is then copied into
+     `.tmp/`. The shot window is hidden and the frame is read from the GL back
+     buffer before the swap, so the file is deterministic (ARCH §9).
+   - Convert and crop: `./dev/shot.sh .tmp/live-win32.bmp 0,0,640,120 8,72,600,160`
+     writes `.tmp/live-win32.png` plus one PNG per `x,y,w,h` crop (top-left
+     pixels, clamped to the image). The script prints `size`, `pixels`,
+     `differing`, `nonblank_share` and `colors` per image and exits non-zero on a
+     missing, unreadable, truncated, empty or flat BMP.
+   - Open the PNGs and look: rows, text and buttons where they belong, no
+     garbage, no blank band, no clipped edge. The script only proves "not a flat
+     frame" — this step is the human look, which is why it lives in a checklist
+     and not in a golden file (ARCH §14).
 
 ## Worktrees
 

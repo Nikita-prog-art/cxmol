@@ -197,6 +197,14 @@ if [ -x ./todo ]; then
     done
 fi
 
+say "shot.sh visual check (BMP -> PNG + crops: fails on an empty or unreadable BMP)"
+if ./dev/shot.sh --selftest > .tmp/shot-selftest.log 2>&1; then
+    say "ok: $(tail -n 1 .tmp/shot-selftest.log)"
+else
+    cat .tmp/shot-selftest.log >&2
+    fail "dev/shot.sh --selftest failed"
+fi
+
 say "todo GL idle (SDL offscreen window + GlRenderer: no idle frames/actions/allocs)"
 if ./todo --gl-idle > .tmp/gl-idle.log 2>&1; then
     say "ok: $(cat .tmp/gl-idle.log)"
