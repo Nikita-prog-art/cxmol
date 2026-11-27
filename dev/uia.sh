@@ -11,10 +11,12 @@
 #                               a separate .exe (Windows SDK only, no cxmol
 #                               code) that finds the provider window by pid,
 #                               walks the automation tree, subscribes to the
-#                               focus/Name/Value/Enabled/Structure events, writes
-#                               the edit value through IValueProvider and prints
+#                               focus/Name/Value/Enabled/Structure/Text
+#                               events, writes the edit value through
+#                               IValueProvider and prints
 #                               `uia-xproc: provider_pid=.. client_pid=.. nodes=..
-#                               focus=.. name=.. value=.. enabled=.. structure=..`.
+#                               focus=.. name=.. value=.. enabled=.. structure=..
+#                               text=..`.
 #
 # The gate fails when the client is missing, the two pids are equal, the tree
 # came back empty or any event channel stayed silent: an in-process shortcut (or
@@ -120,13 +122,13 @@ line=$(sed -n 's/^\(uia-xproc: .*\)$/\1/p' "$client_log" | tail -n 1)
 
 [ -n "$line" ] || die "the external client printed no uia-xproc summary line"
 
-# One line, eight numbers: provider_pid client_pid nodes focus name value
-# enabled structure.
+# One line, nine numbers: provider_pid client_pid nodes focus name value
+# enabled structure text.
 printf '%s\n' "$line"
 # shellcheck disable=SC2046
-set -- $(printf '%s\n' "$line" | sed -n 's/^uia-xproc: provider_pid=\([0-9][0-9]*\) client_pid=\([0-9][0-9]*\) nodes=\([0-9][0-9]*\) focus=\([0-9][0-9]*\) name=\([0-9][0-9]*\) value=\([0-9][0-9]*\) enabled=\([0-9][0-9]*\) structure=\([0-9][0-9]*\).*/\1 \2 \3 \4 \5 \6 \7 \8/p')
+set -- $(printf '%s\n' "$line" | sed -n 's/^uia-xproc: provider_pid=\([0-9][0-9]*\) client_pid=\([0-9][0-9]*\) nodes=\([0-9][0-9]*\) focus=\([0-9][0-9]*\) name=\([0-9][0-9]*\) value=\([0-9][0-9]*\) enabled=\([0-9][0-9]*\) structure=\([0-9][0-9]*\) text=\([0-9][0-9]*\).*/\1 \2 \3 \4 \5 \6 \7 \8 \9/p')
 
-[ "$#" -eq 8 ] || die "the summary line does not have the expected shape: $line"
+[ "$#" -eq 9 ] || die "the summary line does not have the expected shape: $line"
 
 client_provider_pid=$1
 client_pid=$2
@@ -136,6 +138,7 @@ name=$5
 value=$6
 enabled=$7
 structure=$8
+text=$9
 
 [ "$client_provider_pid" = "$provider_pid" ] || die "the client attached to pid $client_provider_pid, the provider is $provider_pid"
 [ "$client_pid" != "$provider_pid" ] || die "client and provider are the same process ($client_pid): not a cross-process run"
@@ -145,6 +148,7 @@ structure=$8
 [ "$value" -ge 1 ] || die "the client received no value event"
 [ "$enabled" -ge 1 ] || die "the client received no enabled event"
 [ "$structure" -ge 1 ] || die "the client received no structure event"
+[ "$text" -ge 1 ] || die "the client received no text-changed event (UIA_Text_TextChangedEventId)"
 [ "$client_status" -eq 0 ] || die "the external client exited $client_status (events, tree or the value write incomplete)"
 [ "$provider_status" -eq 0 ] || die "the provider exited $provider_status (no client attached, short script or no write)"
 
@@ -152,5 +156,5 @@ grep -q '^uia-provider: done .* client=yes ' "$provider_log" || die "the provide
 applied_edit=$(sed -n 's/^uia-provider: done .* applied_edit=\([0-9][0-9]*\).*/\1/p' "$provider_log" | tail -n 1)
 [ -n "$applied_edit" ] && [ "$applied_edit" -ge 1 ] || die "the provider never applied the client's value write"
 
-say "uia-xproc: provider_pid=$provider_pid client_pid=$client_pid nodes=$nodes focus=$focus name=$name value=$value enabled=$enabled structure=$structure"
+say "uia-xproc: provider_pid=$provider_pid client_pid=$client_pid nodes=$nodes focus=$focus name=$name value=$value enabled=$enabled structure=$structure text=$text"
 say "cross-process UIA gate passed (value writes applied by the provider: $applied_edit)"

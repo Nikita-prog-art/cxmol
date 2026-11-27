@@ -4,6 +4,8 @@
 
 #include <std/tst/ut.h>
 
+#include <stdio.h>
+
 using namespace stl;
 using namespace cx;
 
@@ -76,4 +78,30 @@ STD_TEST_SUITE(HostSDL3) {
             host.present(canvas);
         }
     }
+
+#if defined(_WIN32)
+    // B3 rule: on Windows the UIA provider belongs to Win32Host, not to this
+    // backend. SDL3 is not part of the Windows target (build.py consults
+    // pkg-config only for the native build, the mingw-clang 23 sysroot has no
+    // <SDL3/SDL.h> and dev/win.sh links none), so this host must stay the inert
+    // stub instead of pretending to own a window or an accessibility provider.
+    //
+    // If SDL3 ever reaches the Windows build, this test and dev/win.sh's future
+    // line fail until the provider path exists. It cannot be
+    // SDL_SetWindowsMessageHook: that hook runs before TranslateMessage() in
+    // SDL's pump and never sees a *sent* WM_GETOBJECT (UIA sends it straight to
+    // the wndproc). The window procedure has to be subclassed and the provider
+    // returned from there (docs/ARCH.md §10).
+    //
+    // The line is the gate's positive evidence: dev/win.sh requires it, so a
+    // Windows build that silently gains (or loses) SDL3 cannot pass unnoticed.
+    STD_TEST(WindowsBuildHasNoSdl3Window) {
+        STD_INSIST(!cx::SDL3Host::hasSDL3());
+
+        cx::SDL3Host host(cx::HostConfig{u8"sdl3-windows", cx::Size{64.0f, 48.0f}, 1.0f});
+
+        STD_INSIST(!host.available());
+        printf("sdl3: windows compiled=0 uia=win32-only\n");
+    }
+#endif
 }
