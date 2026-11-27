@@ -3687,6 +3687,7 @@ namespace {
         u64 appliedFocus = 0;
         u64 appliedEdit = 0;
         u64 appliedInvoke = 0;
+        u64 appliedSelect = 0;
         bool clientAttached = false;
         bool scriptDone = false;
 
@@ -3723,6 +3724,18 @@ namespace {
 
                     if (app.Input()->a11ySetValue(text)) {
                         ++appliedEdit;
+                        changed = true;
+                    }
+                }
+            }
+
+            u32 selectStart = 0;
+            u32 selectEnd = 0;
+
+            while (host.takeUiaSelection(target, selectStart, selectEnd)) {
+                if (target == app.Input()) {
+                    if (app.Input()->a11ySetSelection(selectStart, selectEnd)) {
+                        ++appliedSelect;
                         changed = true;
                     }
                 }
@@ -3813,13 +3826,14 @@ namespace {
         }
 
         printf(
-            "uia-provider: done pid=%lu client=%s script=%u applied_focus=%llu applied_edit=%llu applied_invoke=%llu\n",
+            "uia-provider: done pid=%lu client=%s script=%u applied_focus=%llu applied_edit=%llu applied_invoke=%llu applied_select=%llu\n",
             static_cast<unsigned long>(pid),
             clientAttached ? "yes" : "no",
             static_cast<unsigned>(scriptStep),
             static_cast<unsigned long long>(appliedFocus),
             static_cast<unsigned long long>(appliedEdit),
-            static_cast<unsigned long long>(appliedInvoke)
+            static_cast<unsigned long long>(appliedInvoke),
+            static_cast<unsigned long long>(appliedSelect)
         );
         fflush(stdout);
 
@@ -3835,6 +3849,11 @@ namespace {
 
         if (appliedEdit == 0u) {
             fprintf(stderr, "todo: --uia-provider never received the client's value write\n");
+            return 1;
+        }
+
+        if (appliedSelect == 0u) {
+            fprintf(stderr, "todo: --uia-provider never applied the client's text selection/caret\n");
             return 1;
         }
 

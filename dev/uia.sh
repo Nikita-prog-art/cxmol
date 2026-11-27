@@ -12,9 +12,12 @@
 #                               code) that finds the provider window by pid,
 #                               walks the automation tree, subscribes to the
 #                               focus/Name/Value/Enabled/Structure events, writes
-#                               the edit value through IValueProvider and prints
+#                               the edit value through IValueProvider, reads the
+#                               TextPattern document, drives a selection/caret
+#                               through ITextRangeProvider::Select() and prints
 #                               `uia-xproc: provider_pid=.. client_pid=.. nodes=..
-#                               focus=.. name=.. value=.. enabled=.. structure=..`.
+#                               focus=.. name=.. value=.. enabled=.. structure=..
+#                               text=.. selection=.. caret=..`.
 #
 # The gate fails when the client is missing, the two pids are equal, the tree
 # came back empty or any event channel stayed silent: an in-process shortcut (or
@@ -120,8 +123,10 @@ line=$(sed -n 's/^\(uia-xproc: .*\)$/\1/p' "$client_log" | tail -n 1)
 
 [ -n "$line" ] || die "the external client printed no uia-xproc summary line"
 
-# One line, eight numbers: provider_pid client_pid nodes focus name value
-# enabled structure.
+# One line: provider_pid client_pid nodes focus name value enabled structure
+# text selection caret. The three trailing channels are B18: the client read the
+# edit's TextPattern document, drove a selection through ITextRangeProvider::
+# Select(), then positioned a caret the same way and compared its endpoints.
 printf '%s\n' "$line"
 # shellcheck disable=SC2046
 set -- $(printf '%s\n' "$line" | sed -n 's/^uia-xproc: provider_pid=\([0-9][0-9]*\) client_pid=\([0-9][0-9]*\) nodes=\([0-9][0-9]*\) focus=\([0-9][0-9]*\) name=\([0-9][0-9]*\) value=\([0-9][0-9]*\) enabled=\([0-9][0-9]*\) structure=\([0-9][0-9]*\).*/\1 \2 \3 \4 \5 \6 \7 \8/p')
@@ -136,6 +141,11 @@ name=$5
 value=$6
 enabled=$7
 structure=$8
+text=$(printf '%s\n' "$line" | sed -n 's/.* text=\([0-9][0-9]*\).*/\1/p')
+selection=$(printf '%s\n' "$line" | sed -n 's/.* selection=\([0-9][0-9]*\).*/\1/p')
+caret=$(printf '%s\n' "$line" | sed -n 's/.* caret=\([0-9][0-9]*\).*/\1/p')
+
+[ -n "$text" ] && [ -n "$selection" ] && [ -n "$caret" ] || die "the summary line has no text/selection/caret channels: $line"
 
 [ "$client_provider_pid" = "$provider_pid" ] || die "the client attached to pid $client_provider_pid, the provider is $provider_pid"
 [ "$client_pid" != "$provider_pid" ] || die "client and provider are the same process ($client_pid): not a cross-process run"
@@ -145,12 +155,23 @@ structure=$8
 [ "$value" -ge 1 ] || die "the client received no value event"
 [ "$enabled" -ge 1 ] || die "the client received no enabled event"
 [ "$structure" -ge 1 ] || die "the client received no structure event"
+[ "$text" -eq 1 ] || die "the edit exposed no usable TextPattern document text"
+[ "$selection" -eq 1 ] || die "the client's ITextRangeProvider::Select() did not reach the selection"
+[ "$caret" -eq 1 ] || die "the client's caret range (endpoint compare) did not match the provider selection"
+
+selection_text=$(printf '%s\n' "$line" | sed -n 's/.*selection_text="\([^"]*\)".*/\1/p')
+document_text=$(printf '%s\n' "$line" | sed -n 's/.*document_text="\([^"]*\)".*/\1/p')
+
+[ "$selection_text" = "hello" ] || die "the provider selection reads \"$selection_text\", want \"hello\""
+[ "$document_text" = "hello from client" ] || die "the TextPattern document reads \"$document_text\", want the written value"
 [ "$client_status" -eq 0 ] || die "the external client exited $client_status (events, tree or the value write incomplete)"
 [ "$provider_status" -eq 0 ] || die "the provider exited $provider_status (no client attached, short script or no write)"
 
 grep -q '^uia-provider: done .* client=yes ' "$provider_log" || die "the provider did not report an attached client"
 applied_edit=$(sed -n 's/^uia-provider: done .* applied_edit=\([0-9][0-9]*\).*/\1/p' "$provider_log" | tail -n 1)
 [ -n "$applied_edit" ] && [ "$applied_edit" -ge 1 ] || die "the provider never applied the client's value write"
+applied_select=$(sed -n 's/^uia-provider: done .* applied_select=\([0-9][0-9]*\).*/\1/p' "$provider_log" | tail -n 1)
+[ -n "$applied_select" ] && [ "$applied_select" -ge 1 ] || die "the provider never applied the client's TextPattern selection/caret"
 
-say "uia-xproc: provider_pid=$provider_pid client_pid=$client_pid nodes=$nodes focus=$focus name=$name value=$value enabled=$enabled structure=$structure"
-say "cross-process UIA gate passed (value writes applied by the provider: $applied_edit)"
+say "uia-xproc: provider_pid=$provider_pid client_pid=$client_pid nodes=$nodes focus=$focus name=$name value=$value enabled=$enabled structure=$structure text=$text selection=$selection caret=$caret selection_text=\"$selection_text\""
+say "cross-process UIA gate passed (value writes applied: $applied_edit, selection writes applied: $applied_select)"
