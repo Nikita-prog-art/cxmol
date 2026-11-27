@@ -194,6 +194,13 @@ namespace cx {
         // Number of D-Bus messages handled so far (tests, diagnostics).
         u64 handledMessages() const noexcept;
 
+        // Number of publishes that rebuilt the snapshot and the Cache item list
+        // (app thread), and number of Cache.GetItems replies served from that
+        // list. A GetItems reply never bumps the first counter: it serializes
+        // the published cache, it does not walk the tree or the snapshot again.
+        u64 cacheBuilds() const noexcept;
+        u64 cacheGets() const noexcept;
+
         // The accessibility bus address start() resolved; empty before start.
         stl::StringView busAddress() const noexcept;
 
