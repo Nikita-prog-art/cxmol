@@ -78,10 +78,14 @@ the toolchain. macOS windowing goes through unchanged `SDL3Host`; document the
 `SDL_WINDOW_METAL` vs `SDL_WINDOW_OPENGL` choice. Done when the suite runs on
 macOS and `todo` opens a window there.
 
-**B2 — Qt5 and MSVC build paths**
-Qt 5.12.12, MSVC 18 and Windows Kits 10 are present under `/mnt/c`. A Qt5
-`EmbedHost` adapter and a native-MSVC Windows build would both be new gates, not
-new code, if the adapters keep to `EmbedHost`. Mostly build wiring.
+**B2 — Qt5 adapter**
+Qt 5.15.15 dev packages are installed (`pkg-config Qt5Widgets`), so a Qt5
+`QWidget` adapter on `EmbedHost` is a gate, not new code: no `Q_OBJECT`,
+`QImage::Format_RGBA8888`, compiled only when pkg-config finds Qt5, mirrored off
+the Qt6 adapter and its tests. Done when it compiles, passes the embed tests and
+is skipped honestly elsewhere.
+The native-MSVC build path is dropped: stdwin has no MSVC support at all (no
+`_MSC_VER` branches, clang-only), so the Windows gate stays nix mingw-clang 23.
 
 **B3 — SDL3 host on Windows has no UIA provider**
 Only `Win32Host` answers `WM_GETOBJECT`. Either wrap the SDL3 HWND with the same
