@@ -804,6 +804,99 @@ STD_TEST_SUITE(MolView) {
         expectPaint(root, true);
     }
 
+    // `enabled` is one state source on View, not a per-brick flag: a disabled
+    // view reports a11yEnabled() false, is never focusable, is stepped over by
+    // Tab, blurs when it is disabled while focused, and is not a wheel target.
+    // Bricks (Button, String, List/Scroll) get their input rules from this seam
+    // instead of keeping a second copy of the state.
+    STD_TEST(DisabledViewsAreNotFocusableOrWheelTargets) {
+        cx::ViewRoot root;
+        cx::View top;
+        Probe first;
+        Probe disabled;
+        Probe last;
+        first.setCanFocus(true);
+        disabled.setCanFocus(true);
+        last.setCanFocus(true);
+        top.addChild(&first);
+        top.addChild(&disabled);
+        top.addChild(&last);
+        root.setRoot(&top);
+        top.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        expectPaint(root, true);
+
+        // The base default: every view starts enabled, and the state is shared.
+        STD_INSIST(!disabled.Disabled());
+        STD_INSIST(disabled.a11yEnabled());
+        STD_INSIST(disabled.canFocus());
+
+        disabled.setDisabled(true);
+        STD_INSIST(disabled.Disabled());
+        STD_INSIST(!disabled.a11yEnabled());
+        STD_INSIST(!disabled.canFocus());
+        STD_INSIST(!disabled.focus());
+        STD_INSIST(root.focused() == nullptr);
+        expectPaint(root, true);
+
+        // Tab order is first, last: the disabled probe in the middle is gone
+        // from the cycle even though canFocus_ is still true underneath.
+        cx::Event tab;
+        tab.type = cx::EventType::KeyDown;
+        tab.key = cx::Key::Tab;
+        STD_INSIST(root.handle(tab));
+        STD_INSIST(root.focused() == &first);
+        expectPaint(root, true);
+        STD_INSIST(root.handle(tab));
+        STD_INSIST(root.focused() == &last);
+        expectPaint(root, true);
+
+        // Disabling the focused view blurs it in the same change: a disabled
+        // view never keeps the keyboard (its a11y state is not focusable).
+        last.setDisabled(true);
+        STD_INSIST(root.focused() == nullptr);
+        STD_INSIST(!last.focused());
+        expectPaint(root, true);
+
+        // Re-enabling restores focusability without moving focus by itself.
+        last.setDisabled(false);
+        STD_INSIST(last.canFocus());
+        STD_INSIST(root.focused() == nullptr);
+        expectPaint(root, true);
+
+        // Wheel routing: a disabled scrollable is not a target. The notch goes
+        // to an enabled scrollable ancestor; with none it is left unhandled.
+        cx::View outer;
+        Probe scroller;
+        Probe innerDisabled;
+        scroller.setClipsChildren(true);
+        scroller.setContentSize(cx::Size{100.0f, 200.0f});
+        innerDisabled.setClipsChildren(true);
+        innerDisabled.setContentSize(cx::Size{100.0f, 200.0f});
+        innerDisabled.setDisabled(true);
+        scroller.addChild(&innerDisabled);
+        outer.addChild(&scroller);
+        root.setRoot(&outer);
+        outer.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        expectPaint(root, true);
+
+        cx::Event wheel;
+        wheel.type = cx::EventType::Wheel;
+        wheel.pos = cx::Point{50.0f, 50.0f};
+        wheel.wheel = cx::Point{0.0f, -1.0f};
+
+        STD_INSIST(root.handle(wheel));
+        STD_INSIST(innerDisabled.scrollOffset().y == 0.0f);
+        STD_INSIST(scroller.scrollOffset().y == cx::wheelScrollStep);
+        expectPaint(root, true);
+
+        // The whole chain disabled: the wheel is not swallowed, it is unhandled.
+        scroller.setDisabled(true);
+        STD_INSIST(!scroller.scrollable());
+        STD_INSIST(!root.handle(wheel));
+        STD_INSIST(scroller.scrollOffset().y == cx::wheelScrollStep);
+        expectPaint(root, true);
+    }
+
     // Key events use focus, not the pointer: the focused view sees them first
     // and the bubble walks its ancestors; unhandled Tab is the only root-level
     // key shortcut.

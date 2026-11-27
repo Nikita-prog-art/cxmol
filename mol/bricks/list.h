@@ -96,6 +96,10 @@ namespace cx {
     // Content height is `rows * rowHeight`; the Scroll::ContentHeight property is
     // not used by a List (the row count owns the extent). RowHeight defaults to
     // the text backend's line height.
+    //
+    // `Disabled` is inherited from Scroll: a disabled list keeps its rows, its
+    // offset and its place in the tree, but the wheel routes past it and the
+    // snapshot reports enabled=false.
     class List: public Scroll {
     public:
         // Creates one row view through the root's pool; the context is the one

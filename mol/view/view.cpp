@@ -414,7 +414,11 @@ namespace cx {
     }
 
     bool View::canFocus() const noexcept {
-        return canFocus_;
+        // Enabled is authoritative for focusability: a disabled view never
+        // takes focus with focus(), a mouse press or Tab, even when its class
+        // opted into focus. This keeps the focus state and the a11y state
+        // (enabled=false and !FOCUSABLE) from disagreeing.
+        return canFocus_ && a11yEnabled();
     }
 
     void View::setCanFocus(bool canFocus) {
@@ -433,7 +437,7 @@ namespace cx {
     }
 
     bool View::focus() {
-        if (!root_ || !canFocus_) {
+        if (!root_ || !canFocus()) {
             return false;
         }
 
@@ -483,6 +487,12 @@ namespace cx {
     }
 
     bool View::scrollable() const noexcept {
+        if (!a11yEnabled()) {
+            // A disabled container is not a wheel target; ViewRoot::handleWheel
+            // keeps walking to an enabled scrollable ancestor instead.
+            return false;
+        }
+
         const Point limit = maxScroll();
         return limit.x > 0.0f || limit.y > 0.0f;
     }
@@ -1150,7 +1160,7 @@ namespace cx {
     }
 
     bool View::a11yEnabled() const noexcept {
-        return true;
+        return !disabled_;
     }
 
     bool View::a11ySetValue(stl::StringView text) {
