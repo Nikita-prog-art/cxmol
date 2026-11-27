@@ -114,6 +114,24 @@ namespace cx {
 
 
 #if defined(CX_WITH_ATSPI)
+    // One queued accessible text write, applied on the app thread through the
+    // View::a11y* text seam. Offsets are UTF-8 byte offsets into the target's
+    // value: the adapter converts AT-SPI's character offsets when it queues
+    // (at-spi2-core counts code points), so the app loop never has to decode.
+    enum class A11yTextEditKind : u32 {
+        SetValue,
+        Insert,
+        Delete,
+        SetCaret,
+        SetSelection,
+    };
+
+    struct A11yTextEdit {
+        A11yTextEditKind kind = A11yTextEditKind::SetValue;
+        u32 start = 0;
+        u32 end = 0;
+    };
+
     // D-Bus AT-SPI2 provider for one application instance.
     //
     // Threading: start()/stop()/publish()/takeAction() run on the app thread;
@@ -184,12 +202,14 @@ namespace cx {
         // caller validates the view against the live tree, then calls focus().
         bool takeFocus(View const*& target) noexcept;
 
-        // App thread: one queued EditableText.SetTextContents write. `text`
-        // receives a copy of the requested UTF-8 value (truncated on a code
-        // point boundary); the caller validates the view against the live tree,
-        // then applies it through View::a11ySetValue() so the write is an
-        // ordinary one-frame state change, never a snapshot poke.
-        bool takeEdit(View const*& target, stl::Buffer& text) noexcept;
+        // App thread: one queued EditableText/Text write. `target` receives the
+        // view, `edit` the kind and its byte offsets, and `text` (for
+        // SetValue/Insert) a copy of the requested UTF-8 value truncated on a
+        // code point boundary. The caller validates the view against the live
+        // tree, then applies it through View::a11ySetValue()/a11yInsertText()/
+        // a11yDeleteText()/a11ySetCaretOffset()/a11ySetSelection(), so the
+        // write is an ordinary one-frame state change, never a snapshot poke.
+        bool takeEdit(View const*& target, A11yTextEdit& edit, stl::Buffer& text) noexcept;
 
         // Number of D-Bus messages handled so far (tests, diagnostics).
         u64 handledMessages() const noexcept;
