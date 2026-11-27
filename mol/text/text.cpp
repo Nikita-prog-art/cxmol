@@ -246,6 +246,12 @@ u32 cx::prevClusterBoundary(stl::StringView text, u32 offset) noexcept {
 TextBackend::~TextBackend() noexcept {
 }
 
+f32 TextBackend::lineAdvance(stl::StringView text, TextStyle style) const noexcept {
+    // One nominal advance per code point. Exact for the stub (8 px per code
+    // point at every size); a proportional backend overrides this.
+    return metrics(style).advance * static_cast<f32>(codepointCount(text, 0, static_cast<u32>(text.length())));
+}
+
 f32 TextBackend::measure(stl::StringView text, TextStyle style) const noexcept {
     return shape(text, style).width;
 }
@@ -278,7 +284,7 @@ LineLayout TextBackend::breakLines(stl::StringView text, TextStyle style, f32 ma
                 ++wordEnd;
             }
 
-            const f32 wordWidth = tm.advance * static_cast<f32>(codepointCount(text, wordBegin, wordEnd));
+            const f32 wordWidth = lineAdvance(stl::StringView(text.data() + wordBegin, wordEnd - wordBegin), style);
 
             if (first) {
                 if (wordWidth > maxWidth) {
@@ -294,12 +300,13 @@ LineLayout TextBackend::breakLines(stl::StringView text, TextStyle style, f32 ma
                         while (chunkEnd < wordEnd) {
                             u32 codepoint = 0;
                             const u32 next = chunkEnd + static_cast<u32>(decodeUtf8(text.data() + chunkEnd, wordEnd - chunkEnd, codepoint));
+                            const f32 step = lineAdvance(stl::StringView(text.data() + chunkEnd, next - chunkEnd), style);
 
-                            if (chunkWidth > 0.0f && chunkWidth + tm.advance > maxWidth) {
+                            if (chunkWidth > 0.0f && chunkWidth + step > maxWidth) {
                                 break;
                             }
 
-                            chunkWidth += tm.advance;
+                            chunkWidth += step;
                             chunkEnd = next;
                         }
 
@@ -333,7 +340,7 @@ LineLayout TextBackend::breakLines(stl::StringView text, TextStyle style, f32 ma
             const u32 spacesBegin = wordEnd;
 
             pos = skipSpaces(text, wordEnd);
-            gapWidth = tm.advance * static_cast<f32>(pos - spacesBegin);
+            gapWidth = lineAdvance(stl::StringView(text.data() + spacesBegin, pos - spacesBegin), style);
         }
 
         storeLine(layout, spans, capacity, LineSpan{lineBegin, lineEnd});
