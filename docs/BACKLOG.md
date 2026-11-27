@@ -17,6 +17,31 @@ what the gate proves — the historical detail lives in the commit.
   compare mean 0.428 / fraction 0.0041. Not covered: the macOS gate; `--compare` prints no
   `max_abs_diff`; `--quick` still runs the AT-SPI client inside `accept.sh`.
 
+- **B12 — Damage refinement**
+  Overflow no longer collapses to `bounds()`: the pair of stored rects with the
+  smallest area growth is united, `absorb()` takes the rects the grown box now
+  touches, and `overflow()` still counts every capacity event. 9 edits keep
+  1000 px² stored vs 1700 for `bounds()` and 4000 for the window; 13 edits in
+  96×64 store 2112 px² vs a 6144 px² full repaint and the damaged render is
+  byte-identical to the full one; 40 edits store 12384 vs 76800. `sizeof(Damage)`
+  is still 152 bytes, NaN components are ignored. Gate: 6 new tests (9, 40 and
+  13-edit cases, a 200-iteration seeded property over coverage/disjointness/
+  determinism, raster pixel equality, fixed size) that fail on the old
+  implementation (ERR 5). Not covered: multi-rect damage through a real GL
+  context; the eviction is greedy, not globally optimal.
+
+- **B26 — Property-test coverage**
+  Seeded property tests for the a11y snapshot diff (3 seeds × 60 random trees:
+  every event justified by a changed channel, count and focus→pre-order order
+  exact; idempotence; overflow stops exactly at 256) and for GL batching
+  (3×80 random lists: one batch per non-empty scissor run, 4 vertices per
+  command, no empty batches; 2×60: a per-row pixel model over a 128×96 readback
+  matches command order and clip bounds). Injections prove the gates: a spurious
+  `NameChanged` gives 9 ERR, no flush on a clip change gives 1 ERR, ignoring the
+  per-command scissor gives 3 ERR. No production bugs found. Not covered: a
+  texture-change flush (the GL path has one shader/atlas), text in the pixel
+  model, AA edges.
+
 ## Backlog
 
 ### Platform coverage
