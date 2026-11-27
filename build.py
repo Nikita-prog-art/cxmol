@@ -177,6 +177,34 @@ generate = command(
     descr="GN",
 )
 
+# ---- embedded font blob ------------------------------------------------------
+# The committed DejaVuSans.ttf is rendered into a C++ byte array in $(B)/gen and
+# compiled into libmol, so every binary carries its font: the SDL_ttf backend
+# loads the bytes and CX_FONT_PATH remains an experiment knob instead of the only
+# way to get text. Generation is a pure function of the font bytes (tools/embed_font.py),
+# so the source is reproducible and, like the molc headers, not committed.
+font_source = "$(S)/mol/text/sdl_ttf/DejaVuSans.ttf"
+font_label = "mol/text/sdl_ttf/DejaVuSans.ttf"
+font_source_output = "$(B)/gen/DejaVuSans_ttf.cpp"
+font_blob = command(
+    name="font",
+    inputs=[font_source],
+    outputs=[font_source_output],
+    cmd=[
+        "python3",
+        "$(S)/tools/embed_font.py",
+        "gen",
+        "--input",
+        font_source,
+        "--label",
+        font_label,
+        "--output",
+        font_source_output,
+    ],
+    cwd="$(S)",
+    descr="FN",
+)
+
 # Recursive: a module may nest (mol/text/sdl_ttf), one flat directory per
 # module is the norm. Tests are picked up by suffix and share one binary.
 #
@@ -196,12 +224,20 @@ mol_sources = [
 mol_unit_sources = [source for source in mol_sources if source.endswith("_ut.cpp")]
 mol_library_sources = [source for source in mol_sources if not source.endswith("_ut.cpp")]
 
+# The generated blob is a library source, not a glob match. Its `inputs` pin the
+# committed font and the hand-written header so either one recompiles it; the
+# explicit `font_blob` dependency keeps the producer in the graph.
+mol_library_sources.append({
+    "src": font_source_output,
+    "inputs": [font_source, "$(S)/mol/text/sdl_ttf/embedded_font.h"],
+})
+
 libmol = library(
     name="libmol",
     srcs=mol_library_sources,
     output="$(B)/libmol.a",
     includes=["$(S)", "$(S)/third_party/stdwin", "$(B)"],
-    deps=[generate, *system_deps],
+    deps=[generate, font_blob, *system_deps],
 )
 
 test = program(

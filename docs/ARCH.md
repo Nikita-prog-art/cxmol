@@ -167,9 +167,9 @@ below min; min wins over shrink, max wins over grow). `MeasureCache` is keyed by
 ## 8. Text
 
 One contract, four backends. `TextBackend` = `match` / `shape` / `rasterize` /
-`metrics`; `shape()` without a glyph buffer is the measure call and must report
-`count = 0`, `truncated = total > 0` (a violation here once made Pango paint no
-ink at all — see §14).
+`metrics` / `lineAdvance`; `shape()` without a glyph buffer is the measure call
+and must report `count = 0`, `truncated = total > 0` (a violation here once made
+Pango paint no ink at all — see §14).
 
 | Backend | Platform | Shaping | Ink |
 | --- | --- | --- | --- |
@@ -183,6 +183,14 @@ Rules that hold across backends:
 - Glyphs are stored in **visual** order (non-decreasing `x`); `byteOffset` and
   `cluster` stay **logical** UTF-8 byte offsets. `width == sum(advance)`, and
   `measure() == shape().width`.
+- `breakLines()` measures through `lineAdvance()`, never `metrics().advance`: the
+  default is one nominal advance per code point (exact for the fixed-width stub),
+  and `sdl_ttf` overrides it with the real per-glyph advances plus adjacent
+  kerning, cached per (26.6 size, code point) and (size, glyph pair). On a
+  proportional face the inherited nominal `M` advance wrapped twelve `i` into
+  four lines and put 128 px of `W` ink on a 112 px line; the shaped advance does
+  neither. The override is bit-identical to `measure()`, and it never touches the
+  size stamp that pairs `shape()` with `rasterize()`.
 - `rasterize()` carries no style, so it uses the em size stamped by the last
   `shape()` (the pairing rule).
 - Ink follows the shape: `Glyph::glyph` carries the shaper's own glyph id (Pango's
@@ -194,8 +202,14 @@ Rules that hold across backends:
   degrades to the isolated form instead of a wrong outline. Joined Arabic forms
   and ligatures (`سلام`, `لا`, `fi`) therefore paint joined ink at the same width
   and the same logical `byteOffset`/`cluster`.
-- Deterministic for the same font bytes; the committed DejaVuSans is loaded from
-  its compile-time path (`CX_FONT_PATH` / `CX_DWRITE_FONT` override).
+- Deterministic for the same font bytes. The committed DejaVuSans is **embedded**
+  in libmol: `tools/embed_font.py` renders `mol/text/sdl_ttf/DejaVuSans.ttf` into
+  `.build/gen/DejaVuSans_ttf.cpp` (generated, never committed, byte-identical on
+  every regeneration) and `SdlTtfBackend` opens those bytes through
+  `FT_New_Memory_Face` and `TTF_OpenFontIO`, using their FNV-1a hash as the atlas
+  identity. `CX_FONT_PATH` still selects a file instead (an experiment:
+  `SdlTtfBackend(u8"")` forces the embedded bytes), and DirectWrite keeps its own
+  `IDWriteFontFileLoader` over the same TTF bytes (`CX_DWRITE_FONT`).
 - Direction: `textDirection()` applies UAX#9 P2/P3 (first strong character,
   `Neutral` when there is none), Pango sets the paragraph level from it and
   reorders mixed runs visually; `String` aligns RTL values to the inner right
@@ -309,16 +323,18 @@ View tree ──dumpA11yTree──────────► deterministic text
 ## 13. Build and gates
 
 `build.py` discovers everything: `mol/*/*.cpp` → `libmol.a`, every `*_ut.cpp` →
-`tst/test`, every `app/*/main.cpp` → a binary, plus the `gen` target and a root
-symlink for each artifact. No source lists by hand. `dev/build.sh` resolves
-stdwin's `libstd.a` (`$CX_STDWIN_LIB`, a local `.build*`, the main worktree, or
-by building stdwin) and fails on the first red test.
+`tst/test`, every `app/*/main.cpp` → a binary, plus the `gen` target (`.view.tree`
+→ headers) and the `font` target (committed TTF → `.build/gen/DejaVuSans_ttf.cpp`,
+compiled into libmol), and a root symlink for each artifact. No source lists by
+hand, and no generator output is committed. `dev/build.sh` resolves stdwin's
+`libstd.a` (`$CX_STDWIN_LIB`, a local `.build*`, the main worktree, or by building
+stdwin) and fails on the first red test.
 
 | Gate | Command | Proves |
 | --- | --- | --- |
-| native | `JOBS=8 ./dev/build.sh` | build + full suite, **361** tests, 0 ERR |
-| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--bench4k`, `--gl-idle`; AT-SPI line |
-| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **337** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
+| native | `JOBS=8 ./dev/build.sh` | build + full suite, **391** tests, 0 ERR |
+| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--bench4k`, `--gl-idle`; AT-SPI line |
+| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **349** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
 | matrix | `./dev/matrix.sh` | all of the above in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2 |

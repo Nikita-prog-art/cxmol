@@ -1,3 +1,4 @@
+#include <mol/text/sdl_ttf/embedded_font.h>
 #include <mol/text/sdl_ttf/ttf.h>
 
 #include <stdlib.h>
@@ -305,16 +306,28 @@ namespace cx {
         return count_;
     }
 
-    stl::StringView SdlTtfBackend::defaultFontPath() noexcept {
+    stl::StringView SdlTtfBackend::overrideFontPath() noexcept {
         const char* overridePath = getenv("CX_FONT_PATH");
 
         if (overridePath != nullptr && overridePath[0] != '\0') {
             return stl::StringView(overridePath);
         }
 
+        return stl::StringView();
+    }
+
+    stl::StringView SdlTtfBackend::defaultFontPath() noexcept {
+        const stl::StringView overridePath = overrideFontPath();
+
+        if (!overridePath.empty()) {
+            return overridePath;
+        }
+
         // __FILE__ is the path the build passed to the compiler, so the default
         // finds the committed asset both from the checkout root and from a
         // linked worktree, without baking a working directory into the source.
+        // The backend itself reads the embedded bytes; this path is how tools
+        // and tests reach the committed file.
         static u8 buffer[maxPathBytes];
         static size_t length = 0;
         static bool built = false;
@@ -400,6 +413,10 @@ namespace cx {
         FT_Library library = nullptr;
         FT_Face face = nullptr;
         TTF_Font* font = nullptr;
+        // In-memory stream for the embedded bytes. Ownership stays here
+        // (TTF_OpenFontIO is called with closeio = false), so a failed open
+        // cannot double-close it and the stream outlives the font exactly.
+        SDL_IOStream* stream = nullptr;
         GlyphAtlas atlas;
         char path[maxPathBytes] = {};
         u32 fontId = 0;
@@ -411,9 +428,42 @@ namespace cx {
         bool stamped = false;
         bool ready = false;
 
+        // lineAdvance() caches. Both are fixed open-addressed tables keyed by
+        // the 26.6 size (the DPI is fixed per backend, so it needs no key), and
+        // hold no pointers: the contents are a pure function of the requests
+        // since the last clear, and a full table is cleared as a whole, so the
+        // atlas-style determinism argument applies here too. An entry stores the
+        // exact f32 the shaping path would accumulate, so a sum of cache hits is
+        // bit-identical to shape().width.
+        static constexpr u32 advanceCapacity = 1024;
+        static constexpr u32 kernCapacity = 512;
+
+        struct AdvanceEntry {
+            bool used;
+            i32 size26;
+            u32 codepoint;
+            f32 advance;
+        };
+
+        struct KernEntry {
+            bool used;
+            i32 size26;
+            u32 left;
+            u32 right;
+            f32 kerning;
+        };
+
+        AdvanceEntry advances[advanceCapacity] = {};
+        u32 advanceCount = 0;
+        KernEntry kernings[kernCapacity] = {};
+        u32 kernCount = 0;
+
         ~Impl() noexcept {
             if (font != nullptr) {
                 TTF_CloseFont(font);
+            }
+            if (stream != nullptr) {
+                SDL_CloseIO(stream);
             }
             if (face != nullptr) {
                 FT_Done_Face(face);
@@ -428,8 +478,104 @@ namespace cx {
             return requested > 0 ? requested : baseSize26;
         }
 
+        static u32 advanceHash(i32 size26, u32 codepoint) noexcept {
+            u32 hash = 2166136261u;
+
+            hash = (hash ^ static_cast<u32>(size26)) * 16777619u;
+            hash = (hash ^ codepoint) * 16777619u;
+            return hash ^ (hash >> 15);
+        }
+
+        static u32 kernHash(i32 size26, u32 left, u32 right) noexcept {
+            u32 hash = 2166136261u;
+
+            hash = (hash ^ static_cast<u32>(size26)) * 16777619u;
+            hash = (hash ^ left) * 16777619u;
+            hash = (hash ^ right) * 16777619u;
+            return hash ^ (hash >> 15);
+        }
+
+        // Advance of one code point at `size26`, cached. The FreeType query is
+        // exactly the one shape() uses, so the value is the shaped advance.
+        f32 advanceOf(i32 size26, u32 codepoint) noexcept {
+            if (advanceCount >= advanceCapacity) {
+                for (u32 i = 0; i < advanceCapacity; ++i) {
+                    advances[i].used = false;
+                }
+
+                advanceCount = 0;
+            }
+
+            u32 index = advanceHash(size26, codepoint) & (advanceCapacity - 1);
+
+            while (advances[index].used) {
+                if (advances[index].size26 == size26 && advances[index].codepoint == codepoint) {
+                    return advances[index].advance;
+                }
+
+                index = (index + 1) & (advanceCapacity - 1);
+            }
+
+            const FT_UInt glyphIndex = FT_Get_Char_Index(face, codepoint);
+            f32 advance = 0.0f;
+
+            if (FT_Load_Glyph(face, glyphIndex, FT_LOAD_DEFAULT) == 0) {
+                advance = static_cast<f32>(face->glyph->advance.x) / 64.0f;
+            }
+
+            advances[index].used = true;
+            advances[index].size26 = size26;
+            advances[index].codepoint = codepoint;
+            advances[index].advance = advance;
+            ++advanceCount;
+            return advance;
+        }
+
+        // Kerning between two glyph indices at `size26`, cached; the query and
+        // the 26.6 conversion match shape().
+        f32 kerningOf(i32 size26, u32 left, u32 right) noexcept {
+            if (kernCount >= kernCapacity) {
+                for (u32 i = 0; i < kernCapacity; ++i) {
+                    kernings[i].used = false;
+                }
+
+                kernCount = 0;
+            }
+
+            u32 index = kernHash(size26, left, right) & (kernCapacity - 1);
+
+            while (kernings[index].used) {
+                if (kernings[index].size26 == size26 && kernings[index].left == left && kernings[index].right == right) {
+                    return kernings[index].kerning;
+                }
+
+                index = (index + 1) & (kernCapacity - 1);
+            }
+
+            FT_Vector vector{};
+            f32 kerning = 0.0f;
+
+            if (FT_Get_Kerning(face, static_cast<FT_UInt>(left), static_cast<FT_UInt>(right), FT_KERNING_UNFITTED, &vector) == 0) {
+                kerning = static_cast<f32>(vector.x) / 64.0f;
+            }
+
+            kernings[index].used = true;
+            kernings[index].size26 = size26;
+            kernings[index].left = left;
+            kernings[index].right = right;
+            kernings[index].kerning = kerning;
+            ++kernCount;
+            return kerning;
+        }
+
         bool init(stl::StringView fontPath, f32 pixelSize, i32 resolution) noexcept {
-            if (!copyPath(fontPath, path, sizeof(path))) {
+            // An empty path selects the embedded blob: the bytes live in static
+            // storage for the whole process, which is exactly the lifetime
+            // FT_New_Memory_Face and SDL_IOFromConstMem require. A non-empty path
+            // is the CX_FONT_PATH / explicit-constructor experiment.
+            const bool fromFile = !fontPath.empty();
+
+            if (fromFile && !copyPath(fontPath, path, sizeof(path))) {
                 return false;
             }
 
@@ -438,35 +584,66 @@ namespace cx {
             const i32 requested = size26FromPixels(pixelSize);
             baseSize26 = requested > 0 ? requested : 16 * 64;
 
+            const FontBlob blob = embeddedDejaVuSans();
+
             if (FT_Init_FreeType(&library) != 0) {
                 library = nullptr;
                 return false;
             }
-            if (FT_New_Face(library, path, 0, &face) != 0) {
-                face = nullptr;
-                return false;
+
+            if (fromFile) {
+                if (FT_New_Face(library, path, 0, &face) != 0) {
+                    face = nullptr;
+                    return false;
+                }
+            } else {
+                if (blob.data == nullptr || blob.size == 0) {
+                    return false;
+                }
+                if (FT_New_Memory_Face(library, reinterpret_cast<const FT_Byte*>(blob.data), static_cast<FT_Long>(blob.size), 0, &face) != 0) {
+                    face = nullptr;
+                    return false;
+                }
             }
+
             if ((face->face_flags & FT_FACE_FLAG_SCALABLE) == 0) {
                 return false;
             }
 
-            // SDL_ttf opens the same file through its own loader; a file its
+            // SDL_ttf opens the same bytes through its own loader; a face its
             // parser rejects is not served even when FreeType was more lenient.
             // The handle is kept as the backend's SDL_ttf ownership; FreeType
             // renders because it exposes A8 buffers and 26.6 metrics directly.
-            font = TTF_OpenFont(path, static_cast<float>(baseSize26) / 64.0f);
+            if (fromFile) {
+                font = TTF_OpenFont(path, static_cast<float>(baseSize26) / 64.0f);
+            } else {
+                stream = SDL_IOFromConstMem(blob.data, blob.size);
+
+                if (stream == nullptr) {
+                    return false;
+                }
+
+                font = TTF_OpenFontIO(stream, false, static_cast<float>(baseSize26) / 64.0f);
+            }
 
             if (font == nullptr) {
                 return false;
             }
 
-            size_t pathLength = 0;
+            if (fromFile) {
+                size_t pathLength = 0;
 
-            while (path[pathLength] != '\0') {
-                ++pathLength;
+                while (path[pathLength] != '\0') {
+                    ++pathLength;
+                }
+
+                fontId = hashBytes(reinterpret_cast<const u8*>(path), pathLength);
+            } else {
+                // Identity is the font bytes: two backends over the embedded font
+                // share atlas entries, and an experiment file holding a different
+                // face can never collide with them.
+                fontId = hashBytes(blob.data, blob.size);
             }
-
-            fontId = hashBytes(reinterpret_cast<const u8*>(path), pathLength);
 
             if (!setFaceSize(face, currentSize26, currentDpi, baseSize26, dpi)) {
                 return false;
@@ -487,9 +664,10 @@ namespace cx {
             result.descent = ceilPixels(-face->size->metrics.descender);
             result.lineHeight = ceilPixels(face->size->metrics.height);
 
-            // The inherited breakLines() only knows one advance per code point,
-            // so report a representative nominal advance ('M'); callers that
-            // need exact widths shape the text.
+            // Nominal advance: the advance of 'M'. breakLines() no longer
+            // reads it (it measures through lineAdvance()), so this stays a
+            // representative single-line-box value for callers that only want a
+            // per-character estimate.
             const FT_UInt index = FT_Get_Char_Index(face, 'M');
 
             if (index != 0 && FT_Load_Glyph(face, index, FT_LOAD_DEFAULT) == 0) {
@@ -643,6 +821,46 @@ namespace cx {
         return shaped;
     }
 
+    f32 SdlTtfBackend::lineAdvance(stl::StringView text, TextStyle style) const noexcept {
+        if (impl_ == nullptr || !impl_->ready) {
+            return 0.0f;
+        }
+
+        Impl& impl = *impl_;
+        const i32 size26 = impl.resolveSize26(style.size);
+
+        if (!setFaceSize(impl.face, impl.currentSize26, impl.currentDpi, size26, impl.dpi)) {
+            return 0.0f;
+        }
+
+        // Same accumulation order as shape(): kerning of the previous pair,
+        // then the glyph advance. That makes the total bit-identical to
+        // shape(text).width for the same style instead of a second, slightly
+        // different sum.
+        const size_t length = text.length();
+        size_t offset = 0;
+        f32 pen = 0.0f;
+        u32 previous = 0;
+        bool havePrevious = false;
+
+        while (offset < length) {
+            u32 codepoint = 0;
+            const size_t bytes = decodeUtf8(text.data() + offset, length - offset, codepoint);
+            const u32 index = static_cast<u32>(FT_Get_Char_Index(impl.face, codepoint));
+
+            if (havePrevious) {
+                pen += impl.kerningOf(size26, previous, index);
+            }
+
+            pen += impl.advanceOf(size26, codepoint);
+            previous = index;
+            havePrevious = true;
+            offset += bytes;
+        }
+
+        return pen;
+    }
+
     bool SdlTtfBackend::rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept {
         if (mask == nullptr || width <= 0 || height <= 0 || stride < width || shaped.glyphs == nullptr || shaped.count == 0) {
             return false;
@@ -769,6 +987,10 @@ namespace cx {
 
     bool SdlTtfBackend::rasterize(const ShapedText&, Point, u8*, i32, i32, i32) const noexcept {
         return false;
+    }
+
+    f32 SdlTtfBackend::lineAdvance(stl::StringView, TextStyle) const noexcept {
+        return 0.0f;
     }
 
     TextMetrics SdlTtfBackend::metrics(TextStyle) const noexcept {

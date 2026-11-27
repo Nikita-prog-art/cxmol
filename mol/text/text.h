@@ -186,6 +186,15 @@ namespace cx {
         // style.
         virtual TextMetrics metrics(TextStyle style) const noexcept = 0;
 
+        // Width of `text` as greedy line breaking sees it. The default is one
+        // nominal advance (metrics(style).advance) per code point, which is exact
+        // for the fixed-width stub and only an average for a proportional face.
+        // A proportional backend overrides it with the real advances of the
+        // glyphs it would shape, so breakLines() lands on the shaped width
+        // instead of that average. It is allocation-free and deterministic, and
+        // it is not part of the measure() == shape().width invariant.
+        virtual f32 lineAdvance(stl::StringView text, TextStyle style) const noexcept;
+
         // Shaped width of the whole text, without storing glyphs.
         f32 measure(stl::StringView text, TextStyle style) const noexcept;
 
@@ -221,8 +230,9 @@ namespace cx {
         // Empty or all-space text is one empty line {0, 0}. Spans are written in
         // order into `spans[0..capacity)`; the returned count and height always
         // cover the whole text. Widths are measured with TextMetrics::advance per
-        // code point, so a proportional backend breaks approximately (shape()
-        // has the exact widths).
+        // code point, so a backend that overrides lineAdvance() measures its
+        // own advances (sdl_ttf does, bit-identical to measure()) and every
+        // other backend still breaks approximately.
         LineLayout breakLines(stl::StringView text, TextStyle style, f32 maxWidth, LineSpan* spans = nullptr, size_t capacity = 0) const noexcept;
 
         // Total number of lines for the same layout, without a span buffer.

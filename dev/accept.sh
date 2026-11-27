@@ -115,6 +115,13 @@ else
     fail "AT-SPI2 live client gate failed"
 fi
 
+say "embedded font blob generator (committed TTF -> C++, two generations identical)"
+python3 tools/embed_font.py check \
+    --input mol/text/sdl_ttf/DejaVuSans.ttf \
+    --label mol/text/sdl_ttf/DejaVuSans.ttf \
+    --scratch .tmp \
+    >/dev/null || fail "font blob generation is not deterministic"
+
 say "todo deterministic stub text backend (--text=stub)"
 ./todo --text=stub --headless >/dev/null 2>&1 || fail "todo --text=stub --headless failed"
 

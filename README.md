@@ -79,7 +79,7 @@ retries a loaded run.
 | `mol/paint` | frozen `geom.h`/`canvas.h`, `DrawList` and its deterministic dump |
 | `mol/raster` | CPU RGBA8 rasterizer: AA rects/rounds, clip, text through a `TextBackend`, opaque-rect fast paths |
 | `mol/text` | `TextBackend` interface, deterministic stub, line breaking, `textDirection` (first-strong LTR/RTL) |
-| `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend, antialiased A8 glyph atlas, committed DejaVuSans font |
+| `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend, antialiased A8 glyph atlas, exact line-breaking advances, committed DejaVuSans embedded at build time |
 | `mol/text/dwrite` | Windows DirectWrite backend: analyzer shaping, line metrics, grayscale-AA A8 masks, committed TTF through a custom `IDWriteFontFileLoader` |
 | `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`, windowed WGL `GlSurface`, UIA provider, GDI `captureClientArea`, `readGlPixels`), WGL offscreen surface |
 | `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer, R8 glyph atlas, scissor-based damage, `setContentScale` |
@@ -94,7 +94,7 @@ retries a loaded run.
 | `mol/view` | view tree, manual bind, measure/arrange/paint, focus, keyboard/wheel/scroll, hover, clipping |
 | `mol/bricks` | page, button, string (RTL caret/alignment), row, scroll, virtualized list, label, theme |
 | `mol/prop` | `CX_PROP*` property macros used by bricks and generated classes |
-| `tools/molc` | `.view.tree` → `.build/gen/<Class>.view.h` + localization, wired into `build.py` |
+| `tools/molc`, `tools/embed_font.py` | `.view.tree` → `.build/gen/<Class>.view.h` + localization, and the committed TTF → `.build/gen/DejaVuSans_ttf.cpp`; both wired into `build.py` |
 | `app/hello`, `app/counter`, `app/todo` | smoke binary, M0 slice, M1 todo slice |
 | `docs/ARCH.md` | architecture: layers, one frame end to end, seams, invariants, gates, traps |
 | `docs/BACKLOG.md` | status, milestone history, remaining work with acceptance criteria |

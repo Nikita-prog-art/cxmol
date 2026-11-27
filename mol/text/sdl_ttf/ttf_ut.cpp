@@ -1,4 +1,7 @@
+#include <mol/text/sdl_ttf/embedded_font.h>
 #include <mol/text/sdl_ttf/ttf.h>
+
+#include <stdio.h>
 
 #include <std/tst/ut.h>
 
@@ -56,6 +59,128 @@ namespace {
         }
 
         return true;
+    }
+
+    // True when every inked column of `text` lies left of `maxWidth`: the run is
+    // shaped and rasterized into a mask wider than the run, so coverage that
+    // crosses the limit is visible instead of clipped away. Exact advances keep
+    // the ink inside the line box; a nominal advance does not.
+    bool inkFitsWithin(const cx::TextBackend& backend, StringView text, cx::TextStyle style, cx::f32 maxWidth) {
+        cx::Glyph glyphs[64];
+        const cx::ShapedText shaped = backend.shape(text, style, glyphs, 64);
+
+        if (shaped.count == 0 || shaped.truncated) {
+            return false;
+        }
+
+        const cx::Size extent = cx::coverageSize(shaped);
+        const i32 width = static_cast<i32>(extent.w);
+        const i32 height = static_cast<i32>(extent.h);
+
+        if (width <= 0 || height <= 0 || width > 1024 || height > 64) {
+            return false;
+        }
+
+        static u8 mask[1024 * 64];
+
+        fillBytes(mask, sizeof(mask), static_cast<u8>(0));
+
+        if (!backend.rasterize(shaped, cx::Point{0.0f, 0.0f}, mask, width, height, width)) {
+            return false;
+        }
+
+        i32 limit = static_cast<i32>(maxWidth);
+
+        if (static_cast<cx::f32>(limit) < maxWidth) {
+            ++limit;
+        }
+
+        for (i32 y = 0; y < height; ++y) {
+            const u8* row = mask + static_cast<size_t>(y) * static_cast<size_t>(width);
+
+            for (i32 x = limit; x < width; ++x) {
+                if (row[x] != 0) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    // FNV-1a 32 over a byte range: the identity the backend and the generated
+    // blob use, recomputed here so a wrong embed cannot agree with itself.
+    u32 fnv1a32(const u8* data, size_t size) {
+        u32 hash = 2166136261u;
+
+        for (size_t i = 0; i < size; ++i) {
+            hash = (hash ^ static_cast<u32>(data[i])) * 16777619u;
+        }
+
+        return hash;
+    }
+
+    // A StringView is not NUL-terminated in general; fopen wants a C string.
+    bool makePath(const StringView view, char* out, size_t capacity) {
+        if (view.length() + 1 > capacity) {
+            return false;
+        }
+
+        for (size_t i = 0; i < view.length(); ++i) {
+            out[i] = static_cast<char>(view[i]);
+        }
+
+        out[view.length()] = '\0';
+        return true;
+    }
+
+    enum class FileCompare {
+        Unreadable,
+        Same,
+        Differs,
+    };
+
+    // Streams a file against the blob in 4 KiB chunks: byte equality without a
+    // second copy of the font in the test binary's heap and without a fixture.
+    FileCompare compareFile(const StringView path, const cx::FontBlob& blob) {
+        char name[1024];
+
+        if (!makePath(path, name, sizeof(name))) {
+            return FileCompare::Unreadable;
+        }
+
+        FILE* file = fopen(name, "rb");
+
+        if (file == nullptr) {
+            return FileCompare::Unreadable;
+        }
+
+        u8 chunk[4096];
+        size_t offset = 0;
+        FileCompare result = FileCompare::Same;
+
+        while (true) {
+            const size_t read = fread(chunk, 1, sizeof(chunk), file);
+
+            if (read == 0) {
+                break;
+            }
+            if (offset + read > blob.size || !sameBytes(blob.data + offset, chunk, read)) {
+                result = FileCompare::Differs;
+                break;
+            }
+
+            offset += read;
+        }
+
+        if (result == FileCompare::Same) {
+            if (offset != blob.size || !feof(file)) {
+                result = FileCompare::Differs;
+            }
+        }
+
+        fclose(file);
+        return result;
     }
 
     // FreeType renders a blended A8 mask, so a round glyph must have partially
@@ -431,6 +556,260 @@ STD_TEST_SUITE(TextSdlTtf) {
         STD_INSIST(!malformed.valid());
         STD_INSIST(!malformed.match(u8"DejaVu Sans"));
         STD_INSIST(!malformed.rasterize(shaped, cx::Point{0.0f, 0.0f}, mask, 16, 16, 16));
+    }
+
+    // The inherited breakLines() measures a word as `metrics().advance` times its
+    // code point count. On this proportional face the nominal advance is 'M'
+    // (14 px at 16 px), so twelve 'i' (48 px of real text) were wrapped into
+    // four lines at a 60 px limit. With exact advances the same text is one
+    // line whose shaped width, and whose ink, stay inside the limit.
+    STD_TEST(BreakLinesFitsNarrowTextOnOneLine) {
+        if (!haveRealBackend()) {
+            return;
+        }
+
+        const cx::TextStyle style{16.0f};
+        const StringView narrow = u8"iiiiiiiiiiii";
+        const cx::f32 narrowWidth = sharedBackend().measure(narrow, style);
+        const cx::f32 nominal = sharedBackend().metrics(style).advance * 12.0f;
+        const cx::f32 maxWidth = narrowWidth + 0.5f;
+
+        // The face really is proportional: the nominal advance overstates this
+        // text by more than 3x, which is what made the old breaking wrong.
+        STD_INSIST(nominal > narrowWidth * 3.0f);
+
+        cx::LineSpan spans[8]{};
+        const cx::LineLayout layout = sharedBackend().breakLines(narrow, style, maxWidth, spans, 8);
+
+        STD_INSIST(layout.count == 1);
+        STD_INSIST(layout.stored == 1);
+        STD_INSIST(spans[0].begin == 0);
+        STD_INSIST(spans[0].end == 12);
+        STD_INSIST(sharedBackend().measure(narrow, style) <= maxWidth);
+        STD_INSIST(inkFitsWithin(sharedBackend(), narrow, style, maxWidth));
+
+        // Same text with the line box exactly as wide as the shaped width fits
+        // too; the boxes are not one-off lucky rounding.
+        const cx::LineLayout exact = sharedBackend().breakLines(narrow, style, narrowWidth, spans, 8);
+        STD_INSIST(exact.count == 1);
+    }
+
+    // A wide glyph is the other failure direction: the nominal 'M' advance is
+    // *narrower* than 'W', so the inherited breaking put eight 16 px 'W' (128 px
+    // of ink) on a 112 px line. Exact advances split at seven.
+    STD_TEST(BreakLinesSplitsWideTextInsideMaxWidth) {
+        if (!haveRealBackend()) {
+            return;
+        }
+
+        const cx::TextStyle style{16.0f};
+        const StringView wide = u8"WWWWWWWWWW";
+        const StringView seven = u8"WWWWWWW";
+        const cx::f32 maxWidth = sharedBackend().measure(seven, style);
+        const cx::f32 nominal = sharedBackend().metrics(style).advance;
+
+        STD_INSIST(sharedBackend().measure(u8"W", style) > nominal);
+
+        cx::LineSpan spans[8]{};
+        const cx::LineLayout layout = sharedBackend().breakLines(wide, style, maxWidth, spans, 8);
+
+        STD_INSIST(layout.count == 2);
+        STD_INSIST(layout.stored == 2);
+        STD_INSIST(spans[0].begin == 0);
+        STD_INSIST(spans[0].end == 7);
+        STD_INSIST(spans[1].begin == 7);
+        STD_INSIST(spans[1].end == 10);
+
+        // Every stored line is inside the limit both by shaped width and by ink.
+        for (size_t i = 0; i < layout.stored; ++i) {
+            const StringView line = StringView(wide.data() + spans[i].begin, spans[i].end - spans[i].begin);
+
+            STD_INSIST(sharedBackend().measure(line, style) <= maxWidth);
+            STD_INSIST(inkFitsWithin(sharedBackend(), line, style, maxWidth));
+        }
+    }
+
+    // The breaking width is not a parallel estimate: it is the shaped width,
+    // accumulated from the same FreeType queries in the same order, so it is
+    // exactly what measure() reports (kerning pairs included).
+    STD_TEST(LineAdvanceMatchesTheShapedWidth) {
+        if (!haveRealBackend()) {
+            return;
+        }
+
+        const cx::TextStyle style{16.0f};
+        const StringView samples[] = {u8"", u8" ", u8"   ", u8"AV", u8"To", u8"AVAWA", u8"Hello, world", u8"iiii", u8"WWWW", StringView(u8"Тест"), StringView(u8"iii WWW")};
+
+        for (const StringView& sample : samples) {
+            STD_INSIST(sharedBackend().lineAdvance(sample, style) == sharedBackend().measure(sample, style));
+        }
+
+        // The cache is keyed by the 26.6 size: the same text at another size is
+        // its own entry and still exact.
+        const cx::TextStyle small{9.0f};
+        STD_INSIST(sharedBackend().lineAdvance(u8"AV To", small) == sharedBackend().measure(u8"AV To", small));
+        STD_INSIST(sharedBackend().lineAdvance(u8"AV To", small) != sharedBackend().lineAdvance(u8"AV To", style));
+
+        // A repeat after the first pass answers from the cache with the same
+        // value, and does not grow the glyph atlas (lineAdvance never rasterizes).
+        const u32 atlasBefore = sharedBackend().atlasGlyphs();
+        STD_INSIST(sharedBackend().lineAdvance(u8"Hello, world", style) == sharedBackend().measure(u8"Hello, world", style));
+        STD_INSIST(sharedBackend().atlasGlyphs() == atlasBefore);
+    }
+
+    // lineAdvance() changes the face size under the hood. It must not disturb the
+    // shape()/rasterize() pairing rule: rasterize still draws the size that the
+    // paired shape() stamped, not the size a later lineAdvance() asked for.
+    STD_TEST(LineAdvanceKeepsTheShapeRasterizePairing) {
+        if (!haveRealBackend()) {
+            return;
+        }
+
+        cx::SdlTtfBackend backend;
+        STD_INSIST(backend.valid());
+
+        cx::Glyph glyphs[4];
+        const cx::ShapedText shaped = backend.shape(u8"W", cx::TextStyle{20.0f}, glyphs, 4);
+        const cx::Size extent = cx::coverageSize(shaped);
+        const i32 width = static_cast<i32>(extent.w);
+        const i32 height = static_cast<i32>(extent.h);
+
+        STD_INSIST(width > 0 && height > 0 && width <= 192 && height <= 64);
+
+        u8 first[192 * 64];
+        u8 second[192 * 64];
+
+        fillBytes(first, sizeof(first), static_cast<u8>(0));
+        fillBytes(second, sizeof(second), static_cast<u8>(0));
+
+        STD_INSIST(backend.rasterize(shaped, cx::Point{0.0f, 0.0f}, first, width, height, width));
+
+        // A different size between shape() and rasterize().
+        STD_INSIST(backend.lineAdvance(u8"W", cx::TextStyle{7.0f}) > 0.0f);
+
+        STD_INSIST(backend.rasterize(shaped, cx::Point{0.0f, 0.0f}, second, width, height, width));
+        STD_INSIST(sameBytes(first, second, static_cast<size_t>(width) * static_cast<size_t>(height)));
+        STD_INSIST(countNotEqual(first, static_cast<size_t>(width) * static_cast<size_t>(height), static_cast<u8>(0)) > 0);
+    }
+
+    // The blob linked into libmol is the committed font, byte for byte. The hash
+    // is pinned inline so a stale or truncated embed fails on every host, even
+    // where the file itself is not readable (a Windows process cannot open a WSL
+    // source path); the file comparison is the stronger check where it can run.
+    STD_TEST(EmbeddedBlobIsTheCommittedFont) {
+        const cx::FontBlob blob = cx::embeddedDejaVuSans();
+
+        STD_INSIST(blob.data != nullptr);
+        STD_INSIST(blob.size == 759720u);
+        STD_INSIST(cx::embeddedDejaVuSansHash() == 0x4e78cd30u);
+        STD_INSIST(fnv1a32(blob.data, blob.size) == cx::embeddedDejaVuSansHash());
+
+        // The committed asset is a path, never a second copy of the bytes.
+        STD_INSIST(!cx::SdlTtfBackend::defaultFontPath().empty());
+
+        if (!cx::SdlTtfBackend::overrideFontPath().empty()) {
+            return;
+        }
+
+        const FileCompare compared = compareFile(cx::SdlTtfBackend::defaultFontPath(), blob);
+
+        STD_INSIST(compared != FileCompare::Differs);
+#if !defined(_WIN32)
+        STD_INSIST(compared == FileCompare::Same);
+#endif
+    }
+
+    // An explicitly empty path selects the embedded bytes: no font file is opened
+    // at all, yet the backend is valid and paints. Before the blob existed this
+    // constructor was inert (FT_New_Face on an empty path fails).
+    STD_TEST(EmptyFontPathLoadsTheEmbeddedBlob) {
+        if (!haveRealBackend()) {
+            return;
+        }
+
+        cx::SdlTtfBackend embedded{StringView()};
+
+        STD_INSIST(embedded.valid());
+        STD_INSIST(embedded.match(u8""));
+        STD_INSIST(embedded.match(u8"DejaVu Sans"));
+
+        const cx::TextStyle style{16.0f};
+        const cx::TextMetrics tm = embedded.metrics(style);
+
+        STD_INSIST(tm.lineHeight > 0.0f);
+        STD_INSIST(tm.ascent > 0.0f);
+        STD_INSIST(embedded.measure(u8"Hello", style) > 0.0f);
+
+        cx::Glyph glyphs[4];
+        const cx::ShapedText shaped = embedded.shape(u8"W", style, glyphs, 4);
+        const cx::Size extent = cx::coverageSize(shaped);
+        const i32 width = static_cast<i32>(extent.w);
+        const i32 height = static_cast<i32>(extent.h);
+
+        STD_INSIST(shaped.count == 1);
+        STD_INSIST(width > 0 && height > 0 && width <= 64 && height <= 64);
+
+        u8 mask[64 * 64];
+
+        fillBytes(mask, sizeof(mask), static_cast<u8>(0));
+        STD_INSIST(embedded.rasterize(shaped, cx::Point{0.0f, 0.0f}, mask, width, height, width));
+        STD_INSIST(countNotEqual(mask, static_cast<size_t>(width) * static_cast<size_t>(height), static_cast<u8>(0)) > 0);
+    }
+
+    // The embedded bytes and the committed file are the same face, so the same
+    // text shapes and rasterizes to the same A8 coverage — compared in memory,
+    // never stored as an image.
+    STD_TEST(EmbeddedRenderingMatchesTheFileRendering) {
+        if (!haveRealBackend() || !cx::SdlTtfBackend::overrideFontPath().empty()) {
+            return;
+        }
+
+        cx::SdlTtfBackend embedded{StringView()};
+
+        STD_INSIST(embedded.valid());
+
+        cx::SdlTtfBackend file(cx::SdlTtfBackend::defaultFontPath());
+
+        if (!file.valid()) {
+            // The committed file is not readable from this process (the Windows
+            // cross run): the embedded blob is the only source there.
+            return;
+        }
+
+        const StringView samples[] = {u8"Hello, world", u8"iiii WWWW", u8"AVATAR To", StringView(u8"Тест"), StringView(u8"Hello, 世界")};
+        const cx::TextStyle styles[] = {cx::TextStyle{16.0f}, cx::TextStyle{24.0f}};
+        static u8 embeddedMask[512 * 64];
+        static u8 fileMask[512 * 64];
+
+        for (const cx::TextStyle style : styles) {
+            for (const StringView& sample : samples) {
+                cx::Glyph embeddedGlyphs[64];
+                cx::Glyph fileGlyphs[64];
+                const cx::ShapedText a = embedded.shape(sample, style, embeddedGlyphs, 64);
+                const cx::ShapedText b = file.shape(sample, style, fileGlyphs, 64);
+
+                STD_INSIST(a.count > 0);
+                STD_INSIST(a.count == b.count);
+                STD_INSIST(!a.truncated && !b.truncated);
+                STD_INSIST(a.width == b.width);
+                STD_INSIST(a.ascent == b.ascent);
+                STD_INSIST(a.descent == b.descent);
+
+                const cx::Size extent = cx::coverageSize(a);
+                const i32 width = static_cast<i32>(extent.w);
+                const i32 height = static_cast<i32>(extent.h);
+
+                STD_INSIST(width > 0 && height > 0 && width <= 512 && height <= 64);
+
+                fillBytes(embeddedMask, sizeof(embeddedMask), static_cast<u8>(0));
+                fillBytes(fileMask, sizeof(fileMask), static_cast<u8>(0));
+
+                STD_INSIST(embedded.rasterize(a, cx::Point{0.0f, 0.0f}, embeddedMask, width, height, width));
+                STD_INSIST(file.rasterize(b, cx::Point{0.0f, 0.0f}, fileMask, width, height, width));
+                STD_INSIST(sameBytes(embeddedMask, fileMask, static_cast<size_t>(width) * static_cast<size_t>(height)));
+                STD_INSIST(countNotEqual(embeddedMask, static_cast<size_t>(width) * static_cast<size_t>(height), static_cast<u8>(0)) > 0);
+            }
+        }
     }
 
     STD_TEST(AtlasIsBoundedAndReusesEntries) {
