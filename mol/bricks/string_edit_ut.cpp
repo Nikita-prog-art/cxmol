@@ -709,6 +709,36 @@ STD_TEST_SUITE(BricksStringEdit) {
         resetClipboard();
     }
 
+    STD_TEST(CollapsingASelectionAtTheCaretStillRepaints) {
+        cx::ViewRoot root;
+        cx::String field;
+        cx::DrawList list;
+
+        root.setRoot(&field);
+        field.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 32.0f});
+        field.setValue(u8"abcd");
+        STD_INSIST(field.focus());
+
+        // Shift+Home leaves the caret at 0 with the anchor at the end, so the
+        // highlight is visible while the caret did not move.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home, cx::Mods::Shift)));
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(field.selection() == u8"abcd");
+
+        list.clear();
+        STD_INSIST(root.paint(list));
+        STD_INSIST(!root.frameNeeded());
+
+        // A plain Home does not move the caret but does drop the highlight: a
+        // repaint must still be requested.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home)));
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(!field.hasSelection());
+        STD_INSIST(root.frameNeeded());
+
+        root.setRoot(nullptr);
+    }
+
     STD_TEST(SelectionPaintsOneOverlayRectBehindTheText) {
         cx::setBricksTextBackend(nullptr);
 

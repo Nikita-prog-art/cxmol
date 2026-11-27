@@ -148,10 +148,15 @@ namespace cx {
     }
 
     void String::moveCaret(u32 offset, bool extend) {
+        // Collapsing a selection can change the highlight without moving the
+        // caret (Home on a field already at offset 0), so the anchor change is
+        // its own reason for a frame.
+        const bool anchorChanged = !extend && anchor_ != offset;
+
         if (!extend) {
             anchor_ = offset;
         }
-        if (offset != caret_) {
+        if (offset != caret_ || anchorChanged) {
             caret_ = offset;
             invalidate();
         }
