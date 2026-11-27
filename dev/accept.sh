@@ -195,6 +195,17 @@ if [ -x ./todo ]; then
         line=$(./todo --compare --scale=$scale) || fail "todo --compare --scale=$scale failed (renderer mismatch or tolerance)"
         say "compare scale=$scale: $(printf '%s\n' "$line" | tail -n 1)"
     done
+
+    # B13: a shaped-run scene — Latin ligatures, joined Arabic and RTL — through
+    # the shaping backend, so the GL atlas is compared against CPU ink that came
+    # from shaped glyph ids rather than code points. A code point key paints the
+    # isolated forms and shows up as a larger mean/fraction here. Unit scale and
+    # one display density (the atlas is keyed by the physical em too).
+    for scale in 1 1.25; do
+        say "todo compare script scene (ligatures/Arabic/RTL) scale=$scale"
+        line=$(./todo --text=pango --compare --script-scene --scale=$scale) || fail "todo --text=pango --compare --script-scene --scale=$scale failed (renderer mismatch or tolerance)"
+        say "compare script scale=$scale: $(printf '%s\n' "$line" | tail -n 1)"
+    done
 fi
 
 say "todo GL idle (SDL offscreen window + GlRenderer: no idle frames/actions/allocs)"
