@@ -229,6 +229,54 @@ what the gate proves — the historical detail lives in the commit.
   rasters bigger than the whole arena and non-GRAY FreeType modes bypass the
   cache, and RSS is bounded by fixed arrays rather than measured.
 
+- **B13 — GL atlas parity**
+  The GL atlas key is (font epoch, physical em ×64, shaped glyph id + kind tag):
+  each shaped glyph is rasterized from its own id through a one-glyph
+  `ShapedText`, with a 2 px left / 1 px right overhang cell carried into the
+  quad, and quads come from the run's `glyph.x`/advance, so kerning, ligatures
+  and RTL order match the CPU. `noGlyphId` keeps the pre-B13 codepoint path
+  byte-identically (stub, sdl_ttf); the 1024² R8 atlas and its 4096-entry table
+  stay bounded (4500 distinct ids keep it under 4096). `--script-scene` renders a
+  ligature/Arabic/vocalized/mixed-bidi/Hebrew panel and `accept.sh` gates it
+  through Pango at scale 1 and 1.25: 1.118 / 0.0125 → 0.751 / 0.0108 and
+  1.019 / 0.0103 → 0.588 / 0.0083, while the sdl_ttf fallback stays 0.723 /
+  0.0200. 5 new tests; red before (a codepoint key fails the two key tests). Not
+  covered: SDF edges and linear filtering are unchanged by design, a fractional
+  `glyph.x` is not snapped like the CPU's truncation, ink outside the cell margin
+  is clipped, and the DWrite/Win32 GL compare was not run here.
+
+- **B17 — Windowed GL gates**
+  `--win32-shot --gl` keeps the window hidden and reads the default framebuffer
+  with `glReadPixels` strictly before `swap()`; hidden and shown-non-activating
+  captures measured byte-identical, so `showNoActivate()` left the GL path (the
+  CPU/GDI path still needs it). `dev/win.sh` now requires `capture=backbuffer`,
+  `swaps >= 1` after the read, and runs the shot twice demanding byte-identical
+  BMPs (`win32-shot-gl2.bmp is byte-identical`, 3 283 054 bytes). `dev/shot.sh`
+  turns a BMP into a PNG plus one PNG per `x,y,w,h` crop under `.tmp/` with
+  python3 `zlib`/`struct` only (no ImageMagick CLI, no netpbm; ffmpeg and PIL are
+  present but are not project requirements) and prints
+  `size/pixels/differing/nonblank_share/colors`; it fails on a missing,
+  unreadable, truncated, empty or flat BMP, and `--selftest` (7 cases) runs in
+  `accept.sh`. Real numbers: Win32 1250×875, 950 650 differing, share 0.8692,
+  56 colors; crop `0,0,640,120` → 0.4952; Wayland 960×600 → share 0.8465.
+  README's release checklist carries the human-look recipe. Not covered: the eye
+  (the script proves "not a flat frame"), Linux hardware GL (WSLg gives
+  llvmpipe), HiDPI and multi-monitor.
+
+- **B14 — Software-GL budget**
+  One policy place, `mol/gl/budget.h`: `p95Budget60fpsUs = 16600`,
+  `p95BudgetSoftwareGlUs = 25000`, `p95BudgetUs(renderer, vendor)` matching
+  `llvmpipe`/`softpipe`/`software` case-insensitively; the ad-hoc `search(...)`
+  branch in `runBench` and the hard-coded 16 600 in `accept.sh` are gone, and
+  `todo --bench4k` prints `budget: renderer=<...> p95_limit_us=<...>` per
+  renderer while `accept.sh` asserts against the app-reported limit. Hardware
+  limits are unchanged. Gate: `budget_ut.cpp` (5 tests, both branches,
+  case-insensitivity, the "soft" false positive); the hardware branch also runs
+  live on Windows — `renderer=win32+gl p95_limit_us=16600` with
+  `gl_renderer="Intel(R) Iris(R) Xe Graphics"`, p95 4142 µs. Honest limit: a
+  software driver that does not name itself (e.g. "Microsoft Basic Render
+  Driver") is gated at 16 600.
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -302,25 +350,6 @@ loads when the app is started via `wsl.exe … app.exe` from Windows.
 8 rects with bounding-box collapse on overflow, and touching rects merge. A deep
 tree edit can degrade to a full repaint. Acceptance: 9+ simultaneous edits repaint
 less than the window, pixel-equality preserved.
-
-**B13 — GL atlas parity**
-Atlas keyed per code point (no kerning/ligatures), `linear` filtering, so GPU and
-CPU AA differ on edges by design. Optional goal: derive atlas keys from shaped
-glyph ids (depends on B4) and match CPU coverage more closely.
-
-**B14 — Software-GL budget**
-llvmpipe has its own 25 ms budget while hardware GL is gated at 16.6 ms; the
-budget list is a special case. Revisit if the gate host changes.
-
-### Hosts and interactivity
-
-**B17 — Windowed GL gates**
-`--win32-shot --gl` reads the back buffer and swaps afterwards; hidden windows are
-what make this deterministic. Keep documenting the swap-before-read rule, and add
-a human visual check recipe (the BMP → PNG crops under `.tmp/`) to the release
-checklist.
-
-### Accessibility
 
 **B18 — Caret, selection and granular edits**
 `EditableText.InsertText`/`DeleteText`/`SetCaretOffset` and all selection methods
