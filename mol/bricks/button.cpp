@@ -7,6 +7,7 @@ namespace cx {
     Button::Button() noexcept {
         setCanFocus(true);
         setCursor(Cursor::Hand);
+        setAlign(TextAlign::Center);
     }
 
     Button::~Button() = default;
@@ -89,11 +90,13 @@ namespace cx {
         }
 
         const Color labelColor = down ? theme.muted : theme.text;
-        const f32 labelWidth = bricksTextBackend().measure(Label(), theme.textStyle);
+        const StringView value = Label();
+        const f32 labelWidth = bricksTextBackend().measure(value, theme.textStyle);
         const Rect inner = box.inset(ringWidth);
-        const Point origin{inner.x + (inner.w - labelWidth) * 0.5f, inner.y + (inner.h - metrics.lineHeight) * 0.5f + metrics.ascent};
+        const f32 originX = inner.x + textAlignOffset(Align(), textDirection(value), inner.w, labelWidth);
+        const Point origin{originX, inner.y + (inner.h - metrics.lineHeight) * 0.5f + metrics.ascent};
 
-        out.text(origin, Label(), labelColor);
+        out.text(origin, value, labelColor);
     }
 
     char const* Button::viewKind() const noexcept {

@@ -33,10 +33,15 @@ namespace cx {
         // baseline is the first line's ascent below the line box top.
         const f32 lineTop = box.y + (box.h > metrics.lineHeight ? (box.h - metrics.lineHeight) * 0.5f : 0.0f);
 
+        // Start/End follow the paragraph direction; an RTL value therefore
+        // starts at the right edge with the default Align.
+        const f32 valueWidth = bricksTextBackend().measure(value, theme.textStyle);
+        const f32 originX = box.x + textAlignOffset(Align(), textDirection(value), box.w, valueWidth);
+
         // Clip to the label box so an overlong value cannot paint over a
         // sibling (the todo row puts its buttons to the right of the text).
         out.clip(box);
-        out.text(Point{box.x, lineTop + metrics.ascent}, value, Muted() ? theme.muted : theme.text);
+        out.text(Point{originX, lineTop + metrics.ascent}, value, Muted() ? theme.muted : theme.text);
         out.unclip();
     }
 
