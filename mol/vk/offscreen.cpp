@@ -23,6 +23,17 @@ namespace cx::vk {
         // linear space and every antialiased edge would differ from the CPU.)
         constexpr VkFormat targetFormat = VK_FORMAT_R8G8B8A8_UNORM;
 
+        VkImageSubresourceRange imageSubresource() noexcept {
+            VkImageSubresourceRange range{};
+            range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            range.baseMipLevel = 0;
+            range.levelCount = 1;
+            range.baseArrayLayer = 0;
+            range.layerCount = 1;
+
+            return range;
+        }
+
         VkImageMemoryBarrier imageBarrier(VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess, VkAccessFlags dstAccess) noexcept {
             VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
             barrier.oldLayout = from;
@@ -44,6 +55,7 @@ namespace cx::vk {
 
     struct OffscreenTarget::Impl {
         Device* shared = nullptr;
+        route::Path path = route::Path::Classic;
         i32 width = 0;
         i32 height = 0;
         cx::Color clear{0, 0, 0, 255};
@@ -244,6 +256,15 @@ namespace cx::vk {
                 return fail(unavailableReason());
             }
 
+            // Dynamic rendering has no framebuffer: the image view is bound by
+            // the VkRenderingInfo at record time.
+            if (path != route::Path::Classic) {
+                width = newWidth;
+                height = newHeight;
+
+                return true;
+            }
+
             VkFramebufferCreateInfo framebufferInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
             framebufferInfo.renderPass = renderPass;
             framebufferInfo.attachmentCount = 1;
@@ -287,6 +308,13 @@ namespace cx::vk {
     }
 
     bool OffscreenTarget::init(i32 width, i32 height) noexcept {
+        // The environment decides, so `CX_VK_PATH=classic|dynamic` is a real
+        // per-process choice: `todo --compare --vk` and the identity check run
+        // the same scene down both recorders.
+        return init(width, height, route::Request::Auto);
+    }
+
+    bool OffscreenTarget::init(i32 width, i32 height, route::Request request) noexcept {
         impl_->shared = device();
         if (impl_->shared == nullptr) {
             return fail(unavailableReason());
@@ -295,7 +323,35 @@ namespace cx::vk {
             return fail("vk: the target extent must be positive");
         }
 
+        // Auto is the caps-based decision (the tests use it to mean "whatever
+        // this device picks"), an explicit path is checked and never swapped
+        // for the other one: the gate's claim about which path ran has to be
+        // true.
+        const route::Path selected = request == route::Request::Auto ? resolvePath() : resolvePath(request);
+        if (selected == route::Path::None) {
+            return fail(unavailableReason());
+        }
+        if (!route::supported(selected, impl_->shared->caps)) {
+            char text[320];
+            std::snprintf(
+                text,
+                sizeof(text),
+                "vk: %s cannot run on this device (Vulkan %s): %s",
+                route::pathName(selected),
+                apiVersionText(),
+                route::unsupportedReason(selected, impl_->shared->caps)
+            );
+
+            return fail(text);
+        }
         Api& table = api();
+        if (const char* missing = table.missingEntrypoint(selected, false); missing != nullptr) {
+            char text[192];
+            std::snprintf(text, sizeof(text), "vk: the loader did not resolve %s for the %s path", missing, route::pathName(selected));
+
+            return fail(text);
+        }
+        impl_->path = selected;
         const VkDevice deviceHandle = impl_->shared->device;
 
         VkCommandBufferAllocateInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -311,7 +367,10 @@ namespace cx::vk {
             return fail(unavailableReason());
         }
 
-        if (!impl_->createRenderPass()) {
+        // The modern path has no render pass and no framebuffer at all; the
+        // classic one keeps both, because they do the layout transition into
+        // TRANSFER_SRC_OPTIMAL for the readback copy.
+        if (impl_->path == route::Path::Classic && !impl_->createRenderPass()) {
             return false;
         }
         if (!impl_->createImage(width, height)) {
@@ -393,6 +452,46 @@ namespace cx::vk {
         clear.color.float32[2] = static_cast<float>(impl_->clear.b) / 255.0f;
         clear.color.float32[3] = static_cast<float>(impl_->clear.a) / 255.0f;
 
+        if (impl_->path == route::Path::Dynamic) {
+            // Dynamic rendering performs no implicit transitions: the colour
+            // image is brought to ATTACHMENT_OPTIMAL explicitly, and the clear
+            // is the attachment's loadOp (there is no render pass to carry it).
+            VkImageMemoryBarrier2 toAttachment{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, nullptr};
+            toAttachment.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+            toAttachment.srcAccessMask = VK_ACCESS_2_NONE;
+            toAttachment.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            toAttachment.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            toAttachment.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            toAttachment.newLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
+            toAttachment.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toAttachment.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toAttachment.image = impl_->image;
+            toAttachment.subresourceRange = imageSubresource();
+            VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr};
+            dependency.imageMemoryBarrierCount = 1;
+            dependency.pImageMemoryBarriers = &toAttachment;
+            api().CmdPipelineBarrier2(impl_->commands, &dependency);
+
+            VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, nullptr};
+            color.imageView = impl_->view;
+            color.imageLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
+            color.resolveMode = VK_RESOLVE_MODE_NONE;
+            color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            color.clearValue = clear;
+
+            VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO, nullptr};
+            rendering.renderArea.offset = VkOffset2D{0, 0};
+            rendering.renderArea.extent = VkExtent2D{static_cast<u32>(impl_->width), static_cast<u32>(impl_->height)};
+            rendering.layerCount = 1;
+            rendering.colorAttachmentCount = 1;
+            rendering.pColorAttachments = &color;
+            api().CmdBeginRendering(impl_->commands, &rendering);
+            impl_->passOpen = true;
+
+            return;
+        }
+
         VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         begin.renderPass = impl_->renderPass;
         begin.framebuffer = impl_->framebuffer;
@@ -409,9 +508,35 @@ namespace cx::vk {
             return;
         }
         Api& table = api();
+        const bool modern = impl_->path == route::Path::Dynamic;
         if (impl_->passOpen) {
-            table.CmdEndRenderPass(impl_->commands);
+            if (modern) {
+                table.CmdEndRendering(impl_->commands);
+            } else {
+                table.CmdEndRenderPass(impl_->commands);
+            }
             impl_->passOpen = false;
+        }
+
+        if (modern) {
+            // Without a render pass nothing moves the image to
+            // TRANSFER_SRC_OPTIMAL: the modern path states the transition (and
+            // the write-visibility dependency) itself.
+            VkImageMemoryBarrier2 toTransfer{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, nullptr};
+            toTransfer.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            toTransfer.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            toTransfer.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+            toTransfer.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+            toTransfer.oldLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
+            toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toTransfer.image = impl_->image;
+            toTransfer.subresourceRange = imageSubresource();
+            VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr};
+            dependency.imageMemoryBarrierCount = 1;
+            dependency.pImageMemoryBarriers = &toTransfer;
+            table.CmdPipelineBarrier2(impl_->commands, &dependency);
         }
 
         // The render pass left the image in TRANSFER_SRC_OPTIMAL (its finalLayout),
@@ -430,36 +555,64 @@ namespace cx::vk {
         table.CmdCopyImageToBuffer(impl_->commands, impl_->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, impl_->readback, 1, &region);
 
         // Make the copy visible to the host before the fence signals.
-        VkBufferMemoryBarrier bufferBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-        bufferBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        bufferBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-        bufferBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bufferBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bufferBarrier.buffer = impl_->readback;
-        bufferBarrier.offset = 0;
-        bufferBarrier.size = VK_WHOLE_SIZE;
-        table.CmdPipelineBarrier(
-            impl_->commands,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_HOST_BIT,
-            0,
-            0,
-            nullptr,
-            1,
-            &bufferBarrier,
-            0,
-            nullptr
-        );
+        if (modern) {
+            VkBufferMemoryBarrier2 hostBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2, nullptr};
+            hostBarrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+            hostBarrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            hostBarrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+            hostBarrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+            hostBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            hostBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            hostBarrier.buffer = impl_->readback;
+            hostBarrier.offset = 0;
+            hostBarrier.size = VK_WHOLE_SIZE;
+            VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr};
+            dependency.bufferMemoryBarrierCount = 1;
+            dependency.pBufferMemoryBarriers = &hostBarrier;
+            table.CmdPipelineBarrier2(impl_->commands, &dependency);
+        } else {
+            VkBufferMemoryBarrier bufferBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            bufferBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            bufferBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            bufferBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bufferBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bufferBarrier.buffer = impl_->readback;
+            bufferBarrier.offset = 0;
+            bufferBarrier.size = VK_WHOLE_SIZE;
+            table.CmdPipelineBarrier(
+                impl_->commands,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_HOST_BIT,
+                0,
+                0,
+                nullptr,
+                1,
+                &bufferBarrier,
+                0,
+                nullptr
+            );
+        }
 
         table.EndCommandBuffer(impl_->commands);
         impl_->frameOpen = false;
 
-        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        submit.commandBufferCount = 1;
-        submit.pCommandBuffers = &impl_->commands;
         table.ResetFences(impl_->shared->device, 1, &impl_->fence);
-        if (!succeed(table.QueueSubmit(impl_->shared->queue, 1, &submit, impl_->fence), "vkQueueSubmit")) {
-            return;
+        if (modern) {
+            VkCommandBufferSubmitInfo bufferInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, nullptr};
+            bufferInfo.commandBuffer = impl_->commands;
+            VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2, nullptr};
+            submit.commandBufferInfoCount = 1;
+            submit.pCommandBufferInfos = &bufferInfo;
+            if (!succeed(table.QueueSubmit2(impl_->shared->queue, 1, &submit, impl_->fence), "vkQueueSubmit2")) {
+                return;
+            }
+        } else {
+            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            submit.commandBufferCount = 1;
+            submit.pCommandBuffers = &impl_->commands;
+            if (!succeed(table.QueueSubmit(impl_->shared->queue, 1, &submit, impl_->fence), "vkQueueSubmit")) {
+                return;
+            }
         }
         // Blocking submit: a headless frame's pixels must be readable when draw()
         // returns, which is also what makes the readback deterministic.
@@ -476,6 +629,10 @@ namespace cx::vk {
 
     VkRenderPass OffscreenTarget::renderPass() const noexcept {
         return impl_->renderPass;
+    }
+
+    route::Path OffscreenTarget::path() const noexcept {
+        return impl_->path;
     }
 
     VkFormat OffscreenTarget::colorFormat() const noexcept {

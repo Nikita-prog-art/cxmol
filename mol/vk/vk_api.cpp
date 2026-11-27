@@ -3,6 +3,7 @@
 #include <std/sys/types.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #if CX_VK_COMPILED_IN
@@ -71,8 +72,43 @@ namespace cx::vk {
         bool deviceReady = false;
         Device sharedDevice;
 
+        // One entry point table shared by every device probe: extension
+        // enumeration is instance-level, so it is resolved with the rest.
+        bool hasExtension(VkPhysicalDevice physical, char const* name) noexcept {
+            Api& table = api();
+            if (table.EnumerateDeviceExtensionProperties == nullptr) {
+                return false;
+            }
+            uint32_t count = 0;
+            if (table.EnumerateDeviceExtensionProperties(physical, nullptr, &count, nullptr) != VK_SUCCESS || count == 0u) {
+                return false;
+            }
+            // VK_INCOMPLETE is normal here: the secondary call fills at most
+            // the window it is given, and a device with more extensions than
+            // that is not an error — an extension outside the window is simply
+            // "not found" and the caller falls back.
+            VkExtensionProperties properties[256] = {};
+            count = count > 256u ? 256u : count;
+            const VkResult listed = table.EnumerateDeviceExtensionProperties(physical, nullptr, &count, properties);
+            if (listed != VK_SUCCESS && listed != VK_INCOMPLETE) {
+                return false;
+            }
+            for (u32 i = 0; i < count; ++i) {
+                if (std::strcmp(properties[i].extensionName, name) == 0) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         // Creates the process-wide device. Every step names its own failure, so
         // `unavailableReason()` is a usable SKIP line for the gate.
+        //
+        // The device enables everything the modern path needs and nothing else,
+        // even when the target will record the classic one: one process-wide
+        // device can then record both paths, which is what the classic-vs-modern
+        // identity test and `CX_VK_PATH=classic|dynamic` rely on.
         bool createDevice() noexcept {
             static bool tried = false;
             if (tried) {
@@ -97,16 +133,25 @@ namespace cx::vk {
             if (enumerateInstanceVersion != nullptr && !succeed(enumerateInstanceVersion(&loaderVersion), "vkEnumerateInstanceVersion")) {
                 return false;
             }
-            // Dynamic rendering needs 1.3; the ICD this project targets (lavapipe,
-            // dzn) is 1.3+. An older loader/ICD is a documented SKIP, not a crash.
             if (VK_API_VERSION_MAJOR(loaderVersion) < 1 || (VK_API_VERSION_MAJOR(loaderVersion) == 1 && VK_API_VERSION_MINOR(loaderVersion) < 1)) {
                 explainText("vulkan: the loader is older than 1.1: SKIP");
 
                 return false;
             }
-            // The instance asks for 1.1: an ICD behind WSL interop reports a
-            // Vulkan 1.2 device, and the renderer's render pass works on 1.0.
-            const u32 apiVersion = VK_API_VERSION_1_1;
+            // The instance asks for the newest version both ends know: the
+            // modern path uses core 1.3 entry points, and an application may
+            // only use API versions it requested here. This says nothing about
+            // the device — a 1.2 ICD behind WSL interop still reports 1.2 in
+            // `VkPhysicalDeviceProperties::apiVersion`, and the caps pick the
+            // classic path for it.
+#if defined(VK_VERSION_1_4)
+            constexpr u32 maxApiVersion = VK_API_VERSION_1_4;
+#elif defined(VK_VERSION_1_3)
+            constexpr u32 maxApiVersion = VK_API_VERSION_1_3;
+#else
+            constexpr u32 maxApiVersion = VK_API_VERSION_1_2;
+#endif
+            const u32 apiVersion = loaderVersion < maxApiVersion ? loaderVersion : maxApiVersion;
 
             VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
             application.pApplicationName = "cxmol";
@@ -117,7 +162,8 @@ namespace cx::vk {
             VkInstanceCreateInfo instanceInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
             instanceInfo.pApplicationInfo = &application;
             // No layers, no extensions: an offscreen target needs neither a
-            // surface nor a debug messenger, which is what keeps the gate headless.
+            // surface nor a debug messenger, which is what keeps the gate
+            // headless.
             VkInstance instance = VK_NULL_HANDLE;
             const VkResult created = reinterpret_cast<PFN_vkCreateInstance>(getInstanceProcAddr(VK_NULL_HANDLE, "vkCreateInstance"))(&instanceInfo, nullptr, &instance);
             if (created == VK_ERROR_INCOMPATIBLE_DRIVER) {
@@ -179,6 +225,120 @@ namespace cx::vk {
                     continue;
                 }
 
+                // ---- what this device advertises ---------------------------
+                //
+                // Core 1.3 features are queried through the versioned struct;
+                // a 1.2 device through the two KHR feature structs, and only
+                // when the extensions are advertised (a struct whose extension
+                // is unsupported is invalid usage). Either way, caps false
+                // means the classic path, never a crash.
+                route::Caps caps;
+                caps.apiVersion = properties.apiVersion;
+                bool pushExtension = false;
+                bool pushCore = false;
+    #ifdef VK_KHR_push_descriptor
+                pushExtension = hasExtension(physicals[i], VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+    #endif
+                if (caps.apiVersion >= VK_API_VERSION_1_3) {
+                    VkPhysicalDeviceVulkan13Features supported13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    #if defined(VK_VERSION_1_4)
+                    VkPhysicalDeviceVulkan14Features supported14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
+                    if (caps.apiVersion >= VK_API_VERSION_1_4) {
+                        supported13.pNext = &supported14;
+                    }
+    #endif
+                    VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+                    query.pNext = &supported13;
+                    table.GetPhysicalDeviceFeatures2(physicals[i], &query);
+                    caps.coreDynamicRendering = supported13.dynamicRendering == VK_TRUE;
+                    caps.coreSynchronization2 = supported13.synchronization2 == VK_TRUE;
+    #if defined(VK_VERSION_1_4)
+                    pushCore = caps.apiVersion >= VK_API_VERSION_1_4 && supported14.pushDescriptor == VK_TRUE;
+    #endif
+                } else {
+    #ifdef VK_KHR_dynamic_rendering
+                    const bool khrDynamic = hasExtension(physicals[i], VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+                    VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
+    #endif
+    #ifdef VK_KHR_synchronization2
+                    const bool khrSync = hasExtension(physicals[i], VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+                    VkPhysicalDeviceSynchronization2FeaturesKHR syncFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
+    #endif
+                    VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    #ifdef VK_KHR_dynamic_rendering
+                    if (khrDynamic) {
+                        dynamicFeatures.pNext = query.pNext;
+                        query.pNext = &dynamicFeatures;
+                    }
+    #endif
+    #ifdef VK_KHR_synchronization2
+                    if (khrSync) {
+                        syncFeatures.pNext = query.pNext;
+                        query.pNext = &syncFeatures;
+                    }
+    #endif
+                    if (query.pNext != nullptr) {
+                        table.GetPhysicalDeviceFeatures2(physicals[i], &query);
+                    }
+    #ifdef VK_KHR_dynamic_rendering
+                    caps.khrDynamicRendering = khrDynamic && dynamicFeatures.dynamicRendering == VK_TRUE;
+    #endif
+    #ifdef VK_KHR_synchronization2
+                    caps.khrSynchronization2 = khrSync && syncFeatures.synchronization2 == VK_TRUE;
+    #endif
+                }
+                caps.pushDescriptors = pushExtension || pushCore;
+
+                // ---- one device for every path ------------------------------
+                const char* enabledExtensions[4] = {};
+                u32 enabledCount = 0;
+                void* featureChain = nullptr;
+                VkPhysicalDeviceVulkan13Features enable13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    #if defined(VK_VERSION_1_4)
+                VkPhysicalDeviceVulkan14Features enable14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
+    #endif
+    #ifdef VK_KHR_dynamic_rendering
+                VkPhysicalDeviceDynamicRenderingFeaturesKHR enableDynamic{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
+    #endif
+    #ifdef VK_KHR_synchronization2
+                VkPhysicalDeviceSynchronization2FeaturesKHR enableSync{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
+    #endif
+                if (caps.apiVersion >= VK_API_VERSION_1_3) {
+                    // A 1.3 device takes the versioned struct; its false
+                    // fields are "not requested", not "unsupported".
+                    enable13.dynamicRendering = caps.coreDynamicRendering ? VK_TRUE : VK_FALSE;
+                    enable13.synchronization2 = caps.coreSynchronization2 ? VK_TRUE : VK_FALSE;
+    #if defined(VK_VERSION_1_4)
+                    if (caps.apiVersion >= VK_API_VERSION_1_4) {
+                        enable14.pushDescriptor = (pushCore && !pushExtension) ? VK_TRUE : VK_FALSE;
+                        enable13.pNext = &enable14;
+                    }
+    #endif
+                    featureChain = &enable13;
+                } else {
+    #ifdef VK_KHR_dynamic_rendering
+                    if (caps.khrDynamicRendering) {
+                        enableDynamic.dynamicRendering = VK_TRUE;
+                        enableDynamic.pNext = featureChain;
+                        featureChain = &enableDynamic;
+                        enabledExtensions[enabledCount++] = VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME;
+                    }
+    #endif
+    #ifdef VK_KHR_synchronization2
+                    if (caps.khrSynchronization2) {
+                        enableSync.synchronization2 = VK_TRUE;
+                        enableSync.pNext = featureChain;
+                        featureChain = &enableSync;
+                        enabledExtensions[enabledCount++] = VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME;
+                    }
+    #endif
+                }
+    #ifdef VK_KHR_push_descriptor
+                if (pushExtension) {
+                    enabledExtensions[enabledCount++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+                }
+    #endif
+
                 const float priority = 1.0f;
                 VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
                 queueInfo.queueFamilyIndex = chosen;
@@ -188,8 +348,9 @@ namespace cx::vk {
                 VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
                 deviceInfo.queueCreateInfoCount = 1;
                 deviceInfo.pQueueCreateInfos = &queueInfo;
-                // No features, no extensions: dynamic rendering is core 1.3 and
-                // the pipeline uses nothing else.
+                deviceInfo.pNext = featureChain;
+                deviceInfo.enabledExtensionCount = enabledCount;
+                deviceInfo.ppEnabledExtensionNames = enabledCount > 0u ? enabledExtensions : nullptr;
                 VkDevice logical = VK_NULL_HANDLE;
                 if (!succeed(table.CreateDevice(physicals[i], &deviceInfo, nullptr, &logical), "vkCreateDevice")) {
                     continue;
@@ -200,6 +361,19 @@ namespace cx::vk {
                 sharedDevice.device = logical;
                 sharedDevice.queueFamily = chosen;
                 sharedDevice.apiVersion = properties.apiVersion;
+                sharedDevice.caps = caps;
+                // A promoted name resolves on every 1.4 loader, but its
+                // dispatch entry exists only when the extension or the core
+                // feature is enabled: calling the other spelling jumps through
+                // a null slot. Null the one this device may not use.
+                if (!caps.pushDescriptors) {
+                    table.CmdPushDescriptorSetKHR = nullptr;
+                    table.CmdPushDescriptorSet = nullptr;
+                } else if (pushCore && !pushExtension) {
+                    table.CmdPushDescriptorSetKHR = nullptr;
+                } else {
+                    table.CmdPushDescriptorSet = nullptr;
+                }
                 table.GetPhysicalDeviceMemoryProperties(physicals[i], &sharedDevice.memory);
                 std::snprintf(sharedDevice.name, sizeof(sharedDevice.name), "%s", properties.deviceName);
 
@@ -240,6 +414,8 @@ namespace cx::vk {
         GetPhysicalDeviceProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(resolve("vkGetPhysicalDeviceProperties"));
         GetPhysicalDeviceQueueFamilyProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(resolve("vkGetPhysicalDeviceQueueFamilyProperties"));
         GetPhysicalDeviceMemoryProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(resolve("vkGetPhysicalDeviceMemoryProperties"));
+        EnumerateDeviceExtensionProperties = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(resolve("vkEnumerateDeviceExtensionProperties"));
+        GetPhysicalDeviceFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(resolve("vkGetPhysicalDeviceFeatures2"));
         CreateDevice = reinterpret_cast<PFN_vkCreateDevice>(resolve("vkCreateDevice"));
         GetDeviceQueue = reinterpret_cast<PFN_vkGetDeviceQueue>(resolve("vkGetDeviceQueue"));
         DestroyDevice = reinterpret_cast<PFN_vkDestroyDevice>(resolve("vkDestroyDevice"));
@@ -304,6 +480,16 @@ namespace cx::vk {
         CmdNextSubpass = reinterpret_cast<PFN_vkCmdNextSubpass>(resolve("vkCmdNextSubpass"));
         CmdDraw = reinterpret_cast<PFN_vkCmdDraw>(resolve("vkCmdDraw"));
         CmdClearColorImage = reinterpret_cast<PFN_vkCmdClearColorImage>(resolve("vkCmdClearColorImage"));
+        CmdBeginRendering = reinterpret_cast<PFN_vkCmdBeginRendering>(resolve("vkCmdBeginRendering"));
+        CmdEndRendering = reinterpret_cast<PFN_vkCmdEndRendering>(resolve("vkCmdEndRendering"));
+        CmdPipelineBarrier2 = reinterpret_cast<PFN_vkCmdPipelineBarrier2>(resolve("vkCmdPipelineBarrier2"));
+        QueueSubmit2 = reinterpret_cast<PFN_vkQueueSubmit2>(resolve("vkQueueSubmit2"));
+    #ifdef VK_KHR_push_descriptor
+        CmdPushDescriptorSetKHR = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(resolve("vkCmdPushDescriptorSetKHR"));
+    #endif
+    #if defined(VK_VERSION_1_4)
+        CmdPushDescriptorSet = reinterpret_cast<PFN_vkCmdPushDescriptorSet>(resolve("vkCmdPushDescriptorSet"));
+    #endif
 
         CreateFence = reinterpret_cast<PFN_vkCreateFence>(resolve("vkCreateFence"));
         DestroyFence = reinterpret_cast<PFN_vkDestroyFence>(resolve("vkDestroyFence"));
@@ -313,6 +499,50 @@ namespace cx::vk {
         QueueWaitIdle = reinterpret_cast<PFN_vkQueueWaitIdle>(resolve("vkQueueWaitIdle"));
 
         return valid() && DestroyImageView != nullptr && CreateShaderModule != nullptr && QueueSubmit != nullptr;
+    }
+
+    bool Api::supports(route::Path path, bool pushDescriptors) const noexcept {
+        return missingEntrypoint(path, pushDescriptors) == nullptr;
+    }
+
+    char const* Api::missingEntrypoint(route::Path path, bool pushDescriptors) const noexcept {
+        // The same table the unit tests feed fake pointers to: one place decides
+        // whether a path is recordable, so a missing entry point is a named
+        // reason instead of a null call.
+        route::Entrypoints table;
+        table.createRenderPass = reinterpret_cast<void const*>(CreateRenderPass);
+        table.createFramebuffer = reinterpret_cast<void const*>(CreateFramebuffer);
+        table.beginRenderPass = reinterpret_cast<void const*>(CmdBeginRenderPass);
+        table.endRenderPass = reinterpret_cast<void const*>(CmdEndRenderPass);
+        table.beginRendering = reinterpret_cast<void const*>(CmdBeginRendering);
+        table.endRendering = reinterpret_cast<void const*>(CmdEndRendering);
+        table.pipelineBarrier2 = reinterpret_cast<void const*>(CmdPipelineBarrier2);
+        table.queueSubmit2 = reinterpret_cast<void const*>(QueueSubmit2);
+    #ifdef VK_KHR_push_descriptor
+        table.pushDescriptorSet = reinterpret_cast<void const*>(CmdPushDescriptorSetKHR);
+    #endif
+    #if defined(VK_VERSION_1_4)
+        if (table.pushDescriptorSet == nullptr) {
+            table.pushDescriptorSet = reinterpret_cast<void const*>(CmdPushDescriptorSet);
+        }
+    #endif
+
+        return route::missingEntrypoint(path, table, pushDescriptors);
+    }
+
+    void Api::pushDescriptorSet(VkCommandBuffer commands, VkPipelineLayout layout, u32 firstSet, u32 writeCount, VkWriteDescriptorSet const* writes) const noexcept {
+    #ifdef VK_KHR_push_descriptor
+        if (CmdPushDescriptorSetKHR != nullptr) {
+            CmdPushDescriptorSetKHR(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, firstSet, writeCount, writes);
+
+            return;
+        }
+    #endif
+    #if defined(VK_VERSION_1_4)
+        if (CmdPushDescriptorSet != nullptr) {
+            CmdPushDescriptorSet(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, firstSet, writeCount, writes);
+        }
+    #endif
     }
 
     Api& api() noexcept {
@@ -327,6 +557,78 @@ namespace cx::vk {
 
     bool available() noexcept {
         return device() != nullptr;
+    }
+
+    route::Caps deviceCaps() noexcept {
+        Device* shared = device();
+
+        return shared != nullptr ? shared->caps : route::Caps{};
+    }
+
+    route::Path resolvePath(route::Request request) noexcept {
+        Device* shared = device();
+        if (shared == nullptr) {
+            return route::Path::None;
+        }
+        const route::Path selected = route::choose(request, shared->caps);
+        if (selected == route::Path::None) {
+            // A forced path that cannot run keeps its own name in the reason:
+            // the gate must never read "classic" after asking for "dynamic".
+            const route::Path requested = request == route::Request::Classic ? route::Path::Classic : route::Path::Dynamic;
+            char text[320];
+            std::snprintf(
+                text,
+                sizeof(text),
+                "vulkan: CX_VK_PATH=%s cannot run on this device (Vulkan %s): %s: SKIP",
+                route::requestName(request),
+                apiVersionText(),
+                route::unsupportedReason(requested, shared->caps)
+            );
+            explainText(text);
+        }
+
+        return selected;
+    }
+
+    route::Path resolvePath() noexcept {
+        route::Request request = route::Request::Auto;
+        if (!route::requestFromEnvironment(request)) {
+            char text[256];
+            std::snprintf(text, sizeof(text), "vulkan: CX_VK_PATH=%s is not a path (use classic, dynamic or auto): SKIP", std::getenv("CX_VK_PATH"));
+            explainText(text);
+
+            return route::Path::None;
+        }
+
+        return resolvePath(request);
+    }
+
+    char const* apiVersionText() noexcept {
+        static char text[16] = "";
+        Device* shared = device();
+        if (shared == nullptr) {
+            text[0] = '\0';
+
+            return text;
+        }
+        route::formatApiVersion(shared->apiVersion, text, sizeof(text));
+
+        return text;
+    }
+
+    char const* featureText(route::Path path) noexcept {
+        static char text[64] = "";
+        Device* shared = device();
+        route::Caps caps = shared != nullptr ? shared->caps : route::Caps{};
+        // Report what can actually be recorded: a device that advertises push
+        // descriptors whose entry point the loader failed to resolve falls back
+        // to an ordinary descriptor set, and the line has to say so.
+        if (path == route::Path::Dynamic && caps.pushDescriptors && api().missingEntrypoint(route::Path::Dynamic, true) != nullptr) {
+            caps.pushDescriptors = false;
+        }
+        route::formatFeatures(path, caps, text, sizeof(text));
+
+        return text;
     }
 
     u32 memoryTypeFor(u32 typeBits, VkMemoryPropertyFlags properties) noexcept {

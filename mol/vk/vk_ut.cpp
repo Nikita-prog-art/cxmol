@@ -7,6 +7,7 @@
 #include <mol/vk/renderer.h>
 #include <mol/vk/vk_api.h>
 #include <mol/vk/vk_model.h>
+#include <mol/vk/vk_path.h>
 
 #include <std/lib/buffer.h>
 #include <std/tst/ut.h>
@@ -50,6 +51,21 @@ namespace {
             return true;
         }
 
+        // Forced path: what the classic-vs-modern identity test drives.
+        bool init(i32 w, i32 h, cx::vk::route::Request request) {
+            width = w;
+            height = h;
+            if (!target.init(w, h, request)) {
+                return false;
+            }
+            if (!renderer.init(target)) {
+                return false;
+            }
+            target.setClearColor(cx::rgb(0, 0, 0));
+
+            return true;
+        }
+
         void draw(cx::DrawList const& list, cx::Rect const* damage = nullptr, u32 damageCount = 0) {
             renderer.draw(list, damage, damageCount);
         }
@@ -74,6 +90,12 @@ namespace {
     };
 
 #endif
+
+    // A Vulkan API version word without the Vulkan headers (7/10/12 bits), so the
+    // route tests compile on the header-free builds too.
+    constexpr u32 apiVersion(u32 major, u32 minor, u32 patch) noexcept {
+        return (major << 22) | (minor << 12) | patch;
+    }
 
     // A 4x4 CPU surface, cleared to an opaque black, for the model cross-checks.
     struct CpuSurface {
@@ -162,6 +184,179 @@ STD_TEST(VkModelTextCoverageScalesTheCommandAlpha) {
     STD_INSIST(cx::vk::model::textAlpha(255, 128) == 128);
     STD_INSIST(cx::vk::model::textAlpha(128, 255) == 128);
     STD_INSIST(cx::vk::model::textAlpha(0, 255) == 0);
+}
+
+// The path decision is pure arithmetic over what the device advertises, so it is
+// tested with fake caps on every host: the classic path is the safe fallback,
+// the modern path needs core 1.3 or both KHR extensions, and a forced choice is
+// never silently replaced by the other path.
+STD_TEST(VkRouteAutoPicksDynamicOnCore13) {
+    cx::vk::route::Caps caps;
+    caps.apiVersion = apiVersion(1, 3, 275);
+    caps.coreDynamicRendering = true;
+    caps.coreSynchronization2 = true;
+
+    STD_INSIST(cx::vk::route::supported(cx::vk::route::Path::Dynamic, caps));
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Auto, caps) == cx::vk::route::Path::Dynamic);
+    STD_INSIST(std::strcmp(cx::vk::route::pathName(cx::vk::route::Path::Dynamic), "dynamic") == 0);
+}
+
+STD_TEST(VkRouteAutoPicksDynamicOn12WithExtensions) {
+    // dzn's neighbour: 1.2 plus the two KHR extensions is enough. Core 1.3
+    // features are reported false on such a device.
+    cx::vk::route::Caps caps;
+    caps.apiVersion = apiVersion(1, 2, 194);
+    caps.khrDynamicRendering = true;
+    caps.khrSynchronization2 = true;
+
+    STD_INSIST(cx::vk::route::supported(cx::vk::route::Path::Dynamic, caps));
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Auto, caps) == cx::vk::route::Path::Dynamic);
+}
+
+STD_TEST(VkRouteAutoFallsBackToClassic) {
+    // Each incomplete combination falls back to the render pass, which is what
+    // keeps a Vulkan 1.2 device (dzn) on the working path.
+    cx::vk::route::Caps coreWithoutSync2;
+    coreWithoutSync2.apiVersion = apiVersion(1, 3, 275);
+    coreWithoutSync2.coreDynamicRendering = true;
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Auto, coreWithoutSync2) == cx::vk::route::Path::Classic);
+
+    cx::vk::route::Caps coreWithoutDynamic;
+    coreWithoutDynamic.apiVersion = apiVersion(1, 3, 275);
+    coreWithoutDynamic.coreSynchronization2 = true;
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Auto, coreWithoutDynamic) == cx::vk::route::Path::Classic);
+
+    // One KHR extension missing: still classic.
+    cx::vk::route::Caps oneExtension;
+    oneExtension.apiVersion = apiVersion(1, 2, 194);
+    oneExtension.khrDynamicRendering = true;
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Auto, oneExtension) == cx::vk::route::Path::Classic);
+
+    // The KHR route starts at 1.2; a 1.1 device with the extension (impossible
+    // in practice, but the decision must not invent a path) stays classic.
+    cx::vk::route::Caps oldWithExtensions;
+    oldWithExtensions.apiVersion = apiVersion(1, 1, 0);
+    oldWithExtensions.khrDynamicRendering = true;
+    oldWithExtensions.khrSynchronization2 = true;
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Auto, oldWithExtensions) == cx::vk::route::Path::Classic);
+
+    // A 1.2 device with no extensions is the dzn case.
+    cx::vk::route::Caps dzn;
+    dzn.apiVersion = apiVersion(1, 2, 194);
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Auto, dzn) == cx::vk::route::Path::Classic);
+    STD_INSIST(cx::vk::route::supported(cx::vk::route::Path::Classic, dzn));
+    STD_INSIST(!cx::vk::route::supported(cx::vk::route::Path::Dynamic, dzn));
+    STD_INSIST(cx::vk::route::unsupportedReason(cx::vk::route::Path::Dynamic, dzn) != nullptr);
+    STD_INSIST(cx::vk::route::unsupportedReason(cx::vk::route::Path::Classic, dzn) == nullptr);
+}
+
+STD_TEST(VkRouteForcedChoiceIsHonoured) {
+    cx::vk::route::Caps modern;
+    modern.apiVersion = apiVersion(1, 4, 309);
+    modern.coreDynamicRendering = true;
+    modern.coreSynchronization2 = true;
+
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Classic, modern) == cx::vk::route::Path::Classic);
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Dynamic, modern) == cx::vk::route::Path::Dynamic);
+
+    // A forced modern path on a device that cannot record one fails instead of
+    // quietly rendering through the classic path: that is what makes the gate's
+    // `CX_VK_PATH=dynamic` a real claim.
+    cx::vk::route::Caps classicOnly;
+    classicOnly.apiVersion = apiVersion(1, 2, 194);
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Dynamic, classicOnly) == cx::vk::route::Path::None);
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Classic, classicOnly) == cx::vk::route::Path::Classic);
+
+    // No device at all: neither path (the caller prints the SKIP reason first).
+    cx::vk::route::Caps none;
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Auto, none) == cx::vk::route::Path::None);
+    STD_INSIST(cx::vk::route::choose(cx::vk::route::Request::Classic, none) == cx::vk::route::Path::None);
+}
+
+STD_TEST(VkRouteParsesTheEnvironmentSpelling) {
+    cx::vk::route::Request request = cx::vk::route::Request::Classic;
+
+    STD_INSIST(cx::vk::route::parseRequest(nullptr, request));
+    STD_INSIST(request == cx::vk::route::Request::Auto);
+    STD_INSIST(cx::vk::route::parseRequest("", request));
+    STD_INSIST(request == cx::vk::route::Request::Auto);
+    STD_INSIST(cx::vk::route::parseRequest("auto", request));
+    STD_INSIST(request == cx::vk::route::Request::Auto);
+    STD_INSIST(cx::vk::route::parseRequest("classic", request));
+    STD_INSIST(request == cx::vk::route::Request::Classic);
+    STD_INSIST(cx::vk::route::parseRequest("dynamic", request));
+    STD_INSIST(request == cx::vk::route::Request::Dynamic);
+
+    // A typo is reported, not read as `auto`: the gate would otherwise claim a
+    // path it never asked for.
+    STD_INSIST(!cx::vk::route::parseRequest("modern", request));
+    STD_INSIST(!cx::vk::route::parseRequest("CLASSIC", request));
+    STD_INSIST(!cx::vk::route::parseRequest(" dynamic", request));
+    STD_INSIST(std::strcmp(cx::vk::route::requestName(cx::vk::route::Request::Auto), "auto") == 0);
+    STD_INSIST(std::strcmp(cx::vk::route::requestName(cx::vk::route::Request::Classic), "classic") == 0);
+    STD_INSIST(std::strcmp(cx::vk::route::pathName(cx::vk::route::Path::None), "none") == 0);
+}
+
+STD_TEST(VkRouteEntrypointsNameWhatIsMissing) {
+    // Fake function pointers: the check is about presence, and a fake table is
+    // the only way to prove it on a host without a loader.
+    int fake = 0;
+    cx::vk::route::Entrypoints classic;
+    classic.createRenderPass = &fake;
+    classic.createFramebuffer = &fake;
+    classic.beginRenderPass = &fake;
+    classic.endRenderPass = &fake;
+    STD_INSIST(cx::vk::route::missingEntrypoint(cx::vk::route::Path::Classic, classic, false) == nullptr);
+
+    cx::vk::route::Entrypoints noEnd = classic;
+    noEnd.endRenderPass = nullptr;
+    const char* missing = cx::vk::route::missingEntrypoint(cx::vk::route::Path::Classic, noEnd, false);
+    STD_INSIST(missing != nullptr && std::strcmp(missing, "vkCmdEndRenderPass") == 0);
+
+    cx::vk::route::Entrypoints dynamic;
+    dynamic.beginRendering = &fake;
+    dynamic.endRendering = &fake;
+    dynamic.pipelineBarrier2 = &fake;
+    dynamic.queueSubmit2 = &fake;
+    STD_INSIST(cx::vk::route::missingEntrypoint(cx::vk::route::Path::Dynamic, dynamic, false) == nullptr);
+    // The modern path never needs a render pass; a table without one is fine.
+    STD_INSIST(cx::vk::route::missingEntrypoint(cx::vk::route::Path::Dynamic, dynamic, true) != nullptr);
+
+    dynamic.pushDescriptorSet = &fake;
+    STD_INSIST(cx::vk::route::missingEntrypoint(cx::vk::route::Path::Dynamic, dynamic, true) == nullptr);
+
+    cx::vk::route::Entrypoints noBegin = dynamic;
+    noBegin.beginRendering = nullptr;
+    missing = cx::vk::route::missingEntrypoint(cx::vk::route::Path::Dynamic, noBegin, false);
+    STD_INSIST(missing != nullptr && std::strcmp(missing, "vkCmdBeginRendering") == 0);
+
+    // The classic table is not enough for the modern path and vice versa.
+    STD_INSIST(cx::vk::route::missingEntrypoint(cx::vk::route::Path::Dynamic, classic, false) != nullptr);
+    STD_INSIST(cx::vk::route::missingEntrypoint(cx::vk::route::Path::Classic, dynamic, false) != nullptr);
+}
+
+STD_TEST(VkRouteReportsTheApiVersionAndFeaturesItUses) {
+    char text[64];
+    cx::vk::route::formatApiVersion(apiVersion(1, 4, 309), text, sizeof(text));
+    STD_INSIST(std::strcmp(text, "1.4.309") == 0);
+    cx::vk::route::formatApiVersion(apiVersion(1, 0, 0), text, sizeof(text));
+    STD_INSIST(std::strcmp(text, "1.0.0") == 0);
+    // Always terminated, even when the buffer is too small for the whole word.
+    char tight[5];
+    cx::vk::route::formatApiVersion(apiVersion(1, 4, 309), tight, sizeof(tight));
+    STD_INSIST(std::strlen(tight) == sizeof(tight) - 1u);
+
+    cx::vk::route::Caps caps;
+    caps.pushDescriptors = true;
+    cx::vk::route::formatFeatures(cx::vk::route::Path::Dynamic, caps, text, sizeof(text));
+    STD_INSIST(std::strcmp(text, "dynamicRendering,sync2,pushDescriptors") == 0);
+    caps.pushDescriptors = false;
+    cx::vk::route::formatFeatures(cx::vk::route::Path::Dynamic, caps, text, sizeof(text));
+    STD_INSIST(std::strcmp(text, "dynamicRendering,sync2") == 0);
+    cx::vk::route::formatFeatures(cx::vk::route::Path::Classic, caps, text, sizeof(text));
+    STD_INSIST(std::strcmp(text, "renderPass,framebuffer") == 0);
+    cx::vk::route::formatFeatures(cx::vk::route::Path::None, caps, text, sizeof(text));
+    STD_INSIST(text[0] == '\0');
 }
 
 #if CX_VK_COMPILED_IN
@@ -328,6 +523,62 @@ STD_TEST(VkTwoFramesAreByteIdentical) {
 
     fixture.draw(list);
     STD_INSIST(std::memcmp(fixture.target.pixels(), first.data(), bytes) == 0);
+}
+
+STD_TEST(VkClassicAndDynamicProduceTheSameBytes) {
+    // The two paths record the same pipeline state, the same draws and the same
+    // clear; only the recording API differs. So the readback must be
+    // byte-identical, not merely inside the CPU-vs-GPU tolerance: a difference
+    // here is a bug in a transition or a load/store operation, not a rounding
+    // policy. A device without dynamic rendering (dzn is Vulkan 1.2) runs the
+    // classic path only, and that SKIP is honest.
+    const cx::vk::route::Caps caps = cx::vk::deviceCaps();
+    if (!cx::vk::available() || !cx::vk::route::supported(cx::vk::route::Path::Dynamic, caps)) {
+        return;
+    }
+
+    constexpr i32 width = 160;
+    constexpr i32 height = 120;
+    const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+    cx::SdlTtfBackend backend;
+
+    cx::DrawList list;
+    list.rect(cx::Rect{0.0f, 0.0f, 160.0f, 24.0f}, cx::rgb(40, 44, 52));
+    list.round(cx::Rect{12.0f, 40.0f, 48.0f, 32.0f}, 8.0f, cx::rgb(90, 160, 220));
+    list.rect(cx::Rect{80.0f, 44.0f, 60.0f, 24.0f}, cx::rgba(200, 120, 60, 160));
+    list.text(cx::Point{12.0f, 92.0f}, u8"path identity", cx::rgb(255, 255, 255));
+
+    stl::Buffer classicPixels;
+    u32 classicCalls = 0;
+    u32 classicVertices = 0;
+    {
+        Fixture classic;
+        STD_INSIST(classic.init(width, height, cx::vk::route::Request::Classic));
+        if (backend.valid()) {
+            classic.renderer.setTextBackend(&backend);
+        }
+        classic.target.setClearColor(cx::rgb(16, 18, 24));
+        classic.draw(list);
+        classicPixels.grow(bytes);
+        std::memcpy(classicPixels.mutData(), classic.target.pixels(), bytes);
+        classicCalls = classic.renderer.drawCalls();
+        classicVertices = classic.renderer.vertexCount();
+    }
+
+    Fixture modern;
+    STD_INSIST(modern.init(width, height, cx::vk::route::Request::Dynamic));
+    if (backend.valid()) {
+        modern.renderer.setTextBackend(&backend);
+    }
+    modern.target.setClearColor(cx::rgb(16, 18, 24));
+    modern.draw(list);
+
+    STD_INSIST(std::memcmp(modern.target.pixels(), classicPixels.data(), bytes) == 0);
+    // The two paths must also agree on the batch they recorded, or "identical"
+    // would only mean "both painted nothing".
+    STD_INSIST(classicVertices > 0u);
+    STD_INSIST(modern.renderer.drawCalls() == classicCalls);
+    STD_INSIST(modern.renderer.vertexCount() == classicVertices);
 }
 
 STD_TEST(VkBatchCountIsStableAcrossFrames) {

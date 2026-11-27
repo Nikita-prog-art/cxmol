@@ -19,9 +19,10 @@ namespace cx::vk {
     //
     // B11 scope: headless offscreen target only. The image is rendered into a
     // `VkImage`, copied to a host-visible buffer and read back by the caller;
-    // there is no swapchain, no window and no present. The render pass is the
-    // classic one (not VK_KHR_dynamic_rendering) because the Vulkan device behind
-    // WSL interop reports 1.2.
+    // there is no swapchain, no window and no present. The pipeline is built for
+    // whichever path its target chose (docs/ARCH.md §9): a render pass on the
+    // classic path, `VkPipelineRenderingCreateInfo` on the modern one, whose
+    // glyph atlas is bound with push descriptors when the device has them.
     //
     // Like the GL renderer it never allocates after the first frames, never calls
     // a null entry point (`init()` fails with `reason()` instead) and is
@@ -68,6 +69,10 @@ namespace cx::vk {
         // Direct3D12 (…)"): the gate line names the renderer that actually ran,
         // never the one that was expected.
         char const* deviceName() const noexcept;
+
+        // The path this renderer records with (the target's choice): "classic"
+        // or "dynamic" in the gate line.
+        route::Path path() const noexcept;
 
         // Why init() failed: a line a gate can print as an honest SKIP.
         char const* reason() const noexcept;

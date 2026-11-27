@@ -8,10 +8,12 @@
 
 namespace cx::vk {
 #if CX_VK_COMPILED_IN
-    // Headless Vulkan render target: one RGBA8 colour image, one render pass, one
-    // framebuffer, one host-visible readback buffer, one command buffer and a
-    // fence. No swapchain and no window: B11's gate only needs pixels the process
-    // can read, and windowed present is separate work (docs/ARCH.md §9).
+    // Headless Vulkan render target: one RGBA8 colour image, one host-visible
+    // readback buffer, one command buffer and a fence, plus — on the classic
+    // path only — one render pass and one framebuffer (the modern path records
+    // dynamic rendering into the image view instead). No swapchain and no
+    // window: B11's gate only needs pixels the process can read, and windowed
+    // present is separate work (docs/ARCH.md §9).
     //
     // A frame is the renderer's to record between `beginFrame()` and `endPass()`:
     // begin opens the command buffer, beginPass starts the render pass (which
@@ -20,10 +22,12 @@ namespace cx::vk {
     // top-left origin, 8-bit RGBA in the order the CPU rasterizer and the GL
     // readback use, so a comparison needs no swizzle and no flip.
     //
-    // A classic render pass rather than VK_KHR_dynamic_rendering: the device WSL
-    // interop exposes (dzn) is Vulkan 1.2, and a render pass is 1.0-era
-    // everywhere — which keeps the gate runnable on the real GPU, not only on
-    // lavapipe.
+    // Two paths (docs/ARCH.md §9): the classic render pass + framebuffer, which
+    // is 1.0-era and therefore what the Vulkan 1.2 device behind WSL interop
+    // (dzn) runs, and dynamic rendering with explicit synchronization2
+    // transitions, which every 1.3+/KHR device runs. The path is chosen from the
+    // device capabilities and can be forced with `CX_VK_PATH` for the gate; both
+    // must read back byte-identical pixels.
     class OffscreenTarget final: public cx::render::Surface {
     public:
         OffscreenTarget() noexcept;
@@ -33,8 +37,11 @@ namespace cx::vk {
         OffscreenTarget& operator=(const OffscreenTarget&) = delete;
 
         // Creates the process-wide device on first use; false (and `reason()`) when
-        // this host has no usable Vulkan ICD.
+        // this host has no usable Vulkan ICD. The two-argument form picks the path
+        // from `CX_VK_PATH` (unset = auto), the three-argument one is what the
+        // tests and the gate use to force a comparison of the two paths.
         bool init(i32 width, i32 height) noexcept;
+        bool init(i32 width, i32 height, route::Request request) noexcept;
         bool valid() const noexcept;
         void resize(i32 width, i32 height) noexcept;
 
@@ -62,7 +69,10 @@ namespace cx::vk {
 
         VkImage image() const noexcept;
         VkImageView view() const noexcept;
+        // The classic path's render pass; VK_NULL_HANDLE on the modern one,
+        // which has no render pass and no framebuffer.
         VkRenderPass renderPass() const noexcept;
+        route::Path path() const noexcept;
         VkFormat colorFormat() const noexcept;
         VkExtent2D extent() const noexcept;
 
