@@ -150,6 +150,16 @@ and empty lists are no-ops.
 - IME composition lives on the focused `String`: `startComposition`,
   `updateComposition`, `commitComposition` (one frame), `cancelComposition`.
   Preview text is an overlay on the value — no new draw commands.
+- Selection lives on the focused `String` as well: a caret and an anchor, both
+  on cluster boundaries. Shift+arrows and Shift+Home/End extend it, a plain
+  arrow collapses it, Ctrl+A/C/X/V go through `cx::clipboard()`, and typing,
+  pasting or an IME commit replaces it. The highlight is one translucent `Rect`
+  behind the text (`Theme::selection`), again no new draw command kind.
+- `cx::clipboard()` (`mol/host/clipboard.h`) is the process-wide seam: a fixed
+  in-process copy that always works, plus an optional system backend a host
+  installs (`SDL3Host` → `SDL_SetClipboardText`, `Win32Host` →
+  `CF_UNICODETEXT`). `set()` writes through, `refresh()` pulls the system copy in
+  before a paste; a failure keeps the in-process copy.
 - Introspection: `viewKind()` and `dumpProps()` feed `cx::dumpViewTree`, a
   deterministic pre-order dump with bounds and flags, used by `todo --inspector`.
 
@@ -236,8 +246,8 @@ Rules that hold across backends:
 | Host | Notes |
 | --- | --- |
 | `HeadlessHost` | scriptable events, in-memory presents, counters; drives every UI test without a display |
-| `SDL3Host` | SDL3 window + `Sdl3GlSurface`; `SDL_VIDEODRIVER=offscreen` for headless GL; compiles out under `__has_include` |
-| `Win32Host` | `WM_SIZE`/`WM_DPICHANGED`/`WM_PAINT`/`WM_IME_*`, DPI from `GetDpiForWindow`, idle via `MsgWaitForMultipleObjectsEx`, DIB `BitBlt` present, WGL 3.3 core, GDI `captureClientArea`/`writeBmp`, UIA provider hooks |
+| `SDL3Host` | SDL3 window + `Sdl3GlSurface`; `SDL_VIDEODRIVER=offscreen` for headless GL; compiles out under `__has_include`; installs the SDL clipboard backend |
+| `Win32Host` | `WM_SIZE`/`WM_DPICHANGED`/`WM_PAINT`/`WM_IME_*`, DPI from `GetDpiForWindow`, idle via `MsgWaitForMultipleObjectsEx`, DIB `BitBlt` present, WGL 3.3 core, GDI `captureClientArea`/`writeBmp`, UIA provider hooks, `CF_UNICODETEXT` clipboard backend |
 | `EmbedHost` | platform-free: caller canvas, thread-safe event queue, damage present; the shape Qt/GTK adapters sit on |
 | `Qt6Embed` | `QWidget` without `Q_OBJECT`/signals; `QImage::Format_RGBA8888` matches `Canvas`, so present is a copy |
 | `Gtk4Embed` | `GtkDrawingArea` + five event controllers; cairo `ARGB32` needs a premultiply + channel swap per damaged pixel |

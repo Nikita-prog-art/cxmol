@@ -1,6 +1,7 @@
 #include <mol/bricks/string.h>
 
 #include <mol/bricks/theme.h>
+#include <mol/host/clipboard.h>
 #include <mol/host/host.h>
 #include <mol/text/text.h>
 
@@ -109,8 +110,10 @@ namespace cx {
         }
 
         valueLength_ = stored;
-        // New text is edited from its end, whichever direction it reads.
+        // New text is edited from its end, whichever direction it reads, with
+        // no selection left over from the previous value.
         caret_ = valueLength_;
+        anchor_ = caret_;
         invalidate();
     }
 
@@ -120,6 +123,98 @@ namespace cx {
 
     u32 String::caret() const noexcept {
         return caret_;
+    }
+
+    u32 String::anchor() const noexcept {
+        return anchor_;
+    }
+
+    u32 String::selectionBegin() const noexcept {
+        return anchor_ < caret_ ? anchor_ : caret_;
+    }
+
+    u32 String::selectionEnd() const noexcept {
+        return anchor_ < caret_ ? caret_ : anchor_;
+    }
+
+    bool String::hasSelection() const noexcept {
+        return anchor_ != caret_;
+    }
+
+    cx::StringView String::selection() const noexcept {
+        const u32 begin = selectionBegin();
+
+        return cx::StringView(value_ + begin, selectionEnd() - begin);
+    }
+
+    void String::moveCaret(u32 offset, bool extend) {
+        if (!extend) {
+            anchor_ = offset;
+        }
+        if (offset != caret_) {
+            caret_ = offset;
+            invalidate();
+        }
+    }
+
+    bool String::deleteRange(u32 begin, u32 end) {
+        if (begin >= end || end > valueLength_) {
+            return false;
+        }
+
+        for (u32 i = end; i < valueLength_; ++i) {
+            value_[begin + (i - end)] = value_[i];
+        }
+
+        valueLength_ -= end - begin;
+        caret_ = begin;
+        anchor_ = begin;
+        invalidate();
+
+        return true;
+    }
+
+    void String::selectAll() {
+        if (valueLength_ == 0 || (anchor_ == 0 && caret_ == valueLength_)) {
+            return;
+        }
+
+        anchor_ = 0;
+        caret_ = valueLength_;
+        invalidate();
+    }
+
+    void String::copySelection() {
+        if (hasSelection()) {
+            clipboard().set(selection());
+        }
+    }
+
+    void String::cutSelection() {
+        if (!hasSelection()) {
+            return;
+        }
+
+        clipboard().set(selection());
+        deleteRange(selectionBegin(), selectionEnd());
+    }
+
+    void String::paste() {
+        // Pull the system copy in first: a host with a backend may have a newer
+        // copy than the in-process one (text copied in another application).
+        clipboard().refresh();
+
+        const cx::StringView text = clipboard().text();
+
+        if (text.empty()) {
+            return;
+        }
+
+        if (hasSelection()) {
+            deleteRange(selectionBegin(), selectionEnd());
+        }
+
+        (void)insert(caret_, text);
     }
 
     bool String::insert(u32 offset, cx::StringView text) {
@@ -146,7 +241,10 @@ namespace cx {
         }
 
         valueLength_ += count;
+        // An insertion replaces the selection and collapses the anchor onto the
+        // caret, so nothing stays highlighted behind newly typed text.
         caret_ = offset + count;
+        anchor_ = caret_;
         invalidate();
 
         return true;
@@ -186,9 +284,12 @@ namespace cx {
             return;
         }
 
-        // The committed bytes are inserted at the caret (the end for the
-        // default caret), so an IME commit is a paste-like edit and RTL text
-        // pasted into the todo input keeps its bytes intact.
+        // The committed bytes replace the selection and are inserted at the
+        // caret, so an IME commit is a paste-like edit and RTL text pasted into
+        // the todo input keeps its bytes intact.
+        if (hasSelection()) {
+            deleteRange(selectionBegin(), selectionEnd());
+        }
         insert(caret_, cx::StringView(composition_, compositionLength_));
         compositionLength_ = 0;
         composing_ = false;
@@ -245,20 +346,32 @@ namespace cx {
             case Key::Right: {
                 const cx::StringView value = Value();
                 const bool rtl = cx::textDirection(value) == cx::TextDirection::Rtl;
+                const bool shift = hasMod(event.mods, Mods::Shift);
 
                 // Left moves the caret's visual x left. In LTR text that is the
                 // previous logical cluster; in RTL text the text runs right to
                 // left, so it is the next logical cluster.
-                const bool forward = (event.key == Key::Left) == rtl;
+                const bool visualLeft = event.key == Key::Left;
+
+                if (hasSelection() && !shift) {
+                    // A plain arrow collapses the selection onto its visual
+                    // edge instead of moving one more cluster.
+                    moveCaret((visualLeft == rtl) ? selectionEnd() : selectionBegin(), false);
+                    return true;
+                }
+
+                const bool forward = visualLeft == rtl;
                 const u32 next = forward ? cx::nextClusterBoundary(value, caret_) : cx::prevClusterBoundary(value, caret_);
 
-                if (next != caret_) {
-                    caret_ = next;
-                    invalidate();
-                }
+                moveCaret(next, shift);
                 return true;
             }
             case Key::Backspace: {
+                if (hasSelection()) {
+                    deleteRange(selectionBegin(), selectionEnd());
+                    return true;
+                }
+
                 const u32 begin = cx::prevClusterBoundary(Value(), caret_);
 
                 if (begin < caret_) {
@@ -268,11 +381,17 @@ namespace cx {
 
                     valueLength_ -= caret_ - begin;
                     caret_ = begin;
+                    anchor_ = begin;
                     invalidate();
                 }
                 return true;
             }
             case Key::Delete: {
+                if (hasSelection()) {
+                    deleteRange(selectionBegin(), selectionEnd());
+                    return true;
+                }
+
                 // Deletes the cluster after the caret, mirroring Backspace. A
                 // Delete at the logical end is consumed and changes nothing.
                 const u32 end = cx::nextClusterBoundary(Value(), caret_);
@@ -292,23 +411,52 @@ namespace cx {
                 // Logical edges of the single line: Home is the first cluster
                 // and End the last, whichever direction the value reads. In RTL
                 // text Home therefore sits at the visual right edge, exactly
-                // where the caret starts after typing.
+                // where the caret starts after typing. Shift keeps the anchor,
+                // so Shift+Home/End extends the selection to that edge.
                 const u32 next = event.key == Key::Home ? 0u : valueLength_;
 
-                if (next != caret_) {
-                    caret_ = next;
-                    invalidate();
-                }
+                moveCaret(next, hasMod(event.mods, Mods::Shift));
                 return true;
             }
             default:
                 break;
         }
 
-        // Ctrl and Alt chords are shortcuts, not text: a host that reports the
-        // layout's character on the key event would otherwise type on Ctrl+C.
-        if (hasMod(event.mods, Mods::Ctrl) || hasMod(event.mods, Mods::Alt)) {
+        // Ctrl chords are the field's shortcuts. Alt is left alone (a host may
+        // use it for menu access), and an unknown chord is not text: a host that
+        // reports the layout's character on the key event would otherwise type
+        // on Ctrl+C.
+        if (hasMod(event.mods, Mods::Ctrl)) {
+            if (hasMod(event.mods, Mods::Alt)) {
+                return false;
+            }
+
+            switch (event.key) {
+                case Key::A:
+                    selectAll();
+                    return true;
+                case Key::C:
+                    copySelection();
+                    return true;
+                case Key::X:
+                    cutSelection();
+                    return true;
+                case Key::V:
+                    paste();
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        if (hasMod(event.mods, Mods::Alt)) {
             return false;
+        }
+
+        // A printable key replaces the selection: the highlighted range is the
+        // text the user is about to overwrite.
+        if (hasSelection()) {
+            deleteRange(selectionBegin(), selectionEnd());
         }
 
         // A backend-provided character wins over the key code: it is what the
@@ -373,6 +521,25 @@ namespace cx {
         const f32 displayWidth = display.empty() ? 0.0f : bricksTextBackend().measure(display, theme.textStyle);
         const f32 originX = rtl ? inner.x + inner.w - theme.insetX - displayWidth : inner.x + theme.insetX;
         const Point origin{originX, baselineY};
+
+        // Selection overlay: one translucent Rect behind the text, the same way
+        // the IME preview replaces the value instead of adding a command kind.
+        // The span follows the caret's visual mapping (prefix widths from the
+        // run's right edge in RTL text), so highlight and caret never disagree.
+        // While a composition preview is shown the preview owns the line and no
+        // highlight is drawn.
+        if (hasSelection() && !composing_ && !display.empty()) {
+            const u32 begin = selectionBegin();
+            const u32 end = selectionEnd();
+            const f32 beginWidth = bricksTextBackend().measure(cx::StringView(Value().data(), begin), theme.textStyle);
+            const f32 endWidth = bricksTextBackend().measure(cx::StringView(Value().data(), end), theme.textStyle);
+            const f32 from = rtl ? originX + displayWidth - endWidth : originX + beginWidth;
+            const f32 to = rtl ? originX + displayWidth - beginWidth : originX + endWidth;
+
+            if (to > from) {
+                out.rect(Rect{from, origin.y - metrics.ascent, to - from, metrics.ascent + metrics.descent}, theme.selection);
+            }
+        }
 
         if (!display.empty()) {
             out.text(origin, display, muted ? theme.muted : theme.text);

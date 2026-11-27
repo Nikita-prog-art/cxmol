@@ -1,5 +1,6 @@
 #include <mol/host/sdl3.h>
 
+#include <mol/host/clipboard.h>
 #include <mol/time/clock.h>
 #include <std/lib/buffer.h>
 #include <std/sys/plat.h>
@@ -75,6 +76,45 @@ namespace cx {
         // String types from, so the duplicate single-character text event is
         // dropped (see the TEXT_INPUT case).
         u8 gPendingTextKey = 0;
+
+        // Clipboard backend over SDL's system clipboard: the seam keeps its
+        // in-process copy and writes/reads through SDL when a window exists.
+        // SDL_SetClipboardText wants a NUL-terminated string, which a
+        // StringView is not, so the bytes are copied into a scratch buffer.
+        bool clipboardWrite(void* user, stl::StringView text) noexcept {
+            (void)user;
+
+            stl::Buffer buffer;
+            buffer.append(text.data(), text.length());
+
+            const char zero = '\0';
+            buffer.append(&zero, 1);
+
+            return SDL_SetClipboardText(static_cast<const char*>(buffer.data()));
+        }
+
+        bool clipboardRead(void* user, stl::Buffer& out) noexcept {
+            (void)user;
+
+            char* text = SDL_GetClipboardText();
+
+            if (text == nullptr) {
+                return false;
+            }
+
+            size_t length = 0;
+
+            while (text[length] != '\0') {
+                ++length;
+            }
+            if (length != 0) {
+                out.append(text, length);
+            }
+
+            SDL_free(text);
+
+            return length != 0;
+        }
 
         Mods modsFromSDL(SDL_Keymod mods) noexcept {
             Mods res = Mods::None;
@@ -330,6 +370,10 @@ namespace cx {
         if (scale > 0.0f) {
             impl_->dpi = scale;
         }
+
+        // SDL owns a system clipboard on this platform: Ctrl+C/X/V cross
+        // applications instead of staying in-process.
+        clipboard().install(&clipboardRead, &clipboardWrite, impl_);
 #endif
     }
 
@@ -337,6 +381,8 @@ namespace cx {
         if (!impl_) {
             return;
         }
+
+        clipboard().uninstall(impl_);
 
 #if CX_HOST_HAS_SDL3
         delete impl_->glSurface;

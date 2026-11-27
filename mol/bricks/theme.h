@@ -35,6 +35,11 @@ namespace cx {
         Color accent = rgb(64, 110, 210);
         Color focusRing = rgb(120, 170, 255);
 
+        // Translucent highlight behind a selected String range. Alpha is part of
+        // the token: the rasterizer and the GL renderer blend it, so the text
+        // stays readable and no second draw command kind is needed.
+        Color selection = rgba(120, 170, 255, 64);
+
         // Corner radius of a button, a string field, a scroll indicator and a
         // row highlight.
         f32 radius = 6.0f;
