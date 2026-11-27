@@ -587,6 +587,7 @@ stdwin) and fails on the first red test.
 | native | `JOBS=8 ./dev/build.sh` | build + full suite, **565** tests, 0 ERR, plus `.build/tst/test-qt5` with the **21** Qt5 adapter tests when pkg-config finds Qt5Widgets (otherwise an honest SKIP line) |
 | acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob and SPIR-V generators produce the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--text=pango --compare --script-scene [--scale]`, `--compare --vk` (and `--scale=1.5`) — same tolerances, honest SKIP line when no ICD is visible in-process, plus `CX_VK_PATH=classic|dynamic --compare --vk --vk-dump=` compared with `cmp` and `--vk-identity` (classic and modern readbacks byte-identical) whenever the device selects the modern path, `--bench4k` (with the budget lines), `--gl-idle`; `dev/shot.sh --selftest`; AT-SPI line |
 | windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build with the platform-independent nixpkgs Vulkan headers, `test.exe` **514** tests run natively in WSL (the `mol/vk` suite included: the backend opens `vulkan-1.dll` at run time and runs on the vendor ICD, or reports SKIP), dwrite, `--compare`, `--compare --vk` plus `--vk-identity` (the classic and the modern readback must be byte-identical on the Windows driver too), `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL; fails unless `sdl3: windows compiled=0 uia=win32-only` is still the honest B3 line |
+| dzn | `./dev/accept.sh` (in-process step) | Mesa's Vulkan-over-D3D12 device, the only real **Vulkan 1.2** driver here: ICD at `/usr/local/share/vulkan/icd.d/dzn_icd.x86_64.json` (outside the loader's default search path) and `/dev/dxg` visible only through `wsl.exe`. Auto picks `vk_path=dynamic` (dzn advertises `VK_KHR_dynamic_rendering` + `VK_KHR_synchronization2` on 1.2), `CX_VK_PATH=classic` records the render pass path, and `--vk-identity` must report `diff=0`; honest SKIP when the ICD or `/dev/dxg` is absent |
 | visual | `./dev/shot.sh <bmp> [x,y,w,h ...]` | the human visual check (B17): BMP → PNG plus one PNG per crop under `.tmp/`, with python3 `zlib`/`struct` only (no ImageMagick CLI, no netpbm, no PIL/ffmpeg — none of them is a project requirement); one `shot:` line per image with `pixels`, `differing`, `nonblank_share` and `colors`. Exits non-zero on a missing, unreadable, truncated, empty or flat BMP, and `--selftest` (run by `accept.sh`) asserts exactly those failures |
 | live | `./dev/live.sh` | one interactive session per platform on a real display: a visible Wayland SDL3 window through `GlRenderer` (frames, swaps, non-blank GL back buffer, BMP→PNG under `.tmp/`) plus idle CPU sampled from `/proc/<pid>/stat` (1 s settle, then 3 s; 0.00 % on WSLg/llvmpipe), and Win32+GL through WSL interop in the Console session (`--win32-idle --gl` counters, back-buffer `--win32-shot --gl` BMP→PNG); honestly SKIPs without a Wayland socket or interop |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener, plus a raw libdbus `Cache.GetItems`/`AddAccessible`/`RemoveAccessible` probe before/after a todo row add and delete |
@@ -771,6 +772,17 @@ Environment facts and failure modes worth knowing before touching this code:
   ./.build/tst/test'` runs the same binary in the same WSL instance with the
   device visible. What it does **not** do is make the GPU appear in-process for
   the ordinary shell.
+- **dzn is installed outside the loader's default path, and 1.2 is not
+  classic-only.** Mesa's Dozen ICD sits in
+  `/usr/local/share/vulkan/icd.d/dzn_icd.x86_64.json`, so a probe that only lists
+  `/usr/share/vulkan/icd.d` concludes "no Vulkan 1.2 device" and reports the
+  fallback branch as untested; `/dev/dxg` is additionally hidden from a process
+  launched by the harness and only appears through `wsl.exe`. On this image dzn
+  reports `1.2.359` *and* advertises `VK_KHR_dynamic_rendering` +
+  `VK_KHR_synchronization2`, so `auto` legitimately takes the modern path there,
+  and only `CX_VK_PATH=classic` exercises the render pass recorder on 1.2.
+  `dev/accept.sh` runs all three (auto, forced classic, `--vk-identity`) through
+  `wsl.exe` and skips honestly when either piece is missing.
 - **The mingw cross build has no Vulkan headers, and does not need to.** nixpkgs'
   `vulkan-headers` is platform independent, so `dev/win.sh` resolves it
   (`nix-build '<nixpkgs>' -A vulkan-headers --no-out-link`, or an inherited
