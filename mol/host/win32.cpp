@@ -436,6 +436,11 @@ namespace cx {
     struct Win32Host::Impl {
         // Window state.
         HWND hwnd = nullptr;
+        // Cursor the view tree asked for, the shape last pushed to the window,
+        // and how many SetCursor calls the two paths made.
+        Cursor requestedCursor = Cursor::Arrow;
+        Cursor appliedCursor = Cursor::Arrow;
+        u64 cursorApplies = 0;
         HDC windowDc = nullptr;
         UINT dpi = 96;
         Size logical{1024.0f, 768.0f};
@@ -506,6 +511,30 @@ namespace cx {
 
         static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
         static bool ensureClass() noexcept;
+
+        // Pushes requestedCursor to the window. Both the direct path
+        // (Host::setCursor) and WM_SETCURSOR use it; Windows resets the cursor
+        // on a mouse move, so the message handler must re-apply it.
+        void applyCursor() noexcept {
+            // IDC_* are MAKEINTRESOURCE values, not strings: the wide API needs
+            // the same cast the window class registration uses.
+            HCURSOR shape = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
+
+            switch (requestedCursor) {
+                case Cursor::Text:
+                    shape = LoadCursorW(nullptr, (LPCWSTR)IDC_IBEAM);
+                    break;
+                case Cursor::Hand:
+                    shape = LoadCursorW(nullptr, (LPCWSTR)IDC_HAND);
+                    break;
+                default:
+                    break;
+            }
+
+            ++cursorApplies;
+            SetCursor(shape);
+            appliedCursor = requestedCursor;
+        }
         static BOOL CALLBACK registerClassOnce(PINIT_ONCE, PVOID, PVOID*) noexcept;
     };
 
@@ -850,6 +879,17 @@ namespace cx {
                 destroyed = true;
                 emit(Event{EventType::Quit});
                 return 0;
+            case WM_SETCURSOR:
+                // Windows asks the window which cursor to show; answer for the
+                // client area with the shape the view tree requested and
+                // re-apply it, because it resets the cursor on every mouse
+                // move. Non-client areas keep the class cursor.
+                if (LOWORD(lParam) == HTCLIENT) {
+                    applyCursor();
+                    return TRUE;
+                }
+
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
             case WM_MOUSEMOVE: {
                 Event event;
 
@@ -1282,6 +1322,28 @@ namespace cx {
 
         delete impl_;
         impl_ = nullptr;
+    }
+
+    void Win32Host::setCursor(Cursor cursor) {
+        if (!impl_) {
+            return;
+        }
+
+        impl_->requestedCursor = cursor;
+
+        // Apply immediately so the change is visible before the next mouse
+        // move; a repeated identical request makes no system call.
+        if (impl_->hwnd != nullptr && impl_->appliedCursor != cursor) {
+            impl_->applyCursor();
+        }
+    }
+
+    Cursor Win32Host::appliedCursor() const noexcept {
+        return impl_ ? impl_->appliedCursor : Cursor::Arrow;
+    }
+
+    u64 Win32Host::cursorApplyCount() const noexcept {
+        return impl_ ? impl_->cursorApplies : 0;
     }
 
     bool Win32Host::available() const noexcept {

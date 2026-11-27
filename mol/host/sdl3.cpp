@@ -47,7 +47,13 @@ namespace cx {
     struct SDL3Host::Impl {
         Size size{};
         f32 dpi = 1.0f;
+        // Cursor state: the last shape pushed to the driver and how many times
+        // the driver was asked. The cached system cursors live under the SDL3
+        // guard, because only a compiled-in backend owns them.
+        Cursor appliedCursor = Cursor::Arrow;
+        u64 cursorApplies = 0;
 #if CX_HOST_HAS_SDL3
+        SDL_Cursor* cursors[3] = {};
         SDL_Window* window = nullptr;
         SDL_Renderer* renderer = nullptr;
         SDL_Texture* texture = nullptr;
@@ -320,6 +326,65 @@ namespace cx {
     }
 #endif
 
+    void SDL3Host::setCursor(Cursor cursor) {
+        if (!impl_) {
+            return;
+        }
+
+#if CX_HOST_HAS_SDL3
+        // No window or already applied: a hover that stays on the same view
+        // costs no driver call.
+        if (impl_->window == nullptr || impl_->appliedCursor == cursor) {
+            return;
+        }
+
+        // The platform attempt is counted before the system-cursor creation:
+        // the offscreen video driver refuses to create system cursors, and the
+        // gate has to see that the path reached SDL anyway. A real window on
+        // X11/Wayland/Windows creates the cached cursor and applies it.
+        ++impl_->cursorApplies;
+        impl_->appliedCursor = cursor;
+
+        const auto index = static_cast<size_t>(cursor);
+
+        if (index < 3 && impl_->cursors[index] == nullptr) {
+            SDL_SystemCursor shape = SDL_SYSTEM_CURSOR_DEFAULT;
+
+            switch (cursor) {
+                case Cursor::Text:
+                    shape = SDL_SYSTEM_CURSOR_TEXT;
+                    break;
+                case Cursor::Hand:
+                    shape = SDL_SYSTEM_CURSOR_POINTER;
+                    break;
+                default:
+                    break;
+            }
+
+            impl_->cursors[index] = SDL_CreateSystemCursor(shape);
+        }
+
+        if (index >= 3 || impl_->cursors[index] == nullptr) {
+            return;
+        }
+
+        (void)SDL_SetCursor(impl_->cursors[index]);
+#else
+        // Without SDL3 there is no window: record the request and stay inert,
+        // like every other method of this backend.
+        impl_->appliedCursor = cursor;
+        (void)cursor;
+#endif
+    }
+
+    Cursor SDL3Host::appliedCursor() const noexcept {
+        return impl_ ? impl_->appliedCursor : Cursor::Arrow;
+    }
+
+    u64 SDL3Host::cursorApplyCount() const noexcept {
+        return impl_ ? impl_->cursorApplies : 0;
+    }
+
     Key SDL3Host::keyFromCode(u32 code) noexcept {
         // Printable SDL3 keycodes are ASCII code points, so the shared table
         // covers letters, digits, space and punctuation in every build; the
@@ -385,6 +450,12 @@ namespace cx {
         clipboard().uninstall(impl_);
 
 #if CX_HOST_HAS_SDL3
+        for (SDL_Cursor*& cursor : impl_->cursors) {
+            if (cursor != nullptr) {
+                SDL_DestroyCursor(cursor);
+                cursor = nullptr;
+            }
+        }
         delete impl_->glSurface;
         impl_->glSurface = nullptr;
         if (impl_->texture) {

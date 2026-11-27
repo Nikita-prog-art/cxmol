@@ -147,6 +147,13 @@ and empty lists are no-ops.
   → next/previous focusable in tree order, mouse down on a focusable view → focus.
   Painting clips children when `clipsChildren()` is set and offsets them by
   `scrollOffset()`.
+- Cursor: a view overrides `cursor()` (String → Text, Button → Hand),
+  `ViewRoot::cursor()` reports the first non-Arrow request of the hover chain,
+  and the app loop forwards it to `Host::setCursor()`. A host applies it only
+  when the shape changed: `HeadlessHost` records and counts it, `SDL3Host`
+  caches system cursors and calls `SDL_SetCursor`, `Win32Host` calls
+  `SetCursor` and re-applies from `WM_SETCURSOR` (Windows resets the cursor on
+  every mouse move).
 - IME composition lives on the focused `String`: `startComposition`,
   `updateComposition`, `commitComposition` (one frame), `cancelComposition`.
   Preview text is an overlay on the value — no new draw commands.

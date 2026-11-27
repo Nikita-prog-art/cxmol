@@ -11,8 +11,9 @@ static_assert(cx::sdl3Compiled == cx::SDL3Host::hasSDL3());
 
 STD_TEST_SUITE(HostSDL3) {
     // The compile-time answer must match the header probe, independently of
-    // whether a video driver exists at run time. Tests never construct the
-    // backend when SDL3 is compiled in, so the suite needs no display.
+    // whether a video driver exists at run time. This suite never constructs
+    // the backend; HostCursor constructs it once with the offscreen driver to
+    // gate the cursor path, and needs no display either.
     STD_TEST(CompiledFlagMatchesHeaderPresence) {
 #if __has_include(<SDL3/SDL.h>)
         STD_INSIST(cx::SDL3Host::hasSDL3());
