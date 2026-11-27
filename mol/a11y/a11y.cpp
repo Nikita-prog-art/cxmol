@@ -26,6 +26,12 @@ namespace cx {
         }
 
         void dumpTree(View const& view, stl::Buffer& out, u32 depth, stl::Buffer& scratch) noexcept {
+            // Same rule as the snapshot: an ignored subtree is not in the
+            // accessible mirror at all.
+            if (view.a11yIgnored()) {
+                return;
+            }
+
             indent(out, depth);
             const char* role = a11yRoleName(a11yRoleOf(view));
             size_t roleLength = 0;

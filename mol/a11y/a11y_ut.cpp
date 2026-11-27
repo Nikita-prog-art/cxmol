@@ -1,4 +1,5 @@
 #include <mol/a11y/a11y.h>
+#include <mol/a11y/snapshot.h>
 #include <mol/bricks/bricks.h>
 
 #include <mol/view/view.h>
@@ -185,6 +186,50 @@ STD_TEST_SUITE(A11yMirror) {
 
         STD_INSIST(inspectorLines == 4u);
         STD_INSIST(mirrorLines == inspectorLines);
+
+        root.setRoot(nullptr);
+    }
+
+    // A virtualized list parks its spare row slots outside the viewport. They
+    // are not rendered and hold no bound row, so they must stay out of both the
+    // dump and the snapshot: a deleted row's label/buttons cannot linger in the
+    // accessible tree (and therefore cannot linger in an AT-SPI cache).
+    STD_TEST(IgnoredSubtreeStaysOutOfTheMirror) {
+        struct Parked: cx::View {
+            bool a11yIgnored() const noexcept override {
+                return true;
+            }
+        };
+
+        cx::Page page;
+        cx::Label hidden;
+        cx::Label shown;
+        Parked parked;
+
+        hidden.setText(u8"gone");
+        shown.setText(u8"kept");
+        parked.addChild(&hidden);
+        page.addChild(&parked);
+        page.addChild(&shown);
+
+        cx::ViewRoot root;
+        root.setRoot(&page);
+        page.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 200.0f});
+
+        STD_INSIST(parked.a11yIgnored());
+        STD_INSIST(!shown.a11yIgnored());
+
+        stl::Buffer dump;
+        cx::dumpA11yTree(page, dump);
+        STD_INSIST(contains(dump, u8"kept"));
+        STD_INSIST(!contains(dump, u8"gone"));
+
+        cx::A11ySnapshot snapshot;
+        cx::buildA11ySnapshot(page, snapshot);
+        STD_INSIST(snapshot.nodeCount == 2u);
+        STD_INSIST(snapshot.nodes[0].role == cx::A11yRole::Page);
+        STD_INSIST(snapshot.nodes[1].role == cx::A11yRole::Text);
+        STD_INSIST(snapshot.nameOf(1u) == u8"kept");
 
         root.setRoot(nullptr);
     }
