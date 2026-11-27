@@ -1,12 +1,17 @@
 #include <mol/text/pango/pango.h>
 
+#include <mol/paint/draw_list.h>
+#include <mol/raster/raster.h>
 #include <mol/text/sdl_ttf/ttf.h>
 #include <mol/text/text.h>
+#include <mol/time/clock.h>
 
 #include <std/lib/buffer.h>
 #include <std/str/fmt.h>
 #include <std/tst/ut.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 using namespace stl;
@@ -1221,6 +1226,456 @@ STD_TEST_SUITE(TextPango) {
         STD_INSIST(exact.count == 1);
         STD_INSIST(!exact.truncated);
         STD_INSIST(exact.width == shaped.width);
+    }
+
+    // ---- B10: A8 glyph raster cache ---------------------------------------
+
+    // A text-heavy line: every ASCII letter, digits and punctuation, so one
+    // run asks the face for a frame's worth of distinct glyphs.
+    const StringView glyphCacheLine = u8"The quick brown fox jumps over the lazy dog, 0123456789!?";
+
+    // A synthetic one-glyph run. rasterize() reads only the glyph array, its
+    // count, the run ascent (the baseline) and each glyph's x, so a test can
+    // address glyph ids the shaped corpus does not contain.
+    cx::ShapedText oneGlyphRun(cx::Glyph& glyph, float ascent) {
+        glyph.codepoint = static_cast<u32>(u8'M');
+        glyph.byteOffset = 0;
+        glyph.cluster = 0;
+        glyph.x = 0.0f;
+        glyph.advance = 8.0f;
+
+        cx::ShapedText shaped{};
+        shaped.glyphs = &glyph;
+        shaped.count = 1;
+        shaped.width = 8.0f;
+        shaped.ascent = ascent;
+        shaped.descent = 4.0f;
+        shaped.clusters = 1;
+
+        return shaped;
+    }
+
+    float lineAscent(cx::PangoTextBackend& backend) {
+        cx::Glyph glyphs[8];
+
+        return backend.shape(u8"M", style16, glyphs, 8).ascent;
+    }
+
+    // A caller-owned RGBA canvas filled with `color`, so each frame starts from
+    // identical bytes.
+    cx::Canvas prepareRgbaFrame(Buffer& pixels, i32 width, i32 height, cx::Color color) {
+        const i32 stride = width * 4;
+
+        pixels.grow(static_cast<size_t>(stride) * static_cast<size_t>(height));
+
+        u8* data = static_cast<u8*>(pixels.mutData());
+
+        for (i32 y = 0; y < height; ++y) {
+            u8* row = data + static_cast<size_t>(y) * static_cast<size_t>(stride);
+
+            for (i32 x = 0; x < width; ++x) {
+                row[static_cast<size_t>(x) * 4 + 0] = color.r;
+                row[static_cast<size_t>(x) * 4 + 1] = color.g;
+                row[static_cast<size_t>(x) * 4 + 2] = color.b;
+                row[static_cast<size_t>(x) * 4 + 3] = color.a;
+            }
+        }
+
+        return cx::Canvas{width, height, stride, data};
+    }
+
+    // A deterministic text-heavy frame: a background and twelve lines, enough
+    // distinct glyphs to fill a cold raster cache and enough repeated material
+    // that the next frame is fully warm.
+    void buildTextFrame(cx::DrawList& list) {
+        static const StringView lines[] = {
+            u8"Row 1: the quick brown fox jumps over the lazy dog",
+            u8"Row 2: pack my box with five dozen liquor jugs",
+            u8"Row 3: how vexingly quick daft zebras jump",
+            u8"Row 4: sphinx of black quartz, judge my vow",
+            u8"Row 5: 0123456789 !?.,;:-",
+            u8"Row 6: the quick brown fox jumps over the lazy dog",
+            u8"Row 7: pack my box with five dozen liquor jugs",
+            u8"Row 8: how vexingly quick daft zebras jump",
+            u8"Row 9: sphinx of black quartz, judge my vow",
+            u8"Row 10: 0123456789 !?.,;:-",
+            u8"Row 11: the quick brown fox jumps over the lazy dog",
+            u8"Row 12: pack my box with five dozen liquor jugs",
+        };
+
+        list.clear();
+        list.rect(cx::Rect{0.0f, 0.0f, 640.0f, 320.0f}, cx::rgb(255, 255, 255));
+
+        for (u32 i = 0; i < 12; ++i) {
+            list.text(cx::Point{8.0f, static_cast<float>(24 + static_cast<i32>(i) * 24)}, lines[i], cx::rgb(0, 0, 0));
+        }
+    }
+
+    // Gate 1: a hit never rasterizes. `rasterLoads` is the backend's own record
+    // of the FT_Load_Glyph calls it made, so a warm draw that still reloaded a
+    // glyph cannot pass, while the request counters prove it asked for ink.
+    STD_TEST(GlyphRasterCacheServesWarmDrawsWithoutRasterizing) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[128];
+        const cx::ShapedText shaped = backend.shape(glyphCacheLine, style16, glyphs, 128);
+
+        STD_INSIST(shaped.count > 40);
+
+        backend.clearGlyphCache();
+        backend.resetGlyphCacheStats();
+        backend.resetInkStats();
+
+        Buffer cold;
+        size_t coldPixels = 0;
+
+        STD_INSIST(rasterizeInto(backend, shaped, cold, coldPixels));
+        STD_INSIST(coldPixels > 0);
+
+        const cx::PangoTextBackend::GlyphCacheStats afterCold = backend.glyphCacheStats();
+
+        // A repeated glyph inside one run already hits; every distinct glyph
+        // missed once, and one miss is one load.
+        STD_INSIST(afterCold.misses > 0);
+        STD_INSIST(afterCold.misses == afterCold.rasterLoads);
+        STD_INSIST(afterCold.hits + afterCold.misses == shaped.count);
+        STD_INSIST(afterCold.entries > 0);
+        STD_INSIST(afterCold.entries <= afterCold.capacity);
+        STD_INSIST(afterCold.bytes <= afterCold.arenaBytes);
+
+        backend.resetGlyphCacheStats();
+        backend.resetInkStats();
+        backend.resetCacheStats();
+
+        for (u32 step = 0; step < 50; ++step) {
+            Buffer warm;
+            size_t warmPixels = 0;
+
+            STD_INSIST(rasterizeInto(backend, shaped, warm, warmPixels));
+            STD_INSIST(warmPixels == coldPixels);
+            STD_INSIST(std::memcmp(cold.data(), warm.data(), coldPixels) == 0);
+        }
+
+        const cx::PangoTextBackend::GlyphCacheStats warmStats = backend.glyphCacheStats();
+
+        // Fifty warm draws bypass FreeType: no miss, no load, no eviction.
+        STD_INSIST(warmStats.hits == shaped.count * 50);
+        STD_INSIST(warmStats.misses == 0);
+        STD_INSIST(warmStats.rasterLoads == 0);
+        STD_INSIST(warmStats.evictions == 0);
+
+        const cx::PangoTextBackend::InkStats ink = backend.inkStats();
+
+        STD_INSIST(ink.glyphLoads == shaped.count * 50);
+        STD_INSIST(ink.codepointLoads == 0);
+
+        // The warm path also bypasses Pango: the shape cache serves the run and
+        // no GLib object is created.
+        STD_INSIST(backend.cacheStats().allocations == 0);
+    }
+
+    // Gate 2: eviction bounds the cache. More distinct glyph ids than the table
+    // and arena can hold keep entries <= capacity and bytes <= arenaBytes on
+    // every step, and the most recent entries survive LRU eviction.
+    STD_TEST(GlyphRasterCacheEvictionStaysBounded) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        const float ascent = lineAscent(backend);
+
+        backend.clearGlyphCache();
+        backend.resetGlyphCacheStats();
+
+        const cx::PangoTextBackend::GlyphCacheStats limits = backend.glyphCacheStats();
+
+        STD_INSIST(limits.capacity >= 64u);
+        STD_INSIST(limits.arenaBytes >= 64u * 1024u);
+
+        u8 mask[64 * 64];
+        const u32 limit = limits.capacity + 64u;
+
+        for (u32 id = 1; id <= limit; ++id) {
+            cx::Glyph glyph{};
+            glyph.glyph = id;
+
+            backend.rasterize(oneGlyphRun(glyph, ascent), cx::Point{0.0f, 0.0f}, mask, 64, 64, 64);
+
+            const cx::PangoTextBackend::GlyphCacheStats step = backend.glyphCacheStats();
+
+            STD_INSIST(step.entries <= limits.capacity);
+            STD_INSIST(step.bytes <= limits.arenaBytes);
+            STD_INSIST(step.evictions <= step.misses);
+        }
+
+        const cx::PangoTextBackend::GlyphCacheStats filled = backend.glyphCacheStats();
+
+        STD_INSIST(filled.misses == limit);
+        STD_INSIST(filled.hits == 0);
+        STD_INSIST(filled.evictions >= 64u);
+        STD_INSIST(filled.entries <= limits.capacity);
+        STD_INSIST(filled.bytes <= limits.arenaBytes);
+
+        // The last `recent` ids are the survivors of LRU eviction: a second pass
+        // over them is served from the cache.
+        const u32 recent = 32;
+
+        backend.resetGlyphCacheStats();
+
+        for (u32 id = limit - recent + 1; id <= limit; ++id) {
+            cx::Glyph glyph{};
+            glyph.glyph = id;
+
+            backend.rasterize(oneGlyphRun(glyph, ascent), cx::Point{0.0f, 0.0f}, mask, 64, 64, 64);
+        }
+
+        const cx::PangoTextBackend::GlyphCacheStats warm = backend.glyphCacheStats();
+
+        STD_INSIST(warm.rasterLoads == 0);
+        STD_INSIST(warm.misses == 0);
+        STD_INSIST(warm.hits == recent);
+    }
+
+    // Gate 3: rasterization stays byte-identical. The cold mask, the warm hit
+    // for the same run and a mask drawn again after a cache drop are the same
+    // bytes, at two sizes, for the whole shaping corpus and for the
+    // id/codepoint fallback.
+    STD_TEST(GlyphRasterCacheKeepsRasterizationByteIdentical) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        const cx::TextStyle styles[2] = {style16, style24};
+
+        for (const cx::TextStyle style : styles) {
+            for (const StringView text : shapeCorpus) {
+                cx::Glyph glyphs[256];
+                const cx::ShapedText shaped = backend.shape(text, style, glyphs, 256);
+
+                backend.clearGlyphCache();
+
+                Buffer cold;
+                size_t coldPixels = 0;
+
+                if (!rasterizeInto(backend, shaped, cold, coldPixels)) {
+                    continue;
+                }
+
+                Buffer warm;
+                size_t warmPixels = 0;
+
+                STD_INSIST(rasterizeInto(backend, shaped, warm, warmPixels));
+                STD_INSIST(warmPixels == coldPixels);
+                STD_INSIST(std::memcmp(cold.data(), warm.data(), coldPixels) == 0);
+
+                // A cleared cache restarts at cell zero, so the third mask is
+                // the cold layout again, not a shifted one.
+                Buffer recold;
+                size_t recoldPixels = 0;
+
+                backend.clearGlyphCache();
+                STD_INSIST(rasterizeInto(backend, shaped, recold, recoldPixels));
+                STD_INSIST(recoldPixels == coldPixels);
+                STD_INSIST(std::memcmp(cold.data(), recold.data(), coldPixels) == 0);
+            }
+        }
+
+        // Size is part of the key: a 16 px entry must never answer a 24 px draw.
+        cx::Glyph smallGlyphs[128];
+        cx::Glyph largeGlyphs[128];
+        const cx::ShapedText small = backend.shape(glyphCacheLine, style16, smallGlyphs, 128);
+        const cx::ShapedText large = backend.shape(glyphCacheLine, style24, largeGlyphs, 128);
+
+        Buffer smallMask;
+        size_t smallPixels = 0;
+        Buffer largeMask;
+        size_t largePixels = 0;
+
+        backend.clearGlyphCache();
+        STD_INSIST(rasterizeInto(backend, small, smallMask, smallPixels));
+        STD_INSIST(rasterizeInto(backend, large, largeMask, largePixels));
+
+        Buffer smallWarm;
+        size_t smallWarmPixels = 0;
+        Buffer largeWarm;
+        size_t largeWarmPixels = 0;
+
+        STD_INSIST(rasterizeInto(backend, small, smallWarm, smallWarmPixels));
+        STD_INSIST(rasterizeInto(backend, large, largeWarm, largeWarmPixels));
+        STD_INSIST(smallWarmPixels == smallPixels);
+        STD_INSIST(largeWarmPixels == largePixels);
+        STD_INSIST(std::memcmp(smallMask.data(), smallWarm.data(), smallPixels) == 0);
+        STD_INSIST(std::memcmp(largeMask.data(), largeWarm.data(), largePixels) == 0);
+        // The two masks really differ, so a size-agnostic key would have shown.
+        STD_INSIST(smallPixels < largePixels);
+
+        // The id/codepoint discriminant: the same run with its shaped ids
+        // stripped paints the isolated forms, and the cache must not serve the
+        // joined mask for it.
+        cx::Glyph arabic[16];
+        const cx::ShapedText joined = backend.shape(arabicSalam, style16, arabic, 16);
+        cx::Glyph stripped[16];
+        const cx::ShapedText isolated = withoutGlyphIds(joined, stripped, 16);
+
+        Buffer joinedMask;
+        size_t joinedPixels = 0;
+        Buffer isolatedMask;
+        size_t isolatedPixels = 0;
+
+        backend.clearGlyphCache();
+        STD_INSIST(rasterizeInto(backend, joined, joinedMask, joinedPixels));
+        STD_INSIST(rasterizeInto(backend, isolated, isolatedMask, isolatedPixels));
+
+        Buffer isolatedWarm;
+        size_t isolatedWarmPixels = 0;
+
+        STD_INSIST(rasterizeInto(backend, isolated, isolatedWarm, isolatedWarmPixels));
+        STD_INSIST(isolatedWarmPixels == isolatedPixels);
+        STD_INSIST(std::memcmp(isolatedMask.data(), isolatedWarm.data(), isolatedPixels) == 0);
+        STD_INSIST(joinedPixels == isolatedPixels);
+        STD_INSIST(std::memcmp(joinedMask.data(), isolatedMask.data(), isolatedPixels) != 0);
+    }
+
+    // Gate 4a: the cache costs less than it saves. A bounded microbenchmark,
+    // not a wall-clock gate for the suite: the cold draw drops the cache first,
+    // the warm draw reuses it, and the only assertion is that a warm glyph is
+    // measurably cheaper (the counter gate above is the exact one). Numbers for
+    // the change report print only under CX_PANGO_GLYPH_BENCH, because the
+    // suite's output is diffed three times by accept.sh.
+    STD_TEST(GlyphRasterCacheSpeedsUpRepeatedRasterization) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[128];
+        const cx::ShapedText shaped = backend.shape(glyphCacheLine, style16, glyphs, 128);
+
+        STD_INSIST(shaped.count > 40);
+
+        const cx::Size extent = cx::coverageSize(shaped);
+        const i32 width = static_cast<i32>(extent.w);
+        const i32 height = static_cast<i32>(extent.h);
+
+        STD_INSIST(width > 0 && height > 0);
+
+        Buffer mask;
+        mask.grow(static_cast<size_t>(width) * static_cast<size_t>(height));
+
+        u8* pixels = static_cast<u8*>(mask.mutData());
+
+        constexpr u32 coldDraws = 40;
+        constexpr u32 warmDraws = 400;
+
+        backend.clearGlyphCache();
+        backend.resetGlyphCacheStats();
+
+        const u64 coldStart = cx::nowUs();
+
+        for (u32 step = 0; step < coldDraws; ++step) {
+            backend.clearGlyphCache();
+            STD_INSIST(backend.rasterize(shaped, cx::Point{0.0f, 0.0f}, pixels, width, height, width));
+        }
+
+        const u64 coldUs = cx::nowUs() - coldStart;
+        const cx::PangoTextBackend::GlyphCacheStats coldStats = backend.glyphCacheStats();
+
+        STD_INSIST(coldStats.rasterLoads > 0);
+        STD_INSIST(coldStats.rasterLoads == coldStats.misses);
+
+        backend.resetGlyphCacheStats();
+
+        const u64 warmStart = cx::nowUs();
+
+        for (u32 step = 0; step < warmDraws; ++step) {
+            STD_INSIST(backend.rasterize(shaped, cx::Point{0.0f, 0.0f}, pixels, width, height, width));
+        }
+
+        const u64 warmUs = cx::nowUs() - warmStart;
+        const cx::PangoTextBackend::GlyphCacheStats warmStats = backend.glyphCacheStats();
+
+        STD_INSIST(warmStats.hits == shaped.count * warmDraws);
+        STD_INSIST(warmStats.misses == 0);
+        STD_INSIST(warmStats.rasterLoads == 0);
+
+        // Compare per-draw time without dividing: a warm draw must be at least
+        // twice as cheap as a cold one, which the removed FreeType load and
+        // render comfortably clear.
+        STD_INSIST(coldUs * warmDraws >= 2u * warmUs * coldDraws);
+
+        if (getenv("CX_PANGO_GLYPH_BENCH") != nullptr) {
+            fprintf(stderr, "pango glyph cache: glyphs=%u cold_draws=%u cold_us=%llu warm_draws=%u warm_us=%llu cold_rasters=%llu warm_rasters=%llu\n", static_cast<unsigned>(shaped.count), static_cast<unsigned>(coldDraws), static_cast<unsigned long long>(coldUs), static_cast<unsigned>(warmDraws), static_cast<unsigned long long>(warmUs), static_cast<unsigned long long>(coldStats.rasterLoads), static_cast<unsigned long long>(warmStats.rasterLoads));
+        }
+    }
+
+    // Gate 4b: a whole rasterized frame is byte-identical across a cold and a
+    // warm glyph cache, and the warm frame neither grows the display list nor
+    // the process-wide text scratch nor allocates a Pango object: the cache's
+    // arrays are members and no hit allocates or sizes anything.
+    STD_TEST(GlyphRasterCacheFrameIsByteIdenticalAndDoesNotAllocate) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        constexpr i32 width = 640;
+        constexpr i32 height = 320;
+        const size_t frameBytes = static_cast<size_t>(width) * 4u * static_cast<size_t>(height);
+
+        cx::DrawList list;
+        buildTextFrame(list);
+
+        const size_t commands = list.size();
+        const size_t commandCapacity = list.capacity();
+
+        backend.clearCache();
+        backend.clearGlyphCache();
+        backend.resetCacheStats();
+        backend.resetGlyphCacheStats();
+
+        Buffer firstPixels;
+        cx::Canvas first = prepareRgbaFrame(firstPixels, width, height, cx::rgb(255, 255, 255));
+
+        cx::rasterize(list, first, &backend);
+
+        const cx::PangoTextBackend::GlyphCacheStats cold = backend.glyphCacheStats();
+        const cx::TextScratchInfo coldScratch = cx::textScratchInfo();
+
+        STD_INSIST(cold.misses > 0);
+        STD_INSIST(cold.rasterLoads > 0);
+        STD_INSIST(backend.cacheStats().allocations > 0); // cold shape cache
+
+        backend.resetCacheStats();
+        backend.resetGlyphCacheStats();
+
+        Buffer secondPixels;
+        cx::Canvas second = prepareRgbaFrame(secondPixels, width, height, cx::rgb(255, 255, 255));
+
+        cx::rasterize(list, second, &backend);
+
+        const cx::PangoTextBackend::GlyphCacheStats warm = backend.glyphCacheStats();
+        const cx::TextScratchInfo warmScratch = cx::textScratchInfo();
+
+        STD_INSIST(std::memcmp(firstPixels.data(), secondPixels.data(), frameBytes) == 0);
+        STD_INSIST(warm.hits > 0);
+        STD_INSIST(warm.misses == 0);
+        STD_INSIST(warm.rasterLoads == 0);
+        STD_INSIST(warm.evictions == 0);
+        STD_INSIST(backend.cacheStats().allocations == 0);
+        STD_INSIST(list.size() == commands);
+        STD_INSIST(list.capacity() == commandCapacity);
+        STD_INSIST(warmScratch.maskBytes == coldScratch.maskBytes);
+        STD_INSIST(warmScratch.glyphs == coldScratch.glyphs);
     }
 }
 #endif

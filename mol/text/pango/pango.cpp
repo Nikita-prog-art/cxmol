@@ -29,6 +29,21 @@ namespace cx {
         constexpr u32 shapeGlyphSlots = 512;
         constexpr u32 metricsCacheCapacity = 8;
 
+        // A8 raster cache sizing. The table bounds the number of glyphs, the
+        // arena bounds the coverage bytes; both are fixed arrays, so nothing on
+        // the raster path allocates. Coverage is packed in cells of
+        // glyphCellBytes: a glyph takes as many *contiguous* cells as its
+        // bitmap needs (first fit from cell zero), so waste is under one cell
+        // per glyph and a glyph of any size up to the whole arena is cacheable.
+        constexpr u32 glyphCacheCapacity = 256;
+        constexpr u32 glyphCellBytes = 1024;
+        constexpr u32 glyphArenaBytes = 256u * 1024u;
+        constexpr u32 glyphCellCount = glyphArenaBytes / glyphCellBytes;
+        // Two table slots per entry keeps the linear probe short at full load.
+        constexpr u32 glyphTableSlots = glyphCacheCapacity * 2;
+
+        static_assert(glyphCellCount % 64u == 0u, "the cell bitmap is an array of u64 words");
+
         // A cached key is at most shapeKeyBytes bytes, so it can never carry
         // more glyphs than that; the fixed slots hold any cacheable run whole.
         static_assert(shapeGlyphSlots >= shapeKeyBytes);
@@ -185,6 +200,57 @@ namespace cx {
 
             return identity != 0 && identity == ourIdentity;
         }
+
+        // Blends one A8 glyph bitmap into the mask with the rasterize() rule:
+        // a nonzero source pixel is added to its target with saturation, and
+        // pixels outside the mask box or the bitmap are skipped. `sourcePitch`
+        // may exceed `sourceWidth`; `left`/`top` are the bitmap's top-left in
+        // mask coordinates. Returns the number of coverage pixels written.
+        //
+        // Both the cached and the freshly rasterized path go through this one
+        // function, so a cache hit cannot change a single mask byte.
+        u32 blendMask(const u8* source, i32 sourcePitch, u32 sourceWidth, u32 sourceHeight, i32 left, i32 top, u8* mask, i32 width, i32 height, i32 stride) noexcept {
+            u32 covered = 0;
+
+            for (u32 row = 0; row < sourceHeight; ++row) {
+                const i32 y = top + static_cast<i32>(row);
+
+                if (y < 0 || y >= height) {
+                    continue;
+                }
+
+                const u8* line = source + static_cast<size_t>(row) * static_cast<size_t>(sourcePitch);
+
+                for (u32 column = 0; column < sourceWidth; ++column) {
+                    const i32 x = left + static_cast<i32>(column);
+
+                    if (x < 0 || x >= width) {
+                        continue;
+                    }
+
+                    const u8 value = line[column];
+
+                    if (value == 0) {
+                        continue;
+                    }
+
+                    u8& target = mask[static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x)];
+                    const u32 sum = static_cast<u32>(target) + static_cast<u32>(value);
+
+                    target = static_cast<u8>(sum > 255u ? 255u : sum);
+                    ++covered;
+                }
+            }
+
+            return covered;
+        }
+
+        // The 26.6 pixel size FreeType renders at. shape() stamps whole pixels
+        // through FT_Set_Pixel_Sizes, so the stamped size is the effective one
+        // and two style sizes that round to the same pixel size share entries.
+        u32 size26FromPixels(i32 pixels) noexcept {
+            return static_cast<u32>(pixels < 0 ? 0 : pixels) * 64u;
+        }
     }
 
     struct PangoTextBackend::Impl {
@@ -214,6 +280,27 @@ namespace cx {
             TextMetrics metrics = {};
         };
 
+        // One cached A8 raster. The key is (face identity, 26.6 pixel size,
+        // glyph), compared field by field, so a hash collision can never serve
+        // a wrong mask. `byCodepoint` is part of the key: the same numeric value
+        // as a glyph id can paint a different outline (the B4 isolated form),
+        // so the two must never share an entry. `cell` is the first of
+        // ceil(width * height / glyphCellBytes) contiguous arena cells.
+        struct GlyphEntry {
+            u64 hash = 0;
+            u64 lastUse = 0;
+            u32 face = 0;
+            u32 size26 = 0;
+            u32 glyph = 0;
+            u32 cell = 0;
+            u32 width = 0;
+            u32 height = 0;
+            i32 bearingX = 0;
+            i32 bearingY = 0;
+            bool used = false;
+            bool byCodepoint = false;
+        };
+
         PangoFontMap* map = nullptr;
         PangoContext* context = nullptr;
         FT_Library library = nullptr;
@@ -225,6 +312,16 @@ namespace cx {
 
         ShapeEntry shapeCache[shapeCacheCapacity];
         MetricsEntry metricsCache[metricsCacheCapacity];
+        // A8 raster cache: an open-addressed table of entries over one arena of
+        // glyphCellBytes cells. Occupancy is a cell bitmap (first fit), so an
+        // eviction frees its cells in place and no compaction or allocation is
+        // ever needed.
+        GlyphEntry glyphCache[glyphCacheCapacity];
+        u32 glyphTable[glyphTableSlots] = {};
+        u64 glyphCells[glyphCellCount / 64u] = {};
+        u8 glyphArena[glyphArenaBytes] = {};
+        u32 glyphEntries = 0;
+        u32 glyphLiveBytes = 0;
         u32 shapeEntries = 0;
         u32 metricsEntries = 0;
         u64 useClock = 0;
@@ -239,6 +336,10 @@ namespace cx {
         u64 inkGlyphLoads = 0;
         u64 inkCodepointLoads = 0;
         u64 inkFailedLoads = 0;
+        u64 glyphHits = 0;
+        u64 glyphMisses = 0;
+        u64 glyphEvictions = 0;
+        u64 glyphRasterLoads = 0;
 
         ~Impl() noexcept {
             if (face != nullptr) {
@@ -353,6 +454,231 @@ namespace cx {
             *victim = MetricsEntry{};
             victim->used = true;
             return victim;
+        }
+
+        static u32 glyphKeyHash(u32 face, u32 size26, u32 glyph, bool byCodepoint) noexcept {
+            u32 hash = 2166136261u;
+
+            hash = (hash ^ face) * 16777619u;
+            hash = (hash ^ size26) * 16777619u;
+            hash = (hash ^ glyph) * 16777619u;
+            hash = (hash ^ (byCodepoint ? 0x9E3779B9u : 0u)) * 16777619u;
+
+            return hash ^ (hash >> 16);
+        }
+
+        static u32 cellsFor(u32 width, u32 height) noexcept {
+            const u64 bytes = static_cast<u64>(width) * static_cast<u64>(height);
+
+            return static_cast<u32>((bytes + glyphCellBytes - 1u) / glyphCellBytes);
+        }
+
+        bool cellUsed(u32 cell) const noexcept {
+            return (glyphCells[cell / 64u] & (u64{1} << (cell % 64u))) != 0;
+        }
+
+        void markCells(u32 start, u32 count, bool used) noexcept {
+            for (u32 i = 0; i < count; ++i) {
+                const u32 cell = start + i;
+                const u64 bit = u64{1} << (cell % 64u);
+
+                if (used) {
+                    glyphCells[cell / 64u] |= bit;
+                } else {
+                    glyphCells[cell / 64u] &= ~bit;
+                }
+            }
+        }
+
+        // Lowest run of `count` free cells: deterministic first fit. A
+        // fragmenting eviction only makes more cells free, so the caller can
+        // retry after dropping one entry.
+        bool findCells(u32 count, u32& start) const noexcept {
+            if (count == 0) {
+                start = 0;
+                return true;
+            }
+            if (count > glyphCellCount) {
+                return false;
+            }
+
+            u32 run = 0;
+
+            for (u32 cell = 0; cell < glyphCellCount; ++cell) {
+                if (cellUsed(cell)) {
+                    run = 0;
+                    continue;
+                }
+
+                ++run;
+
+                if (run == count) {
+                    start = cell + 1u - count;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // Looks a raster up and marks it most recently used. Never allocates.
+        GlyphEntry* findGlyph(u32 face, u32 size26, u32 glyph, bool byCodepoint) noexcept {
+            const u32 hash = glyphKeyHash(face, size26, glyph, byCodepoint);
+            u32 index = hash & (glyphTableSlots - 1);
+
+            for (u32 probe = 0; probe < glyphTableSlots; ++probe) {
+                const u32 slot = glyphTable[index];
+
+                if (slot == 0) {
+                    return nullptr;
+                }
+
+                GlyphEntry& entry = glyphCache[slot - 1];
+
+                if (entry.hash == hash && entry.face == face && entry.size26 == size26 && entry.glyph == glyph && entry.byCodepoint == byCodepoint) {
+                    entry.lastUse = nextUse();
+                    return &entry;
+                }
+
+                index = (index + 1) & (glyphTableSlots - 1);
+            }
+
+            return nullptr;
+        }
+
+        // Removes `entryIndex` from the open-addressed table and closes the
+        // probe cluster by shifting later members back, so an empty slot still
+        // terminates a probe and no tombstones accumulate.
+        void removeGlyphSlot(u32 entryIndex) noexcept {
+            u32 hole = static_cast<u32>(glyphCache[entryIndex].hash) & (glyphTableSlots - 1);
+
+            while (glyphTable[hole] != entryIndex + 1u) {
+                hole = (hole + 1) & (glyphTableSlots - 1);
+            }
+
+            for (u32 next = (hole + 1) & (glyphTableSlots - 1); glyphTable[next] != 0; next = (next + 1) & (glyphTableSlots - 1)) {
+                const u32 home = static_cast<u32>(glyphCache[glyphTable[next] - 1u].hash) & (glyphTableSlots - 1);
+
+                // Move the entry into the hole when its own probe path reaches
+                // the hole before it reaches the entry's slot.
+                if (((hole - home) & (glyphTableSlots - 1)) < ((next - home) & (glyphTableSlots - 1))) {
+                    glyphTable[hole] = glyphTable[next];
+                    glyphTable[next] = 0;
+                    hole = next;
+                }
+            }
+
+            glyphTable[hole] = 0;
+        }
+
+        // Drops the least recently used raster: frees its cells in place, which
+        // is what bounds the arena without compaction.
+        void evictOldestGlyph() noexcept {
+            GlyphEntry* victim = nullptr;
+
+            for (u32 i = 0; i < glyphCacheCapacity; ++i) {
+                GlyphEntry& entry = glyphCache[i];
+
+                if (entry.used && (victim == nullptr || entry.lastUse < victim->lastUse)) {
+                    victim = &entry;
+                }
+            }
+
+            if (victim == nullptr) {
+                return;
+            }
+
+            removeGlyphSlot(static_cast<u32>(victim - glyphCache));
+            markCells(victim->cell, cellsFor(victim->width, victim->height), false);
+            glyphLiveBytes -= victim->width * victim->height;
+            ++glyphEvictions;
+            --glyphEntries;
+            *victim = GlyphEntry{};
+        }
+
+        // Caches one raster; returns false when the glyph alone cannot fit the
+        // arena (the caller still blits the FreeType bitmap, it just is not
+        // cached). Evicts LRU entries until a contiguous run exists.
+        bool addGlyph(u32 face, u32 size26, u32 glyph, bool byCodepoint, u32 width, u32 height, i32 bearingX, i32 bearingY, const u8* pixels, i32 pitch) noexcept {
+            const u32 cells = cellsFor(width, height);
+            u32 start = 0;
+
+            if (cells > glyphCellCount) {
+                return false;
+            }
+
+            while (!findCells(cells, start)) {
+                if (glyphEntries == 0) {
+                    return false;
+                }
+
+                evictOldestGlyph();
+            }
+
+            u32 slot = glyphCacheCapacity;
+
+            for (u32 i = 0; i < glyphCacheCapacity; ++i) {
+                if (!glyphCache[i].used) {
+                    slot = i;
+                    break;
+                }
+            }
+
+            if (slot == glyphCacheCapacity) {
+                // Every entry is live although the arena had room (many tiny
+                // glyphs): drop one, which only frees cells the run does not
+                // need.
+                evictOldestGlyph();
+
+                for (u32 i = 0; i < glyphCacheCapacity; ++i) {
+                    if (!glyphCache[i].used) {
+                        slot = i;
+                        break;
+                    }
+                }
+
+                if (slot == glyphCacheCapacity) {
+                    return false;
+                }
+            }
+
+            markCells(start, cells, true);
+
+            GlyphEntry& entry = glyphCache[slot];
+            entry = GlyphEntry{};
+            entry.used = true;
+            entry.byCodepoint = byCodepoint;
+            entry.hash = glyphKeyHash(face, size26, glyph, byCodepoint);
+            entry.face = face;
+            entry.size26 = size26;
+            entry.glyph = glyph;
+            entry.cell = start;
+            entry.width = width;
+            entry.height = height;
+            entry.bearingX = bearingX;
+            entry.bearingY = bearingY;
+            entry.lastUse = nextUse();
+            ++glyphEntries;
+            glyphLiveBytes += width * height;
+
+            u8* target = glyphArena + static_cast<size_t>(start) * glyphCellBytes;
+
+            // A zero-sized bitmap (a space, a mark with no outline) has no
+            // rows to copy and FreeType may leave the buffer null.
+            for (u32 row = 0; pixels != nullptr && row < height; ++row) {
+                const u8* source = pixels + static_cast<size_t>(row) * static_cast<size_t>(pitch);
+
+                std::memcpy(target + static_cast<size_t>(row) * width, source, width);
+            }
+
+            u32 index = entry.hash & (glyphTableSlots - 1);
+
+            while (glyphTable[index] != 0) {
+                index = (index + 1) & (glyphTableSlots - 1);
+            }
+
+            glyphTable[index] = slot + 1u;
+            return true;
         }
     };
 
@@ -637,6 +963,10 @@ namespace cx {
         std::memset(mask, 0, static_cast<size_t>(stride) * static_cast<size_t>(height));
 
         const i32 baseline = static_cast<i32>(origin.y + shaped.ascent + 0.5f);
+        // The size the face was stamped with by the last shape(); it is part of
+        // the raster key because a hit must serve the mask FreeType would
+        // render at this size, not one from another size.
+        const u32 size26 = size26FromPixels(impl_->pixelSize);
         u32 covered = 0;
 
         for (size_t i = 0; i < shaped.count; ++i) {
@@ -648,13 +978,30 @@ namespace cx {
             // marker). Loading the code point for a joined form was B4: the
             // advance was right and the outline was the isolated one.
             const bool byId = glyph.glyph != noGlyphId;
-            const FT_UInt index = byId ? static_cast<FT_UInt>(glyph.glyph) : FT_Get_Char_Index(impl_->face, glyph.codepoint);
+            const u32 ink = byId ? glyph.glyph : glyph.codepoint;
 
             if (byId) {
                 ++impl_->inkGlyphLoads;
             } else {
                 ++impl_->inkCodepointLoads;
             }
+
+            if (Impl::GlyphEntry* cached = impl_->findGlyph(impl_->faceId, size26, ink, !byId); cached != nullptr) {
+                ++impl_->glyphHits;
+
+                const u8* pixels = impl_->glyphArena + static_cast<size_t>(cached->cell) * glyphCellBytes;
+                const i32 left = static_cast<i32>(origin.x + glyph.x) + cached->bearingX;
+                const i32 top = baseline - cached->bearingY;
+
+                covered += blendMask(pixels, static_cast<i32>(cached->width), cached->width, cached->height, left, top, mask, width, height, stride);
+                continue;
+            }
+
+            ++impl_->glyphMisses;
+
+            const FT_UInt index = byId ? static_cast<FT_UInt>(glyph.glyph) : FT_Get_Char_Index(impl_->face, glyph.codepoint);
+
+            ++impl_->glyphRasterLoads;
 
             if (FT_Load_Glyph(impl_->face, index, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0) {
                 ++impl_->inkFailedLoads;
@@ -666,35 +1013,14 @@ namespace cx {
             const i32 left = static_cast<i32>(origin.x + glyph.x) + slot->bitmap_left;
             const i32 top = baseline - slot->bitmap_top;
 
-            for (u32 row = 0; row < bitmap.rows; ++row) {
-                const i32 y = top + static_cast<i32>(row);
-
-                if (y < 0 || y >= height) {
-                    continue;
-                }
-
-                const u8* source = reinterpret_cast<const u8*>(bitmap.buffer) + static_cast<size_t>(row) * static_cast<size_t>(bitmap.pitch);
-
-                for (u32 column = 0; column < bitmap.width; ++column) {
-                    const i32 x = left + static_cast<i32>(column);
-
-                    if (x < 0 || x >= width) {
-                        continue;
-                    }
-
-                    const u8 value = source[column];
-
-                    if (value == 0) {
-                        continue;
-                    }
-
-                    u8& target = mask[static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x)];
-                    const u32 sum = static_cast<u32>(target) + static_cast<u32>(value);
-
-                    target = static_cast<u8>(sum > 255u ? 255u : sum);
-                    ++covered;
-                }
+            // Store the exact A8 bytes this miss rendered. The mask below is
+            // blended from the same FreeType bitmap, so the cached path is
+            // byte-identical by construction rather than by a re-render.
+            if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY && bitmap.pitch >= 0) {
+                impl_->addGlyph(impl_->faceId, size26, ink, !byId, static_cast<u32>(bitmap.width), static_cast<u32>(bitmap.rows), slot->bitmap_left, slot->bitmap_top, reinterpret_cast<const u8*>(bitmap.buffer), bitmap.pitch);
             }
+
+            covered += blendMask(reinterpret_cast<const u8*>(bitmap.buffer), bitmap.pitch, bitmap.width, bitmap.rows, left, top, mask, width, height, stride);
         }
 
         return covered != 0;
@@ -801,6 +1127,56 @@ namespace cx {
         impl_->inkGlyphLoads = 0;
         impl_->inkCodepointLoads = 0;
         impl_->inkFailedLoads = 0;
+    }
+
+    PangoTextBackend::GlyphCacheStats PangoTextBackend::glyphCacheStats() const noexcept {
+        GlyphCacheStats stats{};
+
+        stats.capacity = glyphCacheCapacity;
+        stats.arenaBytes = glyphArenaBytes;
+
+        if (impl_ == nullptr) {
+            return stats;
+        }
+
+        stats.hits = impl_->glyphHits;
+        stats.misses = impl_->glyphMisses;
+        stats.evictions = impl_->glyphEvictions;
+        stats.rasterLoads = impl_->glyphRasterLoads;
+        stats.entries = impl_->glyphEntries;
+        stats.bytes = impl_->glyphLiveBytes;
+
+        return stats;
+    }
+
+    void PangoTextBackend::resetGlyphCacheStats() noexcept {
+        if (impl_ == nullptr) {
+            return;
+        }
+
+        impl_->glyphHits = 0;
+        impl_->glyphMisses = 0;
+        impl_->glyphEvictions = 0;
+        impl_->glyphRasterLoads = 0;
+    }
+
+    void PangoTextBackend::clearGlyphCache() noexcept {
+        if (impl_ == nullptr) {
+            return;
+        }
+
+        for (u32 i = 0; i < glyphCacheCapacity; ++i) {
+            impl_->glyphCache[i] = Impl::GlyphEntry{};
+        }
+        for (u32 i = 0; i < glyphTableSlots; ++i) {
+            impl_->glyphTable[i] = 0;
+        }
+        for (u32 i = 0; i < glyphCellCount / 64u; ++i) {
+            impl_->glyphCells[i] = 0;
+        }
+
+        impl_->glyphEntries = 0;
+        impl_->glyphLiveBytes = 0;
     }
 
     void PangoTextBackend::clearCache() noexcept {
