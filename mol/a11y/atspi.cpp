@@ -208,6 +208,24 @@ namespace cx {
             return index;
         }
 
+        // Character offset of byte offset `byte`: the inverse of textByteOfChar
+        // and the wire unit of every AT-SPI Text method/property (at-spi2-core
+        // counts code points, never bytes). A byte inside a sequence reports
+        // the character that starts at or before it.
+        u32 textCharOfByte(stl::StringView text, u32 byte) noexcept {
+            const u32 limit = byte > text.length() ? static_cast<u32>(text.length()) : byte;
+            const u8* bytes = text.data();
+            u32 count = 0;
+
+            for (u32 i = 0; i < limit; ++i) {
+                if (!isContinuationByte(bytes[i])) {
+                    ++count;
+                }
+            }
+
+            return count;
+        }
+
         i32 textCodePointAt(stl::StringView text, u32 charIndex) noexcept {
             const u8* bytes = text.data();
             const u32 index = textByteOfChar(text, charIndex);
@@ -471,9 +489,11 @@ namespace cx {
         std::atomic<View const*> pendingFocus{nullptr};
         std::atomic<View const*> pendingEdit{nullptr};
 
-        // Accessible writes carry text, so the queue has one fixed slot under
-        // its own mutex; a burst coalesces to the latest request.
+        // Accessible writes carry a kind, two offsets and (for SetValue/Insert)
+        // text, so the queue has one fixed slot under its own mutex; a burst
+        // coalesces to the latest request.
         std::mutex editMutex;
+        A11yTextEdit editRequest;
         char editText[editMaxText]{};
 
         std::thread dispatcher;
@@ -502,9 +522,10 @@ namespace cx {
         void dispatchIntrospect(DBusConnection* connection, DBusMessage* call, u32 node);
         bool appendProperty(DBusMessageIter* iter, char const* interface, char const* property, u32 node);
         bool focusable(u32 node) const noexcept;
+        bool writableText(u32 node) const noexcept;
         void enqueueAction(u32 node) noexcept;
         void enqueueFocus(u32 node) noexcept;
-        void enqueueEdit(u32 node, char const* text) noexcept;
+        void enqueueTextEdit(u32 node, A11yTextEditKind kind, u32 start, u32 end, char const* text) noexcept;
 
         // Appends one Cache item (the (so)(so)(so)iiassusau struct) built from
         // the published cache; serialization only, no snapshot walk.
@@ -516,6 +537,7 @@ namespace cx {
         // reference); they run on the app thread from publish(), never from a
         // client thread.
         void emitEventString(char const* member, u32 node, char const* detail, i32 arg1, i32 arg2, char const* text, u32 nodeCount) noexcept;
+        void emitEventInt(char const* member, u32 node, char const* detail, i32 arg1, i32 arg2, u32 nodeCount) noexcept;
         void emitEventRef(char const* member, u32 node, char const* detail, i32 arg1, i32 arg2, u32 child, u32 nodeCount) noexcept;
         void emitEvents(A11yEventList const& events, A11ySnapshot const& before, A11ySnapshot const& after) noexcept;
         void emitCacheChanges(AtspiCacheChanges const& changes) noexcept;
@@ -873,27 +895,47 @@ namespace cx {
         pendingFocus.compare_exchange_strong(expected, snapshot.nodes[node].view);
     }
 
-    void AtspiProvider::Impl::enqueueEdit(u32 node, char const* text) noexcept {
-        if (node == appRootNode || node >= snapshot.nodeCount || !snapshot.nodes[node].enabled
-            || snapshot.nodes[node].role != A11yRole::TextField || snapshot.nodes[node].view == nullptr || text == nullptr) {
+    bool AtspiProvider::Impl::writableText(u32 node) const noexcept {
+        // Same rule for every write: a live, enabled text field node. The
+        // caller has already validated the view against its live tree.
+        return node != appRootNode && node < snapshot.nodeCount && snapshot.nodes[node].role == A11yRole::TextField
+            && snapshot.nodes[node].enabled && snapshot.nodes[node].view != nullptr;
+    }
+
+    void AtspiProvider::Impl::enqueueTextEdit(u32 node, A11yTextEditKind kind, u32 start, u32 end, char const* text) noexcept {
+        if (!writableText(node)) {
             return;
         }
 
         std::lock_guard<std::mutex> lock(editMutex);
-        copyName(editText, sizeof(editText), stl::StringView(text));
+        editRequest.kind = kind;
+        editRequest.start = start;
+        editRequest.end = end;
 
-        View const* expected = nullptr;
-        pendingEdit.compare_exchange_strong(expected, snapshot.nodes[node].view);
+        if (text != nullptr) {
+            copyName(editText, sizeof(editText), stl::StringView(text));
+        } else {
+            editText[0] = '\0';
+        }
+
+        // Latest wins: a screen reader can issue a caret move right after an
+        // insert, and the app should apply the newest request, not a stale one.
+        pendingEdit.store(snapshot.nodes[node].view);
     }
 
     namespace {
         // Copies `text` from character offset `charOffset` into a NUL-terminated
         // buffer, truncating on a code point boundary (event payloads are libdbus
         // C strings).
-        void copyTextSuffix(char* out, size_t capacity, stl::StringView text, u32 charOffset) noexcept {
-            const u32 byte = textByteOfChar(text, charOffset);
+        // Copies the character range [charOffset, charOffset + charLength) into
+        // a NUL-terminated buffer, truncating on a code point boundary (event
+        // payloads are libdbus C strings). This is the exact edited text of a
+        // TextChanged signal, not the value's suffix.
+        void copyTextRange(char* out, size_t capacity, stl::StringView text, u32 charOffset, u32 charLength) noexcept {
+            const u32 begin = textByteOfChar(text, charOffset);
+            const u32 end = textByteOfChar(text, charOffset + charLength);
 
-            copyName(out, capacity, stl::StringView(text.data() + byte, text.length() - byte));
+            copyName(out, capacity, stl::StringView(text.data() + begin, end - begin));
         }
     }
 
@@ -933,6 +975,41 @@ namespace cx {
         // messages on its next wake-up. Flushing here would block the app thread
         // on the socket whenever the accessibility bus is busy delivering the
         // previous event to the client.
+        dbus_connection_send(conn, signal, nullptr);
+        dbus_message_unref(signal);
+    }
+
+    void AtspiProvider::Impl::emitEventInt(char const* member, u32 node, char const* detail, i32 arg1, i32 arg2, u32 nodeCount) noexcept {
+        // Same wire shape as every Event.Object signal; TextCaretMoved and
+        // TextSelectionChanged carry an "i" variant (atk-adaptor sends 0).
+        if (conn == nullptr || node == a11yNoNode || node >= nodeCount) {
+            return;
+        }
+
+        char path[64];
+        snprintf(path, sizeof(path), "%s%u", nodePathPrefix, static_cast<unsigned>(node));
+
+        DBusMessage* signal = dbus_message_new_signal(path, eventObjectIface, member);
+
+        if (signal == nullptr) {
+            return;
+        }
+
+        DBusMessageIter iter;
+        DBusMessageIter variant;
+        dbus_message_iter_init_append(signal, &iter);
+
+        char const* detailWire = detail != nullptr ? detail : "";
+        dbus_int32_t first = arg1;
+        dbus_int32_t second = arg2;
+        dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &detailWire);
+        dbus_message_iter_append_basic(&iter, DBUS_TYPE_INT32, &first);
+        dbus_message_iter_append_basic(&iter, DBUS_TYPE_INT32, &second);
+        dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, "i", &variant);
+        dbus_int32_t zero = 0;
+        dbus_message_iter_append_basic(&variant, DBUS_TYPE_INT32, &zero);
+        dbus_message_iter_close_container(&iter, &variant);
+        appendRef(&iter, uniqueName, node);
         dbus_connection_send(conn, signal, nullptr);
         dbus_message_unref(signal);
     }
@@ -996,12 +1073,30 @@ namespace cx {
                     emitEventString("PropertyChange", event.node, "accessible-value", 0, 0, text, nodeCount);
                     break;
                 case A11yEventKind::TextInserted:
-                    copyTextSuffix(text, sizeof(text), after.valueOf(event.node), event.offset);
+                    copyTextRange(text, sizeof(text), after.valueOf(event.node), event.offset, event.length);
                     emitEventString("TextChanged", event.node, "insert", static_cast<i32>(event.offset), static_cast<i32>(event.length), text, nodeCount);
                     break;
                 case A11yEventKind::TextDeleted:
-                    copyTextSuffix(text, sizeof(text), before.valueOf(event.child), event.offset);
+                    copyTextRange(text, sizeof(text), before.valueOf(event.child), event.offset, event.length);
                     emitEventString("TextChanged", event.node, "delete", static_cast<i32>(event.offset), static_cast<i32>(event.length), text, nodeCount);
+                    break;
+                case A11yEventKind::TextCaretMoved:
+                    // object:text-caret-moved carries the new character offset
+                    // in its first integer and an empty detail, like atk-adaptor.
+                    emitEventInt("TextCaretMoved", event.node, "", static_cast<i32>(event.offset), 0, nodeCount);
+                    break;
+                case A11yEventKind::TextSelectionChanged:
+                    // The signal's two untyped integers carry the new character
+                    // bounds; a reader that wants the live value also has
+                    // Text.GetSelection from the published snapshot.
+                    emitEventInt(
+                        "TextSelectionChanged",
+                        event.node,
+                        "",
+                        static_cast<i32>(event.offset),
+                        static_cast<i32>(event.offset + event.length),
+                        nodeCount
+                    );
                     break;
                 case A11yEventKind::EnabledChanged:
                     emitEventString("StateChanged", event.node, "enabled", 1, 0, "", nodeCount);
@@ -1891,16 +1986,140 @@ namespace cx {
         }
 
         if (strcmp(member, "GetNSelections") == 0) {
-            sendInt(connection, call, 0);
+            const bool selected = node != appRootNode && node < snapshot.nodeCount
+                && snapshot.nodes[node].selectionStart != a11yNoOffset
+                && snapshot.nodes[node].selectionEnd != a11yNoOffset
+                && snapshot.nodes[node].selectionEnd > snapshot.nodes[node].selectionStart;
+
+            sendInt(connection, call, selected ? 1 : 0);
             return;
         }
 
         if (strcmp(member, "GetSelection") == 0) {
-            sendIntPair(connection, call, 0, 0);
+            i32 selectionNum = -1;
+
+            if (!getI32ArgAt(call, 0, selectionNum)) {
+                sendError(connection, call, DBUS_ERROR_INVALID_ARGS);
+                return;
+            }
+
+            // One selection slot: the caret/anchor pair of the focused String.
+            // No selection (or a slot other than 0) reports an empty range.
+            i32 start = 0;
+            i32 end = 0;
+
+            if (selectionNum == 0 && node != appRootNode && node < snapshot.nodeCount
+                && snapshot.nodes[node].selectionStart != a11yNoOffset
+                && snapshot.nodes[node].selectionEnd != a11yNoOffset
+                && snapshot.nodes[node].selectionEnd > snapshot.nodes[node].selectionStart) {
+                start = static_cast<i32>(textCharOfByte(text, snapshot.nodes[node].selectionStart));
+                end = static_cast<i32>(textCharOfByte(text, snapshot.nodes[node].selectionEnd));
+            }
+
+            sendIntPair(connection, call, start, end);
             return;
         }
 
-        if (strcmp(member, "AddSelection") == 0 || strcmp(member, "RemoveSelection") == 0 || strcmp(member, "SetSelection") == 0 || strcmp(member, "SetCaretOffset") == 0 || strcmp(member, "ScrollSubstringTo") == 0 || strcmp(member, "ScrollSubstringToPoint") == 0) {
+        if (strcmp(member, "SetCaretOffset") == 0) {
+            i32 offset = 0;
+
+            if (!getI32ArgAt(call, 0, offset)) {
+                sendError(connection, call, DBUS_ERROR_INVALID_ARGS);
+                return;
+            }
+
+            if (!writableText(node) || offset < 0) {
+                sendBool(connection, call, false);
+                return;
+            }
+
+            // Queued for the app thread; AT-SPI counts characters, the View
+            // seam counts UTF-8 bytes, so convert here, at the wire boundary.
+            const u32 byte = textByteOfChar(text, static_cast<u32>(offset));
+
+            enqueueTextEdit(node, A11yTextEditKind::SetCaret, byte, byte, nullptr);
+            sendBool(connection, call, true);
+            return;
+        }
+
+        if (strcmp(member, "AddSelection") == 0) {
+            i32 start = 0;
+            i32 end = 0;
+
+            if (!getI32ArgAt(call, 0, start) || !getI32ArgAt(call, 1, end)) {
+                sendError(connection, call, DBUS_ERROR_INVALID_ARGS);
+                return;
+            }
+
+            if (!writableText(node) || start < 0 || end < start) {
+                sendBool(connection, call, false);
+                return;
+            }
+
+            enqueueTextEdit(
+                node,
+                A11yTextEditKind::SetSelection,
+                textByteOfChar(text, static_cast<u32>(start)),
+                textByteOfChar(text, static_cast<u32>(end)),
+                nullptr
+            );
+            sendBool(connection, call, true);
+            return;
+        }
+
+        if (strcmp(member, "SetSelection") == 0) {
+            i32 selectionNum = -1;
+            i32 start = 0;
+            i32 end = 0;
+
+            if (!getI32ArgAt(call, 0, selectionNum) || !getI32ArgAt(call, 1, start) || !getI32ArgAt(call, 2, end)) {
+                sendError(connection, call, DBUS_ERROR_INVALID_ARGS);
+                return;
+            }
+
+            if (!writableText(node) || selectionNum != 0 || start < 0 || end < start) {
+                sendBool(connection, call, false);
+                return;
+            }
+
+            enqueueTextEdit(
+                node,
+                A11yTextEditKind::SetSelection,
+                textByteOfChar(text, static_cast<u32>(start)),
+                textByteOfChar(text, static_cast<u32>(end)),
+                nullptr
+            );
+            sendBool(connection, call, true);
+            return;
+        }
+
+        if (strcmp(member, "RemoveSelection") == 0) {
+            i32 selectionNum = -1;
+
+            if (!getI32ArgAt(call, 0, selectionNum)) {
+                sendError(connection, call, DBUS_ERROR_INVALID_ARGS);
+                return;
+            }
+
+            if (!writableText(node) || selectionNum != 0) {
+                sendBool(connection, call, false);
+                return;
+            }
+
+            // Collapse the selection onto the caret: same write as Escape/arrow,
+            // still one frame on the app thread.
+            u32 caretByte = static_cast<u32>(text.length());
+
+            if (node < snapshot.nodeCount && snapshot.nodes[node].caret != a11yNoOffset) {
+                caretByte = snapshot.nodes[node].caret;
+            }
+
+            enqueueTextEdit(node, A11yTextEditKind::SetSelection, caretByte, caretByte, nullptr);
+            sendBool(connection, call, true);
+            return;
+        }
+
+        if (strcmp(member, "ScrollSubstringTo") == 0 || strcmp(member, "ScrollSubstringToPoint") == 0) {
             sendBool(connection, call, false);
             return;
         }
@@ -1925,14 +2144,15 @@ namespace cx {
     }
 
     void AtspiProvider::Impl::dispatchEditableText(DBusConnection* connection, DBusMessage* call, u32 node, char const* member) {
-        const bool writable = node != appRootNode && node < snapshot.nodeCount
-            && snapshot.nodes[node].role == A11yRole::TextField && snapshot.nodes[node].enabled
-            && snapshot.nodes[node].view != nullptr;
+        const bool writable = writableText(node);
+        // EditableText's offsets are character offsets like the rest of the
+        // Text interface; the queue stores UTF-8 byte offsets.
+        const stl::StringView text = textOf(node);
 
         if (strcmp(member, "SetTextContents") == 0) {
-            char const* text = nullptr;
+            char const* value = nullptr;
 
-            if (!getStringArgAt(call, 0, text)) {
+            if (!getStringArgAt(call, 0, value)) {
                 sendError(connection, call, DBUS_ERROR_INVALID_ARGS);
                 return;
             }
@@ -1944,7 +2164,7 @@ namespace cx {
 
             // Queued for the app thread, which applies it through
             // View::a11ySetValue(): one ordinary state change, one frame.
-            enqueueEdit(node, text);
+            enqueueTextEdit(node, A11yTextEditKind::SetValue, 0, 0, value);
             sendBool(connection, call, true);
             return;
         }
@@ -1956,11 +2176,80 @@ namespace cx {
             return;
         }
 
-        if (strcmp(member, "InsertText") == 0 || strcmp(member, "DeleteText") == 0 || strcmp(member, "CopyText") == 0
-            || strcmp(member, "CutText") == 0 || strcmp(member, "PasteText") == 0 || strcmp(member, "SetAttributes") == 0) {
-            // Only whole-value writes are implemented; partial edits would need
-            // a caret/selection model the mirror does not have (M5b documents
-            // this).
+        if (strcmp(member, "InsertText") == 0) {
+            i32 offset = 0;
+            char const* inserted = nullptr;
+            i32 length = 0;
+
+            if (!getI32ArgAt(call, 0, offset) || !getStringArgAt(call, 1, inserted) || !getI32ArgAt(call, 2, length)) {
+                sendError(connection, call, DBUS_ERROR_INVALID_ARGS);
+                return;
+            }
+
+            if (!writable || offset < 0) {
+                sendBool(connection, call, false);
+                return;
+            }
+
+            // `length` is the byte count ATK hands to atk_text_insert_text();
+            // libatspi clients pass the UTF-8 length. A negative length means
+            // "the whole string", and an empty insert is a successful no-op.
+            const size_t available = strlen(inserted);
+            size_t bytes = length < 0 ? available : static_cast<size_t>(length);
+
+            if (bytes > available) {
+                bytes = available;
+            }
+
+            if (bytes == 0u) {
+                sendBool(connection, call, true);
+                return;
+            }
+
+            char buffer[editMaxText];
+            copyName(buffer, sizeof(buffer), stl::StringView(reinterpret_cast<const u8*>(inserted), bytes));
+
+            if (buffer[0] == '\0') {
+                sendBool(connection, call, true);
+                return;
+            }
+
+            const u32 byte = textByteOfChar(text, static_cast<u32>(offset));
+
+            enqueueTextEdit(node, A11yTextEditKind::Insert, byte, byte, buffer);
+            sendBool(connection, call, true);
+            return;
+        }
+
+        if (strcmp(member, "DeleteText") == 0) {
+            i32 start = 0;
+            i32 end = 0;
+
+            if (!getI32ArgAt(call, 0, start) || !getI32ArgAt(call, 1, end)) {
+                sendError(connection, call, DBUS_ERROR_INVALID_ARGS);
+                return;
+            }
+
+            if (!writable || start < 0 || end <= start) {
+                sendBool(connection, call, false);
+                return;
+            }
+
+            enqueueTextEdit(
+                node,
+                A11yTextEditKind::Delete,
+                textByteOfChar(text, static_cast<u32>(start)),
+                textByteOfChar(text, static_cast<u32>(end)),
+                nullptr
+            );
+            sendBool(connection, call, true);
+            return;
+        }
+
+        if (strcmp(member, "CopyText") == 0 || strcmp(member, "CutText") == 0
+            || strcmp(member, "PasteText") == 0 || strcmp(member, "SetAttributes") == 0) {
+            // Clipboard-mediated edits stay unimplemented: they would need the
+            // host clipboard seam on the app thread, not a text write.
             sendBool(connection, call, false);
             return;
         }
@@ -2240,7 +2529,15 @@ namespace cx {
             if (strcmp(property, "CaretOffset") == 0) {
                 DBusMessageIter variant;
                 dbus_message_iter_open_container(iter, DBUS_TYPE_VARIANT, "i", &variant);
+
+                // Character offset of the snapshot caret; 0 for a node without
+                // one (and for the application root).
                 dbus_int32_t value = 0;
+
+                if (node != appRootNode && node < snapshot.nodeCount && snapshot.nodes[node].caret != a11yNoOffset) {
+                    value = static_cast<dbus_int32_t>(textCharOfByte(textOf(node), snapshot.nodes[node].caret));
+                }
+
                 dbus_message_iter_append_basic(&variant, DBUS_TYPE_INT32, &value);
                 dbus_message_iter_close_container(iter, &variant);
                 return true;
@@ -2305,10 +2602,16 @@ namespace cx {
         static char const* const textXml =
             "<interface name=\"org.a11y.atspi.Text\">"
             "<property name=\"CharacterCount\" type=\"i\" access=\"read\"/>"
+            "<property name=\"CaretOffset\" type=\"i\" access=\"read\"/>"
             "<method name=\"GetText\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/><arg type=\"s\" direction=\"out\"/></method>"
             "<method name=\"GetStringAtOffset\"><arg type=\"i\" direction=\"in\"/><arg type=\"u\" direction=\"in\"/><arg type=\"s\" direction=\"out\"/><arg type=\"i\" direction=\"out\"/><arg type=\"i\" direction=\"out\"/></method>"
             "<method name=\"GetCharacterAtOffset\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"out\"/></method>"
+            "<method name=\"SetCaretOffset\"><arg type=\"i\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method>"
             "<method name=\"GetNSelections\"><arg type=\"i\" direction=\"out\"/></method>"
+            "<method name=\"GetSelection\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"out\"/><arg type=\"i\" direction=\"out\"/></method>"
+            "<method name=\"AddSelection\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method>"
+            "<method name=\"RemoveSelection\"><arg type=\"i\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method>"
+            "<method name=\"SetSelection\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method>"
             "</interface>";
         static char const* const editableTextXml =
             "<interface name=\"org.a11y.atspi.EditableText\">"
@@ -2322,6 +2625,8 @@ namespace cx {
             "<signal name=\"StateChanged\"><arg type=\"s\"/><arg type=\"i\"/><arg type=\"i\"/><arg type=\"v\"/><arg type=\"(so)\"/></signal>"
             "<signal name=\"PropertyChange\"><arg type=\"s\"/><arg type=\"i\"/><arg type=\"i\"/><arg type=\"v\"/><arg type=\"(so)\"/></signal>"
             "<signal name=\"TextChanged\"><arg type=\"s\"/><arg type=\"i\"/><arg type=\"i\"/><arg type=\"v\"/><arg type=\"(so)\"/></signal>"
+            "<signal name=\"TextCaretMoved\"><arg type=\"s\"/><arg type=\"i\"/><arg type=\"i\"/><arg type=\"v\"/><arg type=\"(so)\"/></signal>"
+            "<signal name=\"TextSelectionChanged\"><arg type=\"s\"/><arg type=\"i\"/><arg type=\"i\"/><arg type=\"v\"/><arg type=\"(so)\"/></signal>"
             "<signal name=\"ChildrenChanged\"><arg type=\"s\"/><arg type=\"i\"/><arg type=\"i\"/><arg type=\"v\"/><arg type=\"(so)\"/></signal>"
             "</interface>";
         static char const* const applicationXml =
@@ -2688,7 +2993,7 @@ namespace cx {
         return true;
     }
 
-    bool AtspiProvider::takeEdit(View const*& target, stl::Buffer& text) noexcept {
+    bool AtspiProvider::takeEdit(View const*& target, A11yTextEdit& edit, stl::Buffer& text) noexcept {
         if (impl_ == nullptr) {
             return false;
         }
@@ -2702,6 +3007,7 @@ namespace cx {
         }
 
         target = pending;
+        edit = impl_->editRequest;
         text.reset();
         text.append(impl_->editText, strlen(impl_->editText));
 

@@ -79,8 +79,16 @@ say "$okline"
 # The summary names every event channel the in-process libatspi listener saw, so
 # a provider that serves properties but emits no signals fails this gate.
 case "$okline" in
-    *"events=focus,name,value,text,children,enabled"*) ;;
-    *) fail "the summary does not list every asserted event channel: $okline" ;;
+    *"events=focus,name,value,text,children,enabled,caret,selection"*) ;;
+    *) fail "the summary does not list every asserted event channel, including caret/selection: $okline" ;;
+esac
+case "$okline" in
+    *"spans=insert:4+5,delete:4+5"*) ;;
+    *) fail "TextChanged spans are not insert:4+5,delete:4+5: $okline" ;;
+esac
+case "$okline" in
+    *'edit_text="buy milk"'*) ;;
+    *) fail "the granular edits did not leave the String at \"buy milk\": $okline" ;;
 esac
 case "$okline" in
     *"cache=items,add,remove"*) ;;
@@ -106,6 +114,27 @@ cache_getitems=$(field cache_getitems)
 cache_walk_calls=$(field cache_walk_calls)
 cache_property_calls=$(field cache_property_calls)
 rows_after_remove=$(field rows_after_remove)
+insert_offset=$(field insert_offset)
+insert_chars=$(field insert_chars)
+insert_frames=$(field insert_frames)
+chars_after_insert=$(field chars_after_insert)
+delete_start=$(field delete_start)
+delete_chars=$(field delete_chars)
+delete_frames=$(field delete_frames)
+caret_before=$(field caret_before)
+caret_offset=$(field caret_offset)
+caret_frames=$(field caret_frames)
+caret_after_frames=$(field caret_after_frames)
+selection_start=$(field selection_start)
+selection_end=$(field selection_end)
+n_selections=$(field n_selections)
+selection_frames=$(field selection_frames)
+remove_selection_frames=$(field remove_selection_frames)
+n_selections_after_remove=$(field n_selections_after_remove)
+utf8_insert_chars=$(field utf8_insert_chars)
+utf8_insert_frames=$(field utf8_insert_frames)
+utf8_delete_frames=$(field utf8_delete_frames)
+edit_frames=$(field edit_frames)
 
 [ -n "$cache_items" ] || fail "the summary has no cache_items count: $okline"
 
@@ -138,6 +167,38 @@ if [ "$cache_property_calls" -le "$cache_walk_calls" ]; then
 fi
 
 [ "$rows_after_remove" = "0" ] || fail "the removed row is still present (rows_after_remove=$rows_after_remove)"
+
+# ---- B18: granular EditableText/Text edits ---------------------------------
+#
+# The client's InsertText/DeleteText/SetCaretOffset and the selection calls must
+# reach the String in exactly one frame each, the TextChanged spans must carry
+# the edited range, the caret and selection must be visible through the Text
+# interface, and the whole edit sequence must leave the value where it started.
+[ -n "$insert_offset" ] || fail "the summary has no insert_offset: $okline"
+[ "$insert_offset" = "4" ] || fail "InsertText offset is $insert_offset, want 4"
+[ "$insert_chars" = "5" ] || fail "InsertText inserted $insert_chars chars, want 5"
+[ "$insert_frames" = "1" ] || fail "InsertText took $insert_frames frames, want 1"
+[ "$chars_after_insert" = "13" ] || fail "Text.CharacterCount after insert is $chars_after_insert, want 13"
+[ "$delete_start" = "4" ] || fail "DeleteText start is $delete_start, want 4"
+[ "$delete_chars" = "5" ] || fail "DeleteText removed $delete_chars chars, want 5"
+[ "$delete_frames" = "1" ] || fail "DeleteText took $delete_frames frames, want 1"
+[ "$caret_before" = "8" ] || fail "the caret started at $caret_before, want 8"
+[ "$caret_offset" = "3" ] || fail "Text.GetCaretOffset reports $caret_offset, want 3"
+[ "$caret_frames" = "1" ] || fail "SetCaretOffset(4) took $caret_frames frames, want 1"
+[ "$caret_after_frames" = "1" ] || fail "SetCaretOffset(3) took $caret_after_frames frames, want 1"
+[ "$selection_start" = "0" ] && [ "$selection_end" = "3" ] || fail "the selection reads $selection_start,$selection_end, want 0,3"
+[ "$n_selections" = "1" ] || fail "Text.GetNSelections reports $n_selections, want 1"
+[ "$selection_frames" = "1" ] || fail "AddSelection took $selection_frames frames, want 1"
+[ "$remove_selection_frames" = "1" ] || fail "RemoveSelection took $remove_selection_frames frames, want 1"
+[ "$n_selections_after_remove" = "0" ] || fail "RemoveSelection left $n_selections_after_remove selections, want 0"
+[ "$utf8_insert_chars" = "9" ] || fail "a two-byte UTF-8 character inserted as $utf8_insert_chars characters, want 9 total"
+[ "$utf8_insert_frames" = "1" ] || fail "the UTF-8 InsertText took $utf8_insert_frames frames, want 1"
+[ "$utf8_delete_frames" = "1" ] || fail "the UTF-8 DeleteText took $utf8_delete_frames frames, want 1"
+# eight one-frame writes: caret, insert, delete, caret, select, unselect, utf8
+# insert, utf8 delete.
+[ "$edit_frames" = "8" ] || fail "the granular edit script took $edit_frames frames, want 8"
+
+say "edits: insert=$insert_offset+$insert_chars delete=$delete_start+$delete_chars caret=$caret_before->$caret_offset selection=$selection_start,$selection_end->$n_selections_after_remove frames=$edit_frames spans=insert:4+5,delete:4+5"
 
 say "cache: items=$cache_items after_add=$cache_after_add after_remove=$cache_after_remove adds=$cache_adds removes=$cache_removes getitems=$cache_getitems walk_calls=$cache_walk_calls property_calls=$cache_property_calls"
 say "ok"

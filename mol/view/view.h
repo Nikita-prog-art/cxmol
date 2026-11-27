@@ -28,6 +28,10 @@ namespace cx {
     // (see cx::Event::wheel), so ViewRoot::handle() multiplies by this value.
     inline constexpr f32 wheelScrollStep = 40.0f;
 
+    // "This view has no text caret/selection", returned by the a11y*Offset
+    // accessors below. A real offset is always < a11ySnapshotMaxText.
+    inline constexpr u32 a11yNoOffset = 0xFFFFFFFFu;
+
     // One node of the view tree.
     //
     // A View is a value-like node: it is constructed once (on the stack, in the
@@ -347,6 +351,29 @@ namespace cx {
         // true when the value changed and the node invalidated itself, i.e.
         // exactly one frame. The default reports "not writable".
         virtual bool a11ySetValue(stl::StringView text);
+
+        // ---- accessible text geometry and granular edits -----------------
+        //
+        // Offsets below are UTF-8 byte offsets into a11yValue() — the live
+        // unit a String edits in. The AT-SPI adapter converts its character
+        // offsets (at-spi2-core's Text contract counts code points, not bytes)
+        // and UIA its UTF-16 units at the wire boundary; nothing else should
+        // have to. a11yNoOffset means "this node has no text caret/selection".
+        //
+        // Edits are queued by a provider thread and applied here on the app
+        // thread, like a11ySetValue(): one state change, one frame. They clamp
+        // to the value and to editing-cluster boundaries, so an accessible
+        // write can never split a grapheme or a UTF-8 sequence. A node that
+        // does not edit reports false.
+        virtual u32 a11yCaretOffset() const noexcept;
+        virtual u32 a11ySelectionStart() const noexcept;
+        virtual u32 a11ySelectionEnd() const noexcept;
+        virtual bool a11yInsertText(u32 offset, stl::StringView text);
+        virtual bool a11yDeleteText(u32 start, u32 end);
+        virtual bool a11ySetCaretOffset(u32 offset);
+        // Selects [start, end); start == end collapses the selection onto the
+        // caret, which is also how an AT-SPI RemoveSelection is applied.
+        virtual bool a11ySetSelection(u32 start, u32 end);
 
         // ---- manual bind ------------------------------------------------
 

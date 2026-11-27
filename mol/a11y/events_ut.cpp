@@ -271,6 +271,43 @@ namespace {
         return prefix;
     }
 
+    u32 commonSuffix(stl::StringView a, stl::StringView b, u32 prefix) {
+        const u32 roomA = static_cast<u32>(a.length()) - prefix;
+        const u32 roomB = static_cast<u32>(b.length()) - prefix;
+        const u32 limit = roomA < roomB ? roomA : roomB;
+        u32 suffix = 0;
+
+        while (suffix < limit && a.data()[a.length() - 1u - suffix] == b.data()[b.length() - 1u - suffix]) {
+            ++suffix;
+        }
+
+        while (suffix > 0u && (b.data()[b.length() - suffix] & 0xC0u) == 0x80u) {
+            --suffix;
+        }
+
+        return suffix;
+    }
+
+    // Character offset of a UTF-8 byte offset, the unit TextCaretMoved and
+    // TextSelectionChanged report.
+    u32 charOfByte(stl::StringView text, u32 byte) {
+        const u32 limit = byte > text.length() ? static_cast<u32>(text.length()) : byte;
+        u32 count = 0;
+
+        for (u32 i = 0; i < limit; ++i) {
+            if ((text.data()[i] & 0xC0u) != 0x80u) {
+                ++count;
+            }
+        }
+
+        return count;
+    }
+
+    bool nodeHasSelection(cx::A11ySnapshotNode const& node) {
+        return node.selectionStart != cx::a11yNoOffset && node.selectionEnd != cx::a11yNoOffset
+            && node.selectionEnd > node.selectionStart;
+    }
+
     // The number of events the snapshot difference calls for, computed from
     // the snapshots alone. A node present only in `after` contributes nothing;
     // its parent reports the child-count change, exactly one event per parent.
@@ -310,18 +347,33 @@ namespace {
                     const stl::StringView oldText = before.valueOf(oldIndex);
                     const stl::StringView newText = after.valueOf(i);
                     const u32 prefix = commonPrefix(oldText, newText);
+                    const u32 suffix = commonSuffix(oldText, newText, prefix);
 
-                    if (oldText.length() > prefix) {
+                    if (oldText.length() > prefix + suffix) {
                         ++expected;
                     }
 
-                    if (newText.length() > prefix) {
+                    if (newText.length() > prefix + suffix) {
                         ++expected;
                     }
                 }
             }
 
             if (before.nodes[oldIndex].enabled != after.nodes[i].enabled) {
+                ++expected;
+            }
+
+            if (before.nodes[oldIndex].caret != after.nodes[i].caret) {
+                ++expected;
+            }
+
+            const bool oldSelected = nodeHasSelection(before.nodes[oldIndex]);
+            const bool newSelected = nodeHasSelection(after.nodes[i]);
+
+            if (oldSelected != newSelected
+                || (newSelected
+                    && (before.nodes[oldIndex].selectionStart != after.nodes[i].selectionStart
+                        || before.nodes[oldIndex].selectionEnd != after.nodes[i].selectionEnd))) {
                 ++expected;
             }
 
@@ -406,12 +458,52 @@ namespace {
                 }
 
                 const u32 prefix = commonPrefix(oldText, newText);
+                const u32 suffix = commonSuffix(oldText, newText, prefix);
 
                 if (event.kind == cx::A11yEventKind::TextInserted) {
-                    return event.offset == prefix && event.length == static_cast<u32>(newText.length()) - prefix && event.length > 0u;
+                    return event.offset == prefix && event.length == static_cast<u32>(newText.length()) - prefix - suffix && event.length > 0u;
                 }
 
-                return event.offset == prefix && event.length == static_cast<u32>(oldText.length()) - prefix && event.length > 0u;
+                return event.offset == prefix && event.length == static_cast<u32>(oldText.length()) - prefix - suffix && event.length > 0u;
+            }
+            case cx::A11yEventKind::TextCaretMoved: {
+                if (event.node >= after.nodeCount) {
+                    return false;
+                }
+
+                const u32 oldIndex = indexOfViewIn(before, after.nodes[event.node].view);
+
+                if (oldIndex == cx::a11yNoNode || before.nodes[oldIndex].caret == after.nodes[event.node].caret) {
+                    return false;
+                }
+
+                return event.offset == charOfByte(after.valueOf(event.node), after.nodes[event.node].caret);
+            }
+            case cx::A11yEventKind::TextSelectionChanged: {
+                if (event.node >= after.nodeCount) {
+                    return false;
+                }
+
+                const u32 oldIndex = indexOfViewIn(before, after.nodes[event.node].view);
+
+                if (oldIndex == cx::a11yNoNode) {
+                    return false;
+                }
+
+                const cx::A11ySnapshotNode& old = before.nodes[oldIndex];
+                const cx::A11ySnapshotNode& node = after.nodes[event.node];
+
+                if (nodeHasSelection(old) == nodeHasSelection(node)
+                    && old.selectionStart == node.selectionStart && old.selectionEnd == node.selectionEnd) {
+                    return false;
+                }
+
+                if (!nodeHasSelection(node)) {
+                    return event.length == 0u;
+                }
+
+                return event.offset == charOfByte(after.valueOf(event.node), node.selectionStart)
+                    && event.length == charOfByte(after.valueOf(event.node), node.selectionEnd) - event.offset;
             }
             case cx::A11yEventKind::EnabledChanged: {
                 if (event.node >= after.nodeCount) {
@@ -482,17 +574,21 @@ namespace {
                 return 4u;
             case cx::A11yEventKind::TextInserted:
                 return 5u;
-            case cx::A11yEventKind::EnabledChanged:
+            case cx::A11yEventKind::TextCaretMoved:
                 return 6u;
-            case cx::A11yEventKind::DisabledChanged:
+            case cx::A11yEventKind::TextSelectionChanged:
                 return 7u;
-            case cx::A11yEventKind::ChildAdded:
+            case cx::A11yEventKind::EnabledChanged:
                 return 8u;
-            case cx::A11yEventKind::ChildRemoved:
+            case cx::A11yEventKind::DisabledChanged:
                 return 9u;
+            case cx::A11yEventKind::ChildAdded:
+                return 10u;
+            case cx::A11yEventKind::ChildRemoved:
+                return 11u;
         }
 
-        return 10u;
+        return 12u;
     }
 
     // Documented order: the focus pair first, then one pre-order pass whose
@@ -625,8 +721,9 @@ STD_TEST_SUITE(A11yEvents) {
         cx::A11yEventList events;
         cx::diffA11ySnapshots(before, after, events);
 
-        // label first (pre-order), then the entry's value and its text insert.
-        STD_INSIST(events.count == 3u);
+        // label first (pre-order), then the entry's value, its text insert and
+        // the caret that setValue() moved to the new end.
+        STD_INSIST(events.count == 4u);
         STD_INSIST(events.items[0].kind == cx::A11yEventKind::NameChanged);
         STD_INSIST(events.items[0].node == indexOf(after, cx::A11yRole::Text, u8"two"));
         STD_INSIST(events.items[1].kind == cx::A11yEventKind::ValueChanged);
@@ -637,6 +734,9 @@ STD_TEST_SUITE(A11yEvents) {
         STD_INSIST(events.items[2].length == 1u);
         STD_INSIST(events.items[2].child == indexOf(before, cx::A11yRole::TextField, u8"hint"));
         STD_INSIST(after.valueOf(events.items[2].node) == u8"buy milk!");
+        STD_INSIST(events.items[3].kind == cx::A11yEventKind::TextCaretMoved);
+        STD_INSIST(events.items[3].node == events.items[1].node);
+        STD_INSIST(events.items[3].offset == 9u);
     }
 
     STD_TEST(ShrinkingTextEmitsADeletion) {
@@ -660,6 +760,109 @@ STD_TEST_SUITE(A11yEvents) {
         STD_INSIST(events.items[deleted].offset == 3u);
         STD_INSIST(events.items[deleted].length == 5u);
         STD_INSIST(before.valueOf(events.items[deleted].child) == u8"buy milk");
+    }
+
+    // B18: a middle edit reports the edited range, not the whole moved suffix.
+    // "buy milk" -> "buy cold milk" inserts five characters at 4; the suffix
+    // "milk" did not change, it only moved.
+    STD_TEST(MiddleEditsReportTheChangedSpanNotTheMovedSuffix) {
+        cx::Page page;
+        cx::String field;
+        field.setHint(u8"hint");
+        field.setValue(u8"buy milk");
+        page.addChild(&field);
+        page.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 100.0f});
+
+        cx::A11ySnapshot before;
+        cx::buildA11ySnapshot(page, before);
+
+        STD_INSIST(field.a11yInsertText(4u, u8"cold "));
+
+        cx::A11ySnapshot after;
+        cx::buildA11ySnapshot(page, after);
+
+        cx::A11yEventList inserted;
+        cx::diffA11ySnapshots(before, after, inserted);
+
+        STD_INSIST(inserted.count == 3u);
+        STD_INSIST(inserted.items[0].kind == cx::A11yEventKind::ValueChanged);
+        STD_INSIST(inserted.items[1].kind == cx::A11yEventKind::TextInserted);
+        STD_INSIST(inserted.items[1].offset == 4u);
+        STD_INSIST(inserted.items[1].length == 5u);
+        STD_INSIST(inserted.items[2].kind == cx::A11yEventKind::TextCaretMoved);
+        STD_INSIST(inserted.items[2].offset == 9u);
+
+        STD_INSIST(field.a11yDeleteText(4u, 9u));
+
+        cx::A11ySnapshot shrunk;
+        cx::buildA11ySnapshot(page, shrunk);
+
+        cx::A11yEventList deleted;
+        cx::diffA11ySnapshots(after, shrunk, deleted);
+
+        STD_INSIST(deleted.count == 3u);
+        STD_INSIST(deleted.items[1].kind == cx::A11yEventKind::TextDeleted);
+        STD_INSIST(deleted.items[1].offset == 4u);
+        STD_INSIST(deleted.items[1].length == 5u);
+        STD_INSIST(deleted.items[2].kind == cx::A11yEventKind::TextCaretMoved);
+        STD_INSIST(deleted.items[2].offset == 4u);
+    }
+
+    // B18: caret and selection are channels of their own, in character offsets
+    // from the start of the value, and they only fire when they really moved.
+    STD_TEST(CaretAndSelectionChangesHaveTheirOwnEvents) {
+        cx::Page page;
+        cx::String field;
+        field.setHint(u8"hint");
+        field.setValue(u8"buy milk");
+        page.addChild(&field);
+        page.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 100.0f});
+
+        cx::A11ySnapshot before;
+        cx::buildA11ySnapshot(page, before);
+
+        STD_INSIST(field.a11ySetCaretOffset(4u));
+
+        cx::A11ySnapshot moved;
+        cx::buildA11ySnapshot(page, moved);
+
+        cx::A11yEventList caretEvents;
+        cx::diffA11ySnapshots(before, moved, caretEvents);
+
+        STD_INSIST(caretEvents.count == 1u);
+        STD_INSIST(caretEvents.items[0].kind == cx::A11yEventKind::TextCaretMoved);
+        STD_INSIST(caretEvents.items[0].offset == 4u);
+
+        // A selection moves the caret as well: one caret event and one
+        // selection event, both in characters.
+        STD_INSIST(field.a11ySetSelection(0u, 3u));
+
+        cx::A11ySnapshot selected;
+        cx::buildA11ySnapshot(page, selected);
+
+        cx::A11yEventList selectionEvents;
+        cx::diffA11ySnapshots(moved, selected, selectionEvents);
+
+        STD_INSIST(selectionEvents.count == 2u);
+        STD_INSIST(selectionEvents.items[0].kind == cx::A11yEventKind::TextCaretMoved);
+        STD_INSIST(selectionEvents.items[0].offset == 3u);
+        STD_INSIST(selectionEvents.items[1].kind == cx::A11yEventKind::TextSelectionChanged);
+        STD_INSIST(selectionEvents.items[1].offset == 0u);
+        STD_INSIST(selectionEvents.items[1].length == 3u);
+
+        // Collapsing onto the caret keeps the caret where it was and reports
+        // the selection channel alone (zero length).
+        STD_INSIST(field.a11ySetSelection(3u, 3u));
+
+        cx::A11ySnapshot collapsed;
+        cx::buildA11ySnapshot(page, collapsed);
+
+        cx::A11yEventList collapsedEvents;
+        cx::diffA11ySnapshots(selected, collapsed, collapsedEvents);
+
+        STD_INSIST(collapsedEvents.count == 1u);
+        STD_INSIST(collapsedEvents.items[0].kind == cx::A11yEventKind::TextSelectionChanged);
+        STD_INSIST(collapsedEvents.items[0].length == 0u);
     }
 
     STD_TEST(EnabledStateHasItsOwnEvents) {

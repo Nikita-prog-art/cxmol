@@ -25,12 +25,23 @@ namespace cx {
         // Accessible value changed; read the new value from after.valueOf(node).
         ValueChanged,
         // Text edit inside a value: `offset` is a character offset and `length`
-        // a character count. Inserted text is the suffix of after.valueOf(node)
-        // starting at `offset`; deleted text is the suffix of
-        // before.valueOf(child) starting at `offset` (`child` is the node's
-        // index in the before snapshot, which stays valid for that snapshot).
+        // a character count. The span is the minimal changed range (the bytes
+        // between the common prefix and the common suffix), so inserting at a
+        // caret in the middle reports the inserted text, not the moved suffix.
+        // Inserted text is after.valueOf(node)[offset, offset+length); deleted
+        // text is before.valueOf(child)[offset, offset+length) (`child` is the
+        // node's index in the before snapshot, which stays valid for it).
         TextInserted,
         TextDeleted,
+        // The caret moved inside a text value: `offset` is the caret's new
+        // character offset from the start of the value. A caret that only
+        // moved because the text around it changed still counts: AT-SPI's
+        // object:text-caret-moved is how a reader follows the insertion point.
+        TextCaretMoved,
+        // The selection bounds changed. `offset` is the character start and
+        // `length` the character count (0 when the selection collapsed); the
+        // adapters read the authoritative bounds from the published snapshot.
+        TextSelectionChanged,
         // Enabled/disabled state changed (separate kinds so an adapter can map
         // them to its own enable/disable event names without re-reading state).
         EnabledChanged,
