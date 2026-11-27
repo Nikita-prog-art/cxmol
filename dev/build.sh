@@ -84,14 +84,16 @@ say "building with $cc ($jobs jobs), stdwin: $lib"
 if [ "${CX_NO_TEST:-0}" = 1 ]; then
     say "CX_NO_TEST=1: skipping .build/tst/test"
 else
-    ./.build/tst/test
     # Qt5 cannot share a process with Qt6 (same C++ symbols, different ABI), so
     # its adapter has a dedicated test binary. Without Qt5Widgets it is not
     # built and the skip is printed, exactly like the other optional backends.
+    # It runs BEFORE the main suite on purpose: dev/matrix.sh reads the last
+    # "OK: N" line of this log as the main count, and the main suite must own it.
     if [ -x ./.build/tst/test-qt5 ]; then
         say "Qt5 adapter suite: ./.build/tst/test-qt5"
         ./.build/tst/test-qt5
     else
         say "Qt5 adapter suite SKIPPED: pkg-config found no Qt5Widgets"
     fi
+    ./.build/tst/test
 fi
