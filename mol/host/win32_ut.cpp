@@ -1221,7 +1221,7 @@ STD_TEST_SUITE(HostWin32Uia) {
 
         STD_INSIST(children->get_Length(&childCount) == S_OK);
         // The three views; the window's non-client title bar may add one more
-        // (UIA merges the HWND host provider, see dev/M4d-a11y.md), so the
+        // (UIA merges the HWND host provider, see docs/ARCH.md section 15), so the
         // assertions below search by name instead of relying on the index.
         STD_INSIST(childCount >= 3);
 

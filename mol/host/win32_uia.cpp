@@ -7,7 +7,7 @@
 // UiaReturnRawElementProvider (see win32.cpp).
 //
 // Facts this file encodes, all learned against Windows 10 through WSL interop
-// (dev/M4d-a11y.md records them):
+// (docs/ARCH.md section 15 records them):
 //
 //   * the root provider MUST return UiaHostProviderFromHwnd() from
 //     get_HostRawElementProvider; with a null host provider

@@ -3,7 +3,7 @@
 #
 #   ./dev/accept.sh
 #
-# Exits 0 only when every M0 acceptance criterion in dev/M0.md §5 holds. Uses a
+# Exits 0 only when every M0 acceptance criterion in docs/ARCH.md §14 holds. Uses a
 # plain shell and the apt toolchain; no nix, no network, no environment setup.
 set -eu
 

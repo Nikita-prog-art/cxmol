@@ -161,7 +161,7 @@ namespace {
 STD_TEST_SUITE(HostGtk4) {
     // GTK has no offscreen backend: with a display the surface is live, without
     // one the adapter must be inert. Both branches are asserted, so this test is
-    // honest in a bare environment too (dev/M4b-embed.md records which ran).
+    // honest in a bare environment too (docs/ARCH.md section 15 records which ran).
     STD_TEST(AvailableMatchesTheDisplay) {
         STD_INSIST(cx::Gtk4Embed::hasGtk4());
 

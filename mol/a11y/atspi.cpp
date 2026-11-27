@@ -135,7 +135,7 @@ namespace cx {
         constexpr char const* nullPath = "/org/a11y/atspi/null";
         // The app-side cache object libatspi asks for (Cache.GetItems) when it
         // talks to an application. We publish no cache, so the reply is empty
-        // and the client falls back to direct calls (see dev/M4d-a11y.md).
+        // and the client falls back to direct calls (see docs/BACKLOG.md B20).
         constexpr char const* cachePath = "/org/a11y/atspi/cache";
         constexpr char const* cacheIface = "org.a11y.atspi.Cache";
         constexpr char const* cacheItemSignature = "((so)(so)(so)a(so)assusau)";
@@ -154,7 +154,7 @@ namespace cx {
 
         // AT-SPI coordinate types (AtspiCoordType). Screen and window space are
         // the same here: the provider publishes window coordinates and there is
-        // no decorated window above them (see dev/M4d-a11y.md).
+        // no decorated window above them (see docs/BACKLOG.md B21).
         constexpr u32 coordWindow = 1u;
         constexpr u32 coordParent = 2u;
 
@@ -1748,7 +1748,7 @@ namespace cx {
             // Empty means "no peer-to-peer bus, keep using the accessibility
             // bus". Returning a bus address here would make libatspi open it as
             // a P2P connection: that connection never sends Hello, so the daemon
-            // drops its calls (sender=:not.active.yet). See dev/M4d-a11y.md.
+            // drops its calls (sender=:not.active.yet). See docs/BACKLOG.md B21.
             sendString(connection, call, "");
             return;
         }
