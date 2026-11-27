@@ -22,6 +22,30 @@ STD_TEST_SUITE(HostSDL3) {
         STD_INSIST(cx::sdl3Compiled == cx::SDL3Host::hasSDL3());
     }
 
+    // SDL3 keycodes for printable characters are their ASCII code points, so
+    // letters, digits and punctuation all reach the same shared table. The
+    // mapping is pure and window-free: no display and no SDL_Init.
+    STD_TEST(PrintableKeycodesMapThroughTheAsciiTable) {
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8'a')) == cx::Key::A);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8'z')) == cx::Key::Z);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8'7')) == cx::Key::Digit7);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8' ')) == cx::Key::Space);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8';')) == cx::Key::Semicolon);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8',')) == cx::Key::Comma);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8'.')) == cx::Key::Period);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8'/')) == cx::Key::Slash);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8'-')) == cx::Key::Minus);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8'=')) == cx::Key::Equal);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8'`')) == cx::Key::Grave);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8'[')) == cx::Key::LeftBracket);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8'\\')) == cx::Key::Backslash);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8']')) == cx::Key::RightBracket);
+        STD_INSIST(cx::SDL3Host::keyFromCode(static_cast<u32>(u8'\'')) == cx::Key::Apostrophe);
+        // Non-printable keycodes are mapped next to the SDL event switch; the
+        // shared table answers Unknown for them.
+        STD_INSIST(cx::SDL3Host::keyFromCode(0x1Bu) == cx::Key::Unknown);
+    }
+
     // Without SDL3 the class still exists, creates no window and degrades to an
     // inert host; this branch is compiled out of an SDL3 build.
     STD_TEST(UnavailableBackendIsInert) {

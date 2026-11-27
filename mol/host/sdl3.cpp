@@ -70,6 +70,11 @@ namespace cx {
         // level fact, not a per-event one.
         u8 gCompositionText[128] = {};
         bool gCompositionActive = false;
+        // ASCII byte of the last printable key down, or 0. SDL3 sends a
+        // TEXT_INPUT event for the same keystroke, and the key event is the one
+        // String types from, so the duplicate single-character text event is
+        // dropped (see the TEXT_INPUT case).
+        u8 gPendingTextKey = 0;
 
         Mods modsFromSDL(SDL_Keymod mods) noexcept {
             Mods res = Mods::None;
@@ -91,14 +96,13 @@ namespace cx {
         }
 
         Key keyFromSDL(SDL_Keycode key) noexcept {
-            // SDLK_a..SDLK_z and SDLK_0..SDLK_9 are the lowercase ASCII keycodes
-            // in SDL3 (SDLK_a is an old alias for SDLK_A with the same value),
-            // so map them by offset instead of fighting the rename macros.
-            if (key >= 'a' && key <= 'z') {
-                return static_cast<Key>(static_cast<u16>(Key::A) + (key - 'a'));
-            }
-            if (key >= '0' && key <= '9') {
-                return static_cast<Key>(static_cast<u16>(Key::Digit0) + (key - '0'));
+            // SDL3 keycodes for printable characters are their ASCII code
+            // points, so letters, digits, space and punctuation share one table
+            // with every other ASCII-keyed backend (keyFromAscii).
+            const Key printable = keyFromAscii(static_cast<u32>(key));
+
+            if (printable != Key::Unknown) {
+                return printable;
             }
             if (key >= SDLK_F1 && key <= SDLK_F12) {
                 return static_cast<Key>(static_cast<u16>(Key::F1) + (key - SDLK_F1));
@@ -202,6 +206,13 @@ namespace cx {
                     dst.type = src.type == SDL_EVENT_KEY_DOWN ? EventType::KeyDown : EventType::KeyUp;
                     dst.key = keyFromSDL(src.key.key);
                     dst.mods = modsFromSDL(src.key.mod);
+
+                    if (dst.type == EventType::KeyDown && !hasMod(dst.mods, Mods::Ctrl) && !hasMod(dst.mods, Mods::Alt)) {
+                        gPendingTextKey = keyAscii(dst.key, dst.mods);
+                    } else {
+                        gPendingTextKey = 0;
+                    }
+
                     return true;
                 case SDL_EVENT_WINDOW_RESIZED:
                     size = Size{(f32)src.window.data1, (f32)src.window.data2};
@@ -239,6 +250,18 @@ namespace cx {
                     }
                     gCompositionText[length] = 0;
 
+                    // One keystroke produces a key event and a text-input event.
+                    // The key event already types the printable ASCII character
+                    // (String::onKeyDown), so the matching one-byte text event is
+                    // a duplicate and is consumed here. Composed, multi-byte and
+                    // multi-character input has no matching printable key and
+                    // still commits through the IME path.
+                    if (length == 1 && gPendingTextKey != 0 && static_cast<u8>(utf8[0]) == gPendingTextKey) {
+                        gPendingTextKey = 0;
+                        return false;
+                    }
+                    gPendingTextKey = 0;
+
                     dst = Event{};
                     dst.type = EventType::CompositionCommit;
                     dst.text = stl::StringView(gCompositionText, length);
@@ -256,6 +279,14 @@ namespace cx {
         }
     }
 #endif
+
+    Key SDL3Host::keyFromCode(u32 code) noexcept {
+        // Printable SDL3 keycodes are ASCII code points, so the shared table
+        // covers letters, digits, space and punctuation in every build; the
+        // non-printable keys (navigation, modifiers, F1-F12) are mapped next to
+        // the SDL event switch, where their SDLK_* names live.
+        return keyFromAscii(code);
+    }
 
     SDL3Host::SDL3Host(HostConfig const& config) {
         impl_ = new Impl;

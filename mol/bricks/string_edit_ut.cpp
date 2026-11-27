@@ -187,4 +187,146 @@ STD_TEST_SUITE(BricksStringEdit) {
         STD_INSIST(field.caret() == cx::String::valueCapacity);
         STD_INSIST(validUtf8(field.Value()));
     }
+
+    STD_TEST(PunctuationKeysInsertTheirSymbols) {
+        // The punctuation keys of a US layout, unshifted and shifted. Typing
+        // each one must produce exactly its character, so the key table and the
+        // field agree on every printable symbol.
+        static const u8 plain[] = {';', '=', ',', '-', '.', '/', '`', '[', '\\', ']', '\''};
+        static const u8 shifted[] = {':', '+', '<', '_', '>', '?', '~', '{', '|', '}', '"'};
+        static const cx::Key keys[] = {
+            cx::Key::Semicolon,
+            cx::Key::Equal,
+            cx::Key::Comma,
+            cx::Key::Minus,
+            cx::Key::Period,
+            cx::Key::Slash,
+            cx::Key::Grave,
+            cx::Key::LeftBracket,
+            cx::Key::Backslash,
+            cx::Key::RightBracket,
+            cx::Key::Apostrophe,
+        };
+
+        u8 expected[sizeof(keys) / sizeof(keys[0]) * 2u];
+        cx::String field;
+
+        for (u32 i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+            field.setValue(u8"");
+            STD_INSIST(field.onKeyDown(keyEvent(keys[i])));
+            STD_INSIST(field.Value().length() == 1);
+            STD_INSIST(field.Value()[0] == static_cast<u8>(plain[i]));
+
+            field.setValue(u8"");
+            STD_INSIST(field.onKeyDown(keyEvent(keys[i], cx::Mods::Shift)));
+            STD_INSIST(field.Value().length() == 1);
+            STD_INSIST(field.Value()[0] == static_cast<u8>(shifted[i]));
+
+            expected[2u * i] = static_cast<u8>(plain[i]);
+            expected[2u * i + 1u] = static_cast<u8>(shifted[i]);
+        }
+
+        // Typed in sequence at the caret, every symbol survives in order.
+        field.setValue(u8"");
+
+        for (u32 i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+            STD_INSIST(field.onKeyDown(keyEvent(keys[i])));
+            STD_INSIST(field.onKeyDown(keyEvent(keys[i], cx::Mods::Shift)));
+        }
+
+        STD_INSIST(field.Value() == cx::StringView(expected, sizeof(keys) / sizeof(keys[0]) * 2u));
+        STD_INSIST(validUtf8(field.Value()));
+    }
+
+    STD_TEST(ShiftedDigitsInsertTheirSymbols) {
+        // Indexed by digit: Shift+1 is '!' and Shift+0 is ')'.
+        static const u8 shifted[] = {')', '!', '@', '#', '$', '%', '^', '&', '*', '('};
+
+        cx::String field;
+
+        for (u32 i = 0; i < 10u; ++i) {
+            const auto key = static_cast<cx::Key>(static_cast<u16>(cx::Key::Digit0) + static_cast<u16>(i));
+
+            STD_INSIST(field.onKeyDown(keyEvent(key, cx::Mods::Shift)));
+        }
+
+        STD_INSIST(field.Value() == cx::StringView(shifted, sizeof(shifted)));
+    }
+
+    STD_TEST(TypingPunctuationIntoAnRtlValueKeepsItValid) {
+        static const cx::StringView hebrewShalom = u8"\u05E9\u05DC\u05D5\u05DD";
+
+        cx::String field;
+        field.setValue(hebrewShalom);
+
+        // caret 6 sits before the final mem: punctuation typed there lands in
+        // the middle of the RTL run, not at its end.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Right)));
+        STD_INSIST(field.caret() == 6);
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Slash, cx::Mods::Shift)));
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Semicolon)));
+
+        static const u8 expected[] = {
+            static_cast<u8>(0xD7), static_cast<u8>(0xA9), static_cast<u8>(0xD7), static_cast<u8>(0x9C), static_cast<u8>(0xD7), static_cast<u8>(0x95),
+            static_cast<u8>('?'),
+            static_cast<u8>(';'),
+            static_cast<u8>(0xD7), static_cast<u8>(0x9D),
+        };
+
+        STD_INSIST(field.Value() == cx::StringView(expected, sizeof(expected)));
+        STD_INSIST(validUtf8(field.Value()));
+        STD_INSIST(field.caret() == 8);
+    }
+
+    STD_TEST(BackendTextIsInsertedInsteadOfTheKeyCode) {
+        // Qt6/GTK4 attach the layout's character to the key event; a composed
+        // character may not even have a logical key (Unknown here).
+        cx::Event event{};
+        u8 text[] = {static_cast<u8>(0xC3), static_cast<u8>(0xA9)};  // é
+
+        event.type = cx::EventType::KeyDown;
+        event.key = cx::Key::Unknown;
+        event.text = cx::StringView(text, sizeof(text));
+
+        cx::String field;
+        field.setValue(u8"x");
+        STD_INSIST(field.onKeyDown(event));
+        STD_INSIST(field.Value() == cx::StringView(u8"x\u00E9"));
+        STD_INSIST(validUtf8(field.Value()));
+
+        // The event text wins over the key code when both are present.
+        static const u8 a[] = {u8'a'};
+        cx::Event keyedEvent{};
+
+        keyedEvent.type = cx::EventType::KeyDown;
+        keyedEvent.key = cx::Key::B;
+        keyedEvent.text = cx::StringView(a, sizeof(a));
+
+        field.setValue(u8"");
+        STD_INSIST(field.onKeyDown(keyedEvent));
+        STD_INSIST(field.Value() == u8"a");
+    }
+
+    STD_TEST(CtrlAndAltChordsAreNotTyped) {
+        cx::String field;
+        field.setValue(u8"ab");
+
+        cx::Event event{};
+
+        event.type = cx::EventType::KeyDown;
+        event.key = cx::Key::B;
+        event.mods = cx::Mods::Ctrl;
+        event.text = u8"b";
+        STD_INSIST(!field.onKeyDown(event));
+        STD_INSIST(field.Value() == u8"ab");
+
+        event.mods = cx::Mods::Alt;
+        STD_INSIST(!field.onKeyDown(event));
+        STD_INSIST(field.Value() == u8"ab");
+
+        // A printable key without a chord still types.
+        event.mods = cx::Mods::None;
+        STD_INSIST(field.onKeyDown(event));
+        STD_INSIST(field.Value() == u8"abb");
+    }
 }

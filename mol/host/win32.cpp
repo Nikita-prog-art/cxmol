@@ -19,6 +19,87 @@
 #include <imm.h>
 
 namespace cx {
+    Key Win32Host::keyFromVirtualKey(u32 vk) noexcept {
+        // Special keys first: the Windows virtual-key range overlaps ASCII
+        // (VK_DELETE is 0x2E, which is '.'), so a printable fallback must never
+        // see them. Letters and digits are their ASCII codes and fall through.
+        if (vk >= VK_F1 && vk <= VK_F12) {
+            return static_cast<Key>(static_cast<u16>(Key::F1) + static_cast<u16>(vk - VK_F1));
+        }
+
+        switch (vk) {
+            case VK_ESCAPE:
+                return Key::Escape;
+            case VK_RETURN:
+                return Key::Enter;
+            case VK_TAB:
+                return Key::Tab;
+            case VK_BACK:
+                return Key::Backspace;
+            case VK_SPACE:
+                return Key::Space;
+            case VK_DELETE:
+                return Key::Delete;
+            case VK_INSERT:
+                return Key::Insert;
+            case VK_LEFT:
+                return Key::Left;
+            case VK_RIGHT:
+                return Key::Right;
+            case VK_UP:
+                return Key::Up;
+            case VK_DOWN:
+                return Key::Down;
+            case VK_HOME:
+                return Key::Home;
+            case VK_END:
+                return Key::End;
+            case VK_PRIOR:
+                return Key::PageUp;
+            case VK_NEXT:
+                return Key::PageDown;
+            case VK_LSHIFT:
+                return Key::ShiftLeft;
+            case VK_RSHIFT:
+                return Key::ShiftRight;
+            case VK_LCONTROL:
+                return Key::CtrlLeft;
+            case VK_RCONTROL:
+                return Key::CtrlRight;
+            case VK_LMENU:
+                return Key::AltLeft;
+            case VK_RMENU:
+                return Key::AltRight;
+            // Printable punctuation of a US layout (the OEM keys). The shifted
+            // symbol of each comes from cx::keyAscii(), so a Win32 key event
+            // types ';' and ':' from the same VK.
+            case VK_OEM_1:
+                return Key::Semicolon;
+            case VK_OEM_PLUS:
+                return Key::Equal;
+            case VK_OEM_COMMA:
+                return Key::Comma;
+            case VK_OEM_MINUS:
+                return Key::Minus;
+            case VK_OEM_PERIOD:
+                return Key::Period;
+            case VK_OEM_2:
+                return Key::Slash;
+            case VK_OEM_3:
+                return Key::Grave;
+            case VK_OEM_4:
+                return Key::LeftBracket;
+            case VK_OEM_5:
+                return Key::Backslash;
+            case VK_OEM_6:
+                return Key::RightBracket;
+            case VK_OEM_7:
+                return Key::Apostrophe;
+            default:
+                return keyFromAscii(vk);
+        }
+    }
+
     namespace {
     u32 utf8Encode(u32 codepoint, u8* out) noexcept {
         if (codepoint < 0x80u) {
@@ -207,64 +288,6 @@ namespace cx {
             return res;
         }
 
-        Key keyFromVirtualKey(WPARAM vk) noexcept {
-            if (vk >= 'A' && vk <= 'Z') {
-                return (Key)((u16)Key::A + (u16)(vk - 'A'));
-            }
-            if (vk >= '0' && vk <= '9') {
-                return (Key)((u16)Key::Digit0 + (u16)(vk - '0'));
-            }
-            if (vk >= VK_F1 && vk <= VK_F12) {
-                return (Key)((u16)Key::F1 + (u16)(vk - VK_F1));
-            }
-
-            switch (vk) {
-                case VK_ESCAPE:
-                    return Key::Escape;
-                case VK_RETURN:
-                    return Key::Enter;
-                case VK_TAB:
-                    return Key::Tab;
-                case VK_BACK:
-                    return Key::Backspace;
-                case VK_SPACE:
-                    return Key::Space;
-                case VK_DELETE:
-                    return Key::Delete;
-                case VK_INSERT:
-                    return Key::Insert;
-                case VK_LEFT:
-                    return Key::Left;
-                case VK_RIGHT:
-                    return Key::Right;
-                case VK_UP:
-                    return Key::Up;
-                case VK_DOWN:
-                    return Key::Down;
-                case VK_HOME:
-                    return Key::Home;
-                case VK_END:
-                    return Key::End;
-                case VK_PRIOR:
-                    return Key::PageUp;
-                case VK_NEXT:
-                    return Key::PageDown;
-                case VK_LSHIFT:
-                    return Key::ShiftLeft;
-                case VK_RSHIFT:
-                    return Key::ShiftRight;
-                case VK_LCONTROL:
-                    return Key::CtrlLeft;
-                case VK_RCONTROL:
-                    return Key::CtrlRight;
-                case VK_LMENU:
-                    return Key::AltLeft;
-                case VK_RMENU:
-                    return Key::AltRight;
-                default:
-                    return Key::Unknown;
-            }
-        }
 
         MouseButton buttonFromMessage(UINT msg, WPARAM wParam) noexcept {
             switch (msg) {
@@ -795,7 +818,7 @@ namespace cx {
                 Event event;
 
                 event.type = EventType::KeyDown;
-                event.key = keyFromVirtualKey(wParam);
+                event.key = Win32Host::keyFromVirtualKey(static_cast<u32>(wParam));
                 event.mods = modsNow();
                 emit(event);
                 return 0;
@@ -805,7 +828,7 @@ namespace cx {
                 Event event;
 
                 event.type = EventType::KeyUp;
-                event.key = keyFromVirtualKey(wParam);
+                event.key = Win32Host::keyFromVirtualKey(static_cast<u32>(wParam));
                 event.mods = modsNow();
                 emit(event);
                 return 0;

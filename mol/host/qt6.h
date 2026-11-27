@@ -68,13 +68,14 @@ namespace cx {
         inline constexpr i32 angleDeltaPerNotch = 120;
 
         // Maps one Qt::Key. Qt reports both shift keys as Key_Shift (and likewise
-        // for control/alt), so the logical left variant is reported.
+        // for control/alt), so the logical left variant is reported. Qt::Key
+        // values for printable characters are their ASCII code points (Key_Comma
+        // == ','), so letters, digits and punctuation come from the shared table.
         inline Key keyFromKeyCode(u32 code) noexcept {
-            if (code >= 'A' && code <= 'Z') {
-                return static_cast<Key>(static_cast<u16>(Key::A) + static_cast<u16>(code - 'A'));
-            }
-            if (code >= '0' && code <= '9') {
-                return static_cast<Key>(static_cast<u16>(Key::Digit0) + static_cast<u16>(code - '0'));
+            const Key printable = keyFromAscii(code);
+
+            if (printable != Key::Unknown) {
+                return printable;
             }
             if (code >= keyF1 && code <= keyF12) {
                 return static_cast<Key>(static_cast<u16>(Key::F1) + static_cast<u16>(code - keyF1));
