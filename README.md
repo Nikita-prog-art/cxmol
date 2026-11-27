@@ -15,8 +15,14 @@ Debian 13 packages only, no nix for the native build:
 - `clang-22`, `llvm-ar-22`, `python3`
 - `libsdl3-dev`, `libsdl3-ttf-dev`, `libfreetype-dev` (window host and real text)
 - optional: `libpango1.0-dev` (native Linux text), `libdbus-1-dev` +
-  `libatspi2.0-dev` (AT-SPI provider and `dev/atspi.sh`), Qt6 Widgets and GTK4
-  development packages (embedding adapters compile out when absent)
+  `libatspi2.0-dev` (AT-SPI provider and `dev/atspi.sh`), Qt5, Qt6 Widgets and
+  GTK4 development packages (embedding adapters compile out when absent; Qt5
+  gets its own test binary because it cannot share a process with Qt6)
+- optional, for the Vulkan renderer (`mol/vk`): `libvulkan-dev` (headers — the
+  module compiles out without them), `glslang-tools` (the GLSL→SPIR-V step at
+  build time; without it the renderer reports "no SPIR-V") and a runtime ICD such
+  as `mesa-vulkan-drivers`' lavapipe (without one, `--compare --vk` prints an
+  honest SKIP)
 - optional, for the Windows gate: the nix mingw-clang 23 toolchain
   (`dev/win.sh` enters it; no apt mingw, the compiler must be clang)
 
@@ -31,6 +37,7 @@ be mixed at runtime).
 ./build                 # libmol.a, .build/tst/test, app binaries + root symlinks
 ./dev/build.sh          # build + the whole suite
 ./.build/tst/test       # suite directly (filter: -f MolMem, -f AppTodo, ...)
+./.build/tst/test-qt5   # Qt5 adapter suite (built and run by dev/build.sh when Qt5Widgets exists)
 ./dev/accept.sh         # M0 + M1 acceptance gates (build, tests, todo, bench, pango, AT-SPI)
 ./dev/win.sh            # Windows cross build: suite + headless, dwrite, win32-idle/shot (CPU and --gl), compare, bench4k
 ./dev/atspi.sh          # AT-SPI2 live gate: private bus, registry, todo provider, libatspi client and event listener
@@ -47,6 +54,8 @@ be mixed at runtime).
 ./todo --bench          # 10k rows, 2560x1440, prints p50/p95 and verifies p95 <= 4.5 ms
 ./todo --bench4k        # 3840x2160, per renderer (cpu, gl): p95 <= 16.6 ms
 ./todo --compare        # same scene through CPU and GL, pixel comparison (cpu vs gl)
+./todo --compare --vk   # the same scene through CPU and Vulkan (offscreen VkImage + readback,
+                        # same tolerances); prints a SKIP line when no ICD is visible in-process
 ./todo --compare --scale=1.25   # the same comparison at a display density (1.25, 1.5, 2.0):
                                 # both renderers rasterize at the physical size, so a
                                 # magnified instead of re-rasterized GL glyph atlas shows up
@@ -101,10 +110,12 @@ retries a loaded run.
 | `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend, antialiased A8 glyph atlas, exact line-breaking advances, committed DejaVuSans embedded at build time |
 | `mol/text/dwrite` | Windows DirectWrite backend: analyzer shaping, line metrics, grayscale-AA A8 masks, committed TTF through a custom `IDWriteFontFileLoader` |
 | `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`, windowed WGL `GlSurface`, UIA provider, GDI `captureClientArea`, `readGlPixels`), WGL offscreen surface |
-| `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer, R8 glyph atlas keyed by (backend, style size × content scale, shaped glyph id), scissor-based damage, `setContentScale` |
+| `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer over the shared scene builder, R8 glyph atlas keyed by (backend, style size × content scale, shaped glyph id), scissor-based damage, `setContentScale` |
+| `mol/render` | the renderer seam (`Renderer`/`Surface`) and the backend-neutral `SceneBuilder`: shared vertex batching, clip groups, R8 glyph atlas keyed by (backend epoch, style size × content scale, shaped glyph id | code point), `GlyphSink` for the texture write |
+| `mol/vk` | Vulkan renderer behind the same seam: one pipeline (SDF fills/rounds, R8-glyph text, whole-pixel fills), classic render pass, offscreen `VkImage` target with a host-visible readback, damage-as-scissor; loader and headers are optional, no link dependency, honest SKIP reason |
 | `mol/a11y` | typed mirror (`dumpA11yTree`), snapshot, platform-free event diff and AT-SPI cache items, live AT-SPI2 provider (`atspi`, libdbus) with value/focus/action writes, cache (`Cache.GetItems`, Add/Remove) and events |
 | `mol/host/embed` | `EmbedHost` for Qt/GTK-style embedding: caller canvas, thread-safe event queue, damage present |
-| `mol/host/qt6`, `mol/host/gtk4` | QWidget / GtkDrawingArea adapters on `EmbedHost`; compiled only when the toolkit is found |
+| `mol/host/qt6`, `mol/host/qt5`, `mol/host/gtk4` | QWidget / GtkDrawingArea adapters on `EmbedHost`; compiled only when the toolkit is found, Qt5 into its own test binary |
 | `mol/text/pango` | native shaping: Pango itemize/reorder/shape over a FreeType font map, A8 rasterization with a fixed-capacity glyph raster cache, 512-byte-key LRU shape/metrics cache |
 | `mol/view` inspector | `dumpViewTree`/`viewKind`/`dumpProps` runtime mirror of the arranged tree |
 | `mol/paint/damage` | bounded dirty-rect list, pixel snapping, partial present and raster scissoring |

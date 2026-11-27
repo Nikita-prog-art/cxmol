@@ -27,13 +27,14 @@ if build.target.startswith("x86_64"):
 # consulted for the native build; optional backends guard themselves with
 # __has_include and degrade to stubs when their headers are absent.
 system_deps = []
-# Optional embedding toolkits (mol/host/qt6, mol/host/gtk4). Both stay out of
-# the Windows cross build: pkg-config describes host libraries there, and the
-# adapters guard themselves with __has_include, so without the toolkit the
-# headers degrade to inert stubs and no flag reaches the compiler.
+# Optional embedding toolkits (mol/host/qt6, mol/host/qt5, mol/host/gtk4). All
+# stay out of the Windows cross build: pkg-config describes host libraries
+# there, and the adapters guard themselves with __has_include, so without the
+# toolkit the headers degrade to inert stubs and no flag reaches the compiler.
 qt6 = None
+qt5 = None
 gtk4 = None
-# Toolkit libraries are linked into the test binary only: its gtk4_ut/qt6_ut
+# Toolkit libraries are linked into test binaries only: their *_ut.cpp files
 # exercise the adapters. App binaries must not have GTK in their DT_NEEDED —
 # on Wayland SDL's libdecor dlopens GTK3 for client-side decorations, and a
 # preloaded GTK4 in the same process deadlocks in GType registration before the
@@ -75,6 +76,10 @@ if target_is_windows:
     ]
 else:
     qt6 = pkg_config("Qt6Widgets", required=False)
+    # Qt5 and Qt6 install the same <QtCore/...> header names (and export the
+    # same C++ symbols with different ELF versions), so they cannot share one
+    # binary. Qt5 gets its own test program below, compiled with Qt5 flags only.
+    qt5 = pkg_config("Qt5Widgets", required=False)
     gtk4 = pkg_config("gtk4", required=False)
     system_deps = [
         pkg_config("sdl3", required=False),
@@ -93,7 +98,8 @@ else:
     # emitted only when pkg-config found the toolkit, so an absent Qt6/GTK4
     # leaves the build's flags exactly as they were before this track. The
     # toolkit libraries themselves stay out of every app binary (see
-    # toolkit_link_deps): only their headers/flags are global.
+    # toolkit_link_deps): only their headers/flags are global. Qt5 is the
+    # exception: its flags are private to .build/tst/test-qt5, never global.
     if qt6:
         system_deps.append(dependency(cflags=qt6.public_cflags))
         system_deps.append(dependency(cflags=["-DCX_WITH_QT6=1"]))
@@ -215,6 +221,34 @@ font_blob = command(
     descr="FN",
 )
 
+# ---- generated Vulkan shader blob --------------------------------------------
+# The GLSL sources in mol/vk/shaders are the source of truth; this compiles them
+# to SPIR-V and embeds the words in a translation unit (tools/embed_spv.py), so
+# mol/vk needs no shader compiler and no `.spv` file at run time. A host without
+# glslangValidator still builds: the blob is empty and VkRenderer::init() reports
+# SKIP instead of the build failing.
+spv_sources = [
+    "$(S)/mol/vk/shaders/scene.vert",
+    "$(S)/mol/vk/shaders/scene.frag",
+]
+spv_source_output = "$(B)/gen/vk_spv.cpp"
+spv_blob = command(
+    name="spv",
+    inputs=spv_sources,
+    outputs=[spv_source_output],
+    cmd=[
+        "python3",
+        "$(S)/tools/embed_spv.py",
+        "gen",
+        "--root",
+        "$(S)",
+        "--output",
+        spv_source_output,
+    ],
+    cwd="$(S)",
+    descr="VK",
+)
+
 # Recursive: a module may nest (mol/text/sdl_ttf), one flat directory per
 # module is the norm. Tests are picked up by suffix and share one binary.
 #
@@ -222,9 +256,19 @@ font_blob = command(
 # toolkit; without it the headers still provide inert stubs, so apps and tests
 # that mention the classes keep building. Their *_ut.cpp files are always
 # compiled: the pure key/geometry mapping is toolkit-free and tested everywhere.
+#
+# Qt5 is never part of the glob. Its adapter and tests are sources of the
+# separate test-qt5 program below, because its pkg-config include root names the
+# same <QtCore/...> paths as Qt6's: in this one binary Qt5's flags would either
+# lose (qt5.cpp built against Qt6 headers) or win for both (qt6.cpp built against
+# Qt5 headers). qt5_ut.cpp is still compiled into the main suite, where
+# CX_WITH_QT5 is undefined: there it contributes the toolkit-free map tests and
+# the honest skip line.
 toolkit_sources = {
     "$(S)/mol/host/qt6.cpp": bool(qt6),
     "$(S)/mol/host/gtk4.cpp": bool(gtk4),
+    "$(S)/mol/host/qt5.cpp": False,
+    "$(S)/mol/host/qt5_ut.cpp": False,
 }
 mol_sources = [
     source
@@ -242,12 +286,20 @@ mol_library_sources.append({
     "inputs": [font_source, "$(S)/mol/text/sdl_ttf/embedded_font.h"],
 })
 
+# Same for the shader blob: the sources and the hand-written declaration header
+# are its inputs, and the explicit `spv_blob` dependency keeps the producer in
+# the graph.
+mol_library_sources.append({
+    "src": spv_source_output,
+    "inputs": [*spv_sources, "$(S)/mol/vk/spv.h"],
+})
+
 libmol = library(
     name="libmol",
     srcs=mol_library_sources,
     output="$(B)/libmol.a",
     includes=["$(S)", "$(S)/third_party/stdwin", "$(B)"],
-    deps=[generate, font_blob, *system_deps],
+    deps=[generate, font_blob, spv_blob, *system_deps],
 )
 
 test = program(
@@ -255,13 +307,41 @@ test = program(
     srcs=[
         "$(S)/tst/test.cpp",
         *mol_unit_sources,
+        # Compiled here without CX_WITH_QT5 (stubs): the map tests run in every
+        # build and the suite prints an honest skip when Qt5 is absent.
+        "$(S)/mol/host/qt5_ut.cpp",
         *sorted(build.glob("$(S)/app/*/*_ut.cpp")),
     ],
     output=f"$(B)/tst/test{exe_suffix}",
     deps=[libmol, *toolkit_link_deps],
     ldflags=[libstd],
+    # The main suite compiles qt5_ut.cpp with the inert stubs: this define only
+    # tells that file the adapter has its own binary, so it neither repeats the
+    # honest skip nor claims Qt5 is missing. It carries no include paths.
+    cflags=["-DCX_TEST_WITH_QT5=1"] if qt5 else [],
     includes=["$(S)", "$(S)/third_party/stdwin", "$(B)"],
 )
+
+# Qt5 adapter gate: its own binary because Qt5 and Qt6 cannot share a process.
+# Qt5 comes first in `deps` so its include root wins over the Qt6 flags libmol
+# carries; the Qt6 pkg target is deliberately absent, so only libQt5* reach the
+# link. Apps never see either. dev/build.sh runs this binary next to the suite
+# and prints SKIPPED when pkg-config found no Qt5Widgets.
+qt5_test = None
+if qt5:
+    qt5_test = program(
+        name="test-qt5",
+        srcs=[
+            "$(S)/tst/test.cpp",
+            "$(S)/mol/host/qt5.cpp",
+            "$(S)/mol/host/qt5_ut.cpp",
+        ],
+        output=f"$(B)/tst/test-qt5{exe_suffix}",
+        deps=[qt5, libmol],
+        ldflags=[libstd],
+        cflags=["-DCX_WITH_QT5=1"],
+        includes=["$(S)", "$(S)/third_party/stdwin", "$(B)"],
+    )
 
 # Every app directory provides exactly one entry point. `main_win32.cpp` is the
 # Windows-only spelling: it is discovered only for a Windows target, so the
@@ -290,4 +370,4 @@ for main_source in app_mains:
         includes=["$(S)", "$(S)/third_party/stdwin", "$(B)"],
     ))
 
-install(libmol, test, *apps)
+install(libmol, test, *([qt5_test] if qt5_test else []), *apps)

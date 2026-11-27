@@ -298,6 +298,48 @@ what the gate proves — the historical detail lives in the commit.
   Not covered: a disabled list does not propagate to its rows, keyboard scrolling
   does not exist yet, and a disabled list is only unit/snapshot-tested, not live.
 
+- **B2 — Qt5 embedding adapter**
+  `mol/host/qt5.{h,cpp}` mirrors the Qt6 adapter on `EmbedHost`: a `QWidget`
+  without `Q_OBJECT`/signals, `QImage::Format_RGBA8888` (byte-ordered, **not**
+  premultiplied — a `widget->grab()` pixel check proves green=200, alpha=255),
+  damage-limited present by copy, resize/DPI, mouse/wheel/key/focus through
+  `cx::keyAscii`/`keyFromAscii`, `QInputMethodEvent` → `Composition*` with the
+  `Cursor` attribute as `textCaret`, and `inputMethodQuery` from `setImeState()`.
+  The real finding is packaging: Qt5 and Qt6 cannot share a process (the same C++
+  symbols differ only in ELF version, and unversioned references resolve to
+  whichever library loaded first — a probe SIGSEGVs in `QString::arg`), so Qt5
+  links only into a separate `test-qt5` program (`build.py` keeps its flags
+  private, `dev/build.sh` runs both) while the main suite compiles `qt5_ut.cpp`
+  against inert stubs for the toolkit-free map tests. Gate: 21 `test-qt5` tests
+  (9 map + 8 real-event adapter + 4 IME) plus the map tests in the main suite;
+  red before (a disabled adapter gives `OK: 9, ERR: 12`); apps still carry no Qt
+  in `DT_NEEDED` (`ldd`). Counts: 523 native, 463 windows, accept green. Not
+  covered: a real Qt5 platform plugin (everything is `QT_QPA_PLATFORM=offscreen`),
+  a system clipboard backend, preedit attributes, and live HiDPI.
+
+- **B11 — Vulkan renderer**
+  `mol/render` carries the renderer seam (`Renderer`/`Surface`) and one shared
+  `SceneBuilder` (vertex batching, clip groups, R8 glyph atlas, `GlyphSink`);
+  `GlRenderer`/`GlSurface` moved onto it with byte-identical output (same
+  compare numbers, same test list). `mol/vk` is a headless Vulkan backend: one
+  pipeline for SDF/round/text/fill, damage as scissor, offscreen `VkImage` with
+  mapped readback, optional loader/headers (`__has_include`, `dlopen`), SPIR-V
+  embedded at build time by `tools/embed_spv.py`. `todo --compare --vk` shares the
+  comparison body with GL and prints an honest SKIP when no ICD is visible.
+  Measured on lavapipe in-process: 0.717/0.0200 at 800×600 (GL 0.723/0.0200),
+  0.620/0.0187 at scale 1.5; and on the real GPU through `wsl.exe` + dzn —
+  `Microsoft Direct3D12 (Intel(R) Iris(R) Xe Graphics)`, **Vulkan 1.2**, which is
+  why the backend uses a classic render pass instead of dynamic rendering (a
+  1.3-only design looked green on lavapipe and dead on hardware). Merged on top of
+  B13, so the shared builder keys the atlas by shaped glyph id (B13 semantics
+  ported, `mol/gl` keeps no duplicated atlas code) and the script scene still
+  measures 0.751/0.0108 and 0.588/0.0083. Gate: 31 new tests (12 `MolRender` + 19
+  `MolVk`), the `--compare --vk` steps in `accept.sh`, and the deterministic
+  SPIR-V blob check. Not covered: windowed present/swapchain (offscreen only), a
+  Vulkan benchmark, validation layers, and on Windows mingw has no Vulkan headers,
+  so the backend compiles to its SKIP path and only the GPU-free `VkModel` tests
+  run there.
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -334,15 +376,6 @@ the toolchain. macOS windowing goes through unchanged `SDL3Host`; document the
 `SDL_WINDOW_METAL` vs `SDL_WINDOW_OPENGL` choice. Done when the suite runs on
 macOS and `todo` opens a window there.
 
-**B2 — Qt5 adapter**
-Qt 5.15.15 dev packages are installed (`pkg-config Qt5Widgets`), so a Qt5
-`QWidget` adapter on `EmbedHost` is a gate, not new code: no `Q_OBJECT`,
-`QImage::Format_RGBA8888`, compiled only when pkg-config finds Qt5, mirrored off
-the Qt6 adapter and its tests. Done when it compiles, passes the embed tests and
-is skipped honestly elsewhere.
-The native-MSVC build path is dropped: stdwin has no MSVC support at all (no
-`_MSC_VER` branches, clang-only), so the Windows gate stays nix mingw-clang 23.
-
 **B4 — Shaped-glyph ink**
 `rasterize()` loads the glyph for `Glyph::codepoint`, so Arabic joining forms and
 ligatures get correct advances but isolated-form ink (Pango and DirectWrite
@@ -361,11 +394,6 @@ shaping by up to one advance.
 `breakLines` is greedy on ASCII spaces plus code-point split for over-long words;
 a split can start a line with a combining mark. Add break opportunities per
 UAX#14 and keep a base with its marks when splitting.
-
-**B11 — Vulkan renderer**
-A third renderer behind the same `GlSurface`-style seam (an explicit
-`Renderer` seam would be the first step). Known trap: the dozen driver in WSL only
-loads when the app is started via `wsl.exe … app.exe` from Windows.
 
 **B12 — Damage refinement**
 8 rects with bounding-box collapse on overflow, and touching rects merge. A deep
