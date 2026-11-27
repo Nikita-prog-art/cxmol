@@ -15,6 +15,17 @@
 # window shows real glyphs (the default cross build paints stub tofu).
 # An inherited CX_DWRITE_FONT (a path the Windows process can read) is used as is.
 #
+# Staging is sandbox-independent: the primary location is .tmp/win-stage inside
+# this worktree, handed to Windows through its \\wsl.localhost UNC path (the one
+# spelling every WSL2 distro has; $WSL_DISTRO_NAME + wslpath decide it) and
+# forwarded with WSLENV. /mnt/c is only ever *read* here, so a read-only mount
+# under the file sandbox changes nothing; two fallbacks remain for hosts where
+# the UNC view is unavailable (a %TEMP% copy performed by cmd.exe itself, then
+# the worktree font path) and each one is verified from the Windows side before
+# it is used. CX_STAGE_DIR overrides the staging directory (a Linux path).
+# BMP outputs stay in %TEMP%: the .exe writes them and this shell only reads the
+# result, so they never needed a writable /mnt/c.
+#
 # The native .build* directories are never touched. stdwin's Windows library and
 # the toolchain are cached, so re-runs are incremental and need no network once
 # nix has the packages in its store.
@@ -42,9 +53,35 @@ die() {
     exit 1
 }
 
+# Windows interop helpers.
+#
+# cmd.exe started from a WSL UNC working directory prints a "UNC paths are not
+# supported" banner and falls back to C:\Windows; WSL interop sets exactly that
+# cwd, so every interop call here runs from the Windows drive root instead (a
+# read-only /mnt/c is fine, it is only the cwd). One helper keeps the banner out
+# of the gate log and the exit codes meaningful.
+win_cwd=${CX_WIN_CWD:-/mnt/c}
+
+win_cmd() {
+    ( cd "$win_cwd" 2>/dev/null && cmd.exe "$@" )
+}
+
+# True when a native Windows process can read the Windows path $1. `dir /b` is
+# the cheapest check that goes through the same CreateFile path the app uses.
+win_visible() {
+    win_cmd /c dir /b "$1" >/dev/null 2>&1
+}
+
+# Creates a Windows directory (a no-op when it exists).
+win_mkdir() {
+    win_visible "$1" || win_cmd /c mkdir "$1" >/dev/null 2>&1
+    win_visible "$1"
+}
+
 command -v nix-shell >/dev/null 2>&1 || die "missing 'nix-shell' in PATH (provides the mingw-clang toolchain)"
 command -v python3 >/dev/null 2>&1 || die "missing 'python3' in PATH"
 command -v wslpath >/dev/null 2>&1 || die "missing 'wslpath' in PATH (WSL interop provides the Windows paths)"
+command -v cmd.exe >/dev/null 2>&1 || die "cmd.exe is missing from PATH (WSL interop is required for the Win32 gates)"
 [ -d third_party/stdwin ] || die "third_party/stdwin is missing; run dev/wt.sh or 'git submodule update --init'"
 [ -x third_party/stdwin/build ] || die "third_party/stdwin/build is missing; the stdwin submodule is not initialized"
 
@@ -95,26 +132,52 @@ fi
 say "step 3/4: staging the committed font for DirectWrite"
 # DirectWrite cannot use the "DejaVu Sans" family (Windows has none) and a .exe
 # started from WSL cannot rely on a Linux path, so the backend reads a
-# Windows-visible TTF named by CX_DWRITE_FONT. Stage a copy in the Windows temp
-# directory; when that directory is not writable from this shell (read-only
-# mount), fall back to the worktree's own UNC path, which a native Windows
-# process can open and the backend reads byte-for-byte. An inherited
-# CX_DWRITE_FONT wins: that is how a CI or a sandbox hosts the asset elsewhere.
+# Windows-visible TTF named by CX_DWRITE_FONT. The copy is staged inside the
+# worktree and handed over as its \\wsl.localhost UNC path (the primary path
+# takes no writable /mnt/c at all); when the Windows side cannot read that UNC
+# view the gate falls back to a %TEMP% copy made by cmd.exe itself, then to the
+# committed font's own UNC path. An inherited CX_DWRITE_FONT wins: that is how a
+# CI or a sandbox hosts the asset elsewhere.
+stage_dir=${CX_STAGE_DIR:-$root/.tmp/win-stage}
+mkdir -p "$stage_dir" || die "could not create the staging directory $stage_dir"
+# The Windows spelling of the staging directory. wslpath derives the server
+# (\\wsl.localhost on WSL2, \\wsl$ on older hosts) and the distro name.
+stage_win=$(wslpath -w "$stage_dir" 2>/dev/null) || stage_win=
+case "$stage_win" in
+    '\\'*) ;;
+    *) stage_win= ;;
+esac
+staged_ttf=$stage_dir/DejaVuSans.ttf
+cp mol/text/sdl_ttf/DejaVuSans.ttf "$staged_ttf" || die "could not stage the font into $staged_ttf"
+
 dwrite_font=${CX_DWRITE_FONT:-}
-if [ -n "$dwrite_font" ]; then
-    say "using the inherited CX_DWRITE_FONT"
-else
-    win_temp=$(cd /mnt/c 2>/dev/null && cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r' | tail -n 1) || win_temp=
-    if [ -n "${win_temp:-}" ]; then
-        unix_temp=$(wslpath -u "$win_temp" 2>/dev/null) || unix_temp=
-        if [ -n "${unix_temp:-}" ] && mkdir -p "$unix_temp/cxmol-dwrite" 2>/dev/null && cp mol/text/sdl_ttf/DejaVuSans.ttf "$unix_temp/cxmol-dwrite/DejaVuSans.ttf" 2>/dev/null; then
+font_source=inherited
+if [ -z "$dwrite_font" ] && [ -n "$stage_win" ] && win_visible "$stage_win\\DejaVuSans.ttf"; then
+    dwrite_font="$stage_win\\DejaVuSans.ttf"
+    font_source=worktree
+fi
+if [ -z "$dwrite_font" ]; then
+    # Fallback 1: let cmd.exe copy the staged file into %TEMP%; Windows writes
+    # it, so a read-only /mnt/c from this shell does not matter.
+    win_temp=$(win_cmd /c 'echo %TEMP%' 2>/dev/null | tr -d '\r' | tail -n 1) || win_temp=
+    case "$win_temp" in
+        [A-Za-z]:\\*) ;;
+        *) win_temp= ;;
+    esac
+    if [ -n "$stage_win" ] && [ -n "$win_temp" ] && win_mkdir "$win_temp\\cxmol-dwrite"; then
+        win_cmd /c copy /y "$stage_win\\DejaVuSans.ttf" "$win_temp\\cxmol-dwrite\\DejaVuSans.ttf" >/dev/null 2>&1 || true
+        if win_visible "$win_temp\\cxmol-dwrite\\DejaVuSans.ttf"; then
             dwrite_font="$win_temp\\cxmol-dwrite\\DejaVuSans.ttf"
+            font_source=temp
         fi
     fi
-    if [ -z "$dwrite_font" ]; then
-        dwrite_font=$(wslpath -w "$root/mol/text/sdl_ttf/DejaVuSans.ttf")
-        say "warning: no writable Windows temp directory; using the worktree font path directly"
-    fi
+fi
+if [ -z "$dwrite_font" ]; then
+    # Last resort: the committed file's own UNC path, in place.
+    dwrite_font=$(wslpath -w "$root/mol/text/sdl_ttf/DejaVuSans.ttf" 2>/dev/null) || dwrite_font=
+    [ -n "$dwrite_font" ] || die "could not derive a Windows path for the DirectWrite font (is wslpath working?)"
+    font_source=worktree-source
+    say "warning: no Windows-visible staging path; using the committed font path directly"
 fi
 export CX_DWRITE_FONT="$dwrite_font"
 # WSL interop only forwards variables named in WSLENV to a Windows process; the
@@ -124,6 +187,7 @@ case "${WSLENV:-}" in
     "") export WSLENV=CX_DWRITE_FONT ;;
     *) export WSLENV="$WSLENV:CX_DWRITE_FONT" ;;
 esac
+say "staging: dir=$stage_dir windows=$stage_win source=$font_source window_cwd=$win_cwd"
 say "DirectWrite font: $CX_DWRITE_FONT"
 
 say "step 4/4: running the Windows binaries natively (WSL interop)"
@@ -200,11 +264,10 @@ fi
 
 # Win32 interactive-host gates: the headless scripted sequence through a real
 # hidden window (idle must stay at zero frames/actions/allocations) and a GDI
-# capture of the real present path. A .exe started from WSL cannot open WSL
-# paths (CreateFileW error 3), so the BMP is written to the Windows %TEMP% and
-# copied into the repository .tmp/ afterwards.
-command -v cmd.exe >/dev/null 2>&1 || die "cmd.exe is missing from PATH (WSL interop is required for the Win32 gates)"
-win_tmp=$(cmd.exe /c echo %TEMP% 2>/dev/null | tr -d '\r')
+# capture of the real present path. The .exe writes the BMP and this shell only
+# reads it, so the output goes to the Windows %TEMP% (created by cmd.exe, no
+# writable /mnt/c needed) and is copied into the repository .tmp/ afterwards.
+win_tmp=$(win_cmd /c echo %TEMP% 2>/dev/null | tr -d '\r')
 case "$win_tmp" in
     [A-Za-z]:\\*) ;;
     *) die "could not resolve a local Windows %TEMP% directory (got '$win_tmp')" ;;
@@ -212,7 +275,7 @@ esac
 shot_dir="$win_tmp\\cxmol-win-$$"
 # Separate argv (not one quoted command string): WSL interop then hands cmd a
 # normal `mkdir "C:\..."` and a %TEMP% path with spaces still works.
-cmd.exe /c mkdir "$shot_dir" >/dev/null 2>&1 || die "could not create the Windows temp dir $shot_dir"
+win_mkdir "$shot_dir" || die "could not create the Windows temp dir $shot_dir"
 shot_win="$shot_dir\\todo-shot.bmp"
 
 if ! idle=$("./$build_dir/app/todo.exe" --win32-idle); then
@@ -304,7 +367,7 @@ if cmp -s "$shot_copy" "$dwrite_copy"; then
     die "the DirectWrite capture is pixel-identical to the stub capture (the backend did not paint)"
 fi
 say "win32-shot (dwrite): $dwrite_copy (${dwrite_size} bytes, $dwrite_dims)"
-cmd.exe /c rmdir /s /q "$shot_dir" >/dev/null 2>&1 || true
+win_cmd /c rmdir /s /q "$shot_dir" >/dev/null 2>&1 || true
 
 # M5a: the interactive Win32+GL path. The same hidden, never-activated window,
 # now through the host's windowed WGL surface (default framebuffer, SwapBuffers)
@@ -335,7 +398,7 @@ if grep -q 'using the CPU path' "$gl_idle_log"; then
 fi
 
 gl_shot_dir="$win_tmp\\cxmol-gl-$$"
-cmd.exe /c mkdir "$gl_shot_dir" >/dev/null 2>&1 || die "could not create the Windows temp dir $gl_shot_dir"
+win_mkdir "$gl_shot_dir" || die "could not create the Windows temp dir $gl_shot_dir"
 gl_shot_win="$gl_shot_dir\\todo-shot-gl.bmp"
 gl_shot_log=.tmp/win32-gl-shot.log
 if ! gl_shot=$("./$build_dir/app/todo.exe" --gl --win32-shot="$gl_shot_win" 2>"$gl_shot_log"); then
@@ -365,7 +428,7 @@ cp "$gl_src" "$gl_copy" || die "could not copy $gl_src into $gl_copy"
 gl_size=$(wc -c <"$gl_copy")
 [ "$gl_size" -gt 1000 ] || die "$gl_copy is implausibly small ($gl_size bytes)"
 say "win32-shot (gl): $gl_copy (${gl_size} bytes, ${1}x${2} nonblank=${3})"
-cmd.exe /c rmdir /s /q "$gl_shot_dir" >/dev/null 2>&1 || true
+win_cmd /c rmdir /s /q "$gl_shot_dir" >/dev/null 2>&1 || true
 
 if [ -x "./$build_dir/app/hello.exe" ]; then
     if ! hello=$("./$build_dir/app/hello.exe"); then

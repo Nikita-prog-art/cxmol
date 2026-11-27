@@ -58,6 +58,14 @@ bash tools/molc/selftest.sh   # codegen determinism and compile-fail gates
 `./dev/build.sh` resolves stdwin's `libstd.a` locally, or copies it from the
 main worktree when run inside a linked worktree (see below).
 
+`./dev/win.sh` stages the DirectWrite font inside the worktree
+(`.tmp/win-stage`, override with `CX_STAGE_DIR`) and hands Windows its
+`\\wsl.localhost\<distro>\...` UNC path through `WSLENV`, so the primary path
+never needs a writable `/mnt/c`: that mount is only ever read. Two verified
+fallbacks remain (a `%TEMP%` copy made by `cmd.exe`, then the committed font
+path), and every `cmd.exe` call runs from `C:\` (`win_cmd`) so the interop never
+starts in a UNC working directory.
+
 `./dev/matrix.sh` runs the gates in order (`build`, `accept`, `win`, `atspi`,
 `codegen`) and only parses their output: one log per step in
 `.tmp/matrix-<timestamp>/`, the extracted numbers (suite counts and ERR, 1440p
