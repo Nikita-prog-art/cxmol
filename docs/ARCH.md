@@ -639,6 +639,18 @@ Environment facts and failure modes worth knowing before touching this code:
   `wsl.exe … \path\app.exe` from Windows, not directly from a Linux shell. The
   GPU is `/dev/dxg` (there is no `/dev/dri`), and `dzn` is present in
   `vulkaninfo` only for a process started through `wsl.exe`.
+- **The GPU does not reach OpenGL on WSL.** In a process launched through
+  `wsl.exe`, `/dev/dxg` exists and Vulkan enumerates the real card
+  (`Microsoft Direct3D12 (Intel(R) Iris(R) Xe Graphics)`,
+  `DRIVER_ID_MESA_DOZEN`), but Mesa's GL stack on this image cannot use it:
+  `MESA_LOADER_DRIVER_OVERRIDE=d3d12` and `zink` both fail with
+  `MESA-EGL: egl: failed to create dri2 screen` (`DRI3 error: Could not get DRI3
+  device` on X11), so `GL_RENDERER` stays `llvmpipe (LLVM 19.1.7, 256 bits)` on
+  the surfaceless and on the Wayland platform alike. The Linux 4K GL gate
+  therefore always runs on the software rasterizer and its 25 000 µs budget
+  (§13); the hardware 16 600 µs branch is proven by `win32+gl` on the same GPU
+  (`gl_renderer="Intel(R) Iris(R) Xe Graphics"`, B14) and by
+  `mol/gl/budget_ut.cpp`, not by a Linux GL run.
 - **WSLg has no X11.** `DISPLAY=:0` is advertised without `/tmp/.X11-unix` and no
   Xwayland runs, so every X11 client (SDL's x11 driver, `xdpyinfo`, Vulkan X11
   surfaces) blocks in connect. Pin `SDL_VIDEODRIVER=wayland`,
