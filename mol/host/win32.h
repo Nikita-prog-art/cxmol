@@ -88,7 +88,7 @@ namespace cx {
         void* windowHandle() const noexcept;
 
         // Client area in physical pixels.
-        Size pixelSize() const noexcept;
+        Size pixelSize() const noexcept override;
 
         // Shows the window normally (SW_SHOWNORMAL) for the interactive path.
         // The host itself never shows the window on construction, so apps own

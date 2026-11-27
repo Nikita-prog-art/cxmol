@@ -70,7 +70,7 @@ namespace cx {
 
         // Client area in physical pixels (SDL_GetWindowSizeInPixels). `size()`
         // stays the logical window size; the two differ on a HiDPI display.
-        Size pixelSize() const noexcept;
+        Size pixelSize() const noexcept override;
 
         // Current SDL video driver ("wayland", "x11", "offscreen", ...), or an
         // empty view without a window. A live gate asserts this is not

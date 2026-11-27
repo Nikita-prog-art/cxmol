@@ -1381,7 +1381,21 @@ namespace cx {
             if (impl.factory2 != nullptr) {
                 // Native grayscale antialiasing (Windows 8.1+): one coverage
                 // byte per pixel, so no subpixel fringes have to be averaged.
-                created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, penX, baselineY, &analysis);
+                // Symmetric rendering with grid fitting off matters for how the
+                // result looks: the default DWRITE_RENDERING_MODE_NATURAL snaps
+                // stems to the pixel grid, which at UI sizes reads as chunky
+                // next to the FreeType/Pango ink the other backends produce.
+                // Falls back to the hinted mode when a face rejects it.
+                created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, penX, baselineY, &analysis);
+
+                if (FAILED(created) || analysis == nullptr) {
+                    if (analysis != nullptr) {
+                        analysis->Release();
+                        analysis = nullptr;
+                    }
+
+                    created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, penX, baselineY, &analysis);
+                }
 
                 if (FAILED(created) && analysis != nullptr) {
                     analysis->Release();
