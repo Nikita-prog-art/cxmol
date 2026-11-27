@@ -57,6 +57,22 @@ namespace cx {
         // Deterministic snapshot; never allocates.
         CacheStats cacheStats() const noexcept;
 
+        // What rasterize() asked the face for, accumulated per instance. The two
+        // load counters are the shaped-ink gate: a run that carries shaped glyph
+        // ids must be loaded by id, a run without them by code point, and never
+        // the other way round. `failedLoads` counts glyphs the face refused (an
+        // id that does not exist, an empty glyph); rasterize skips those instead
+        // of falling back, so a broken id can never paint the wrong outline.
+        struct InkStats {
+            u64 glyphLoads;
+            u64 codepointLoads;
+            u64 failedLoads;
+        };
+
+        InkStats inkStats() const noexcept;
+
+        void resetInkStats() noexcept;
+
         // Drops every cached shape and metric but keeps the counters. The next
         // call for each key is a cold miss that recomputes the uncached result.
         void clearCache() noexcept;

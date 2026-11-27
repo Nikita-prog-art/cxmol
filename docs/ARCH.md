@@ -185,6 +185,15 @@ Rules that hold across backends:
   `measure() == shape().width`.
 - `rasterize()` carries no style, so it uses the em size stamped by the last
   `shape()` (the pairing rule).
+- Ink follows the shape: `Glyph::glyph` carries the shaper's own glyph id (Pango's
+  `PangoGlyph`, `IDWriteTextAnalyzer`'s glyph index) and `rasterize()` loads that
+  id, falling back to `codepoint` only when the field is `noGlyphId` — the stub
+  and `sdl_ttf` stamp nothing, so their ink is unchanged. Ids are face-relative;
+  Pango stamps them only for items whose font is the same font program as the
+  rasterizer's face (`head.checkSumAdjustment`), so a fontconfig substitution
+  degrades to the isolated form instead of a wrong outline. Joined Arabic forms
+  and ligatures (`سلام`, `لا`, `fi`) therefore paint joined ink at the same width
+  and the same logical `byteOffset`/`cluster`.
 - Deterministic for the same font bytes; the committed DejaVuSans is loaded from
   its compile-time path (`CX_FONT_PATH` / `CX_DWRITE_FONT` override).
 - Direction: `textDirection()` applies UAX#9 P2/P3 (first strong character,
@@ -298,9 +307,9 @@ by building stdwin) and fails on the first red test.
 
 | Gate | Command | Proves |
 | --- | --- | --- |
-| native | `JOBS=8 ./dev/build.sh` | build + full suite, **354** tests, 0 ERR |
+| native | `JOBS=8 ./dev/build.sh` | build + full suite, **361** tests, 0 ERR |
 | acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--bench4k`, `--gl-idle`; AT-SPI line |
-| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **333** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
+| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **337** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
 | matrix | `./dev/matrix.sh` | all of the above in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2 |
