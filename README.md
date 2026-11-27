@@ -106,7 +106,7 @@ retries a loaded run.
 | `mol/action`, `mol/frame` | non-memoized `Action`, frame queue, deadlines, counters |
 | `mol/paint` | frozen `geom.h`/`canvas.h`, `DrawList` and its deterministic dump |
 | `mol/raster` | CPU RGBA8 rasterizer: AA rects/rounds, clip, text through a `TextBackend`, opaque-rect fast paths |
-| `mol/text` | `TextBackend` interface, deterministic stub, line breaking, `textDirection` (first-strong LTR/RTL) |
+| `mol/text` | `TextBackend` interface, deterministic stub, UAX#14 line breaking, UAX#9 bidi levels/L2 reorder/L4 mirroring (`bidiLevels`, `lineVisualOrder`, `mirroredCodepoint`), `TextAlign` |
 | `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend, antialiased A8 glyph atlas, exact line-breaking advances, committed DejaVuSans embedded at build time |
 | `mol/text/dwrite` | Windows DirectWrite backend: analyzer shaping, line metrics, grayscale-AA A8 masks, committed TTF through a custom `IDWriteFontFileLoader` |
 | `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`, windowed WGL `GlSurface`, UIA provider, GDI `captureClientArea`, `readGlPixels`), WGL offscreen surface |
@@ -116,13 +116,13 @@ retries a loaded run.
 | `mol/a11y` | typed mirror (`dumpA11yTree`), snapshot, platform-free event diff and AT-SPI cache items, live AT-SPI2 provider (`atspi`, libdbus) with value/focus/action writes, cache (`Cache.GetItems`, Add/Remove) and events |
 | `mol/host/embed` | `EmbedHost` for Qt/GTK-style embedding: caller canvas, thread-safe event queue, damage present |
 | `mol/host/qt6`, `mol/host/qt5`, `mol/host/gtk4` | QWidget / GtkDrawingArea adapters on `EmbedHost`; compiled only when the toolkit is found, Qt5 into its own test binary |
-| `mol/text/pango` | native shaping: Pango itemize/reorder/shape over a FreeType font map, A8 rasterization with a fixed-capacity glyph raster cache, 512-byte-key LRU shape/metrics cache |
+| `mol/text/pango` | native shaping: Pango itemize (item levels + mol/text L2)/shape over a FreeType font map, A8 rasterization with a fixed-capacity glyph raster cache, 512-byte-key LRU shape/metrics cache |
 | `mol/view` inspector | `dumpViewTree`/`viewKind`/`dumpProps` runtime mirror of the arranged tree |
 | `mol/paint/damage` | bounded dirty-rect list, pixel snapping, partial present and raster scissoring |
 | `mol/time` | frozen shared monotonic clock (`nowUs`, `foreverUs`, `noWaitUs`) |
 | `mol/layout` | flexbox subset (row/column, grow/shrink/basis, gap, align, justify, min/max), `MeasureCache` |
 | `mol/view` | view tree, manual bind, measure/arrange/paint, focus, keyboard/wheel/scroll, hover, clipping |
-| `mol/bricks` | page, button, string (RTL caret/alignment), row, scroll, virtualized list, label, theme |
+| `mol/bricks` | page, button, string (shaped bidi caret/selection), row, scroll, virtualized list, label, theme; `Align` on Label/Button/Page/String |
 | `mol/prop` | `CX_PROP*` property macros used by bricks and generated classes |
 | `tools/molc`, `tools/embed_font.py` | `.view.tree` → `.build/gen/<Class>.view.h` + localization, and the committed TTF → `.build/gen/DejaVuSans_ttf.cpp`; both wired into `build.py` |
 | `app/hello`, `app/counter`, `app/todo` | smoke binary, M0 slice, M1 todo slice |

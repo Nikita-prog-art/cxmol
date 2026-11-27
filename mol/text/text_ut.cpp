@@ -1036,3 +1036,226 @@ STD_TEST_SUITE(TextBreak) {
         }
     }
 }
+
+// B6: the line-level bidi result as seen through shape(). The stub has no
+// shaper, so mol/text itself must assign UAX#9 levels, reorder the run and
+// mirror punctuation at odd levels. These tests are the red half: they fail
+// without the line reorder (logical order) and without L4 mirroring.
+STD_TEST_SUITE(TextBidi) {
+    STD_TEST(MixedRunsAreReorderedForTheWholeLine) {
+        // "abc " + Hebrew alef/bet/gimel. A Latin paragraph keeps the Latin
+        // prefix in place and reverses the RTL run: the visual byte offsets are
+        // 0 1 2 3 8 6 4, not the logical 0 1 2 3 4 6 8.
+        cx::Glyph glyphs[8];
+        const cx::ShapedText shaped = backend.shape(u8"abc \u05D0\u05D1\u05D2", style, glyphs, 8);
+
+        STD_INSIST(shaped.count == 7);
+        STD_INSIST(shaped.width == 56.0f);
+
+        static const u32 visual[] = {0, 1, 2, 3, 8, 6, 4};
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            STD_INSIST(glyphs[i].byteOffset == visual[i]);
+            STD_INSIST(glyphs[i].x == 8.0f * static_cast<cx::f32>(i));
+            // The whole line shares the LTR base level except the Hebrew run.
+            STD_INSIST(glyphs[i].level == (i >= 4 ? 1u : 0u));
+        }
+
+        // Reordering never changes the shaped width.
+        STD_INSIST(backend.measure(u8"abc \u05D0\u05D1\u05D2", style) == shaped.width);
+    }
+
+    STD_TEST(RtlPunctuationIsMirroredAtOddLevels) {
+        // An RTL paragraph: ( alef ) bet ) — both parentheses sit in the RTL
+        // run, so L4 mirrors them; the logical bracket codepoints must not
+        // survive into the visual run.
+        cx::Glyph glyphs[8];
+        const cx::ShapedText shaped = backend.shape(u8"(\u05D0)\u05D1", style, glyphs, 8);
+
+        STD_INSIST(shaped.count == 4);
+
+        const cx::Glyph* open = nullptr;
+        const cx::Glyph* close = nullptr;
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            if (glyphs[i].byteOffset == 0) {
+                open = &glyphs[i];
+            }
+            if (glyphs[i].byteOffset == 3) {
+                close = &glyphs[i];
+            }
+        }
+
+        STD_INSIST(open != nullptr && close != nullptr);
+        STD_INSIST(open->codepoint == static_cast<u32>(u8')'));
+        STD_INSIST(close->codepoint == static_cast<u32>(u8'('));
+        STD_INSIST(open->level == 1u && close->level == 1u);
+
+        // The mirroring table is symmetric and leaves non-mirrored characters
+        // alone.
+        STD_INSIST(cx::mirroredCodepoint(u8'(') == static_cast<u32>(u8')'));
+        STD_INSIST(cx::mirroredCodepoint(u8')') == static_cast<u32>(u8'('));
+        STD_INSIST(cx::mirroredCodepoint(0x00ABu) == 0x00BBu);
+        STD_INSIST(cx::mirroredCodepoint(0x00BBu) == 0x00ABu);
+        STD_INSIST(cx::mirroredCodepoint(u8'a') == static_cast<u32>(u8'a'));
+    }
+}
+
+// The rule-level half of B6: classes, resolved levels, L2 order and the L4
+// table are tested directly, without a backend.
+STD_TEST_SUITE(TextBidiRules) {
+    STD_TEST(BidiClassesCoverTheRulesTheLineNeeds) {
+        STD_INSIST(cx::bidiClass(u8'a') == cx::BidiClass::L);
+        STD_INSIST(cx::bidiClass(u8'1') == cx::BidiClass::EN);
+        STD_INSIST(cx::bidiClass(0x05D0u) == cx::BidiClass::R);   // Hebrew alef
+        STD_INSIST(cx::bidiClass(0x0633u) == cx::BidiClass::AL);  // Arabic seen
+        STD_INSIST(cx::bidiClass(0x0660u) == cx::BidiClass::AN);  // Arabic-Indic zero
+        STD_INSIST(cx::bidiClass(0x0301u) == cx::BidiClass::NSM); // combining acute
+        STD_INSIST(cx::bidiClass(u8' ') == cx::BidiClass::WS);
+        STD_INSIST(cx::bidiClass(u8',') == cx::BidiClass::CS);
+        STD_INSIST(cx::bidiClass(u8'+') == cx::BidiClass::ES);
+        STD_INSIST(cx::bidiClass(u8'$') == cx::BidiClass::ET);
+        STD_INSIST(cx::bidiClass(u8'(') == cx::BidiClass::ON);
+        STD_INSIST(cx::bidiClass(u8'\n') == cx::BidiClass::B);
+        STD_INSIST(cx::bidiClass(u8'\t') == cx::BidiClass::S);
+        STD_INSIST(cx::bidiClass(0x200Bu) == cx::BidiClass::BN);  // ZWSP
+    }
+
+    STD_TEST(BidiLevelsFollowWeakNeutralAndImplicitRules) {
+        u8 levels[16] = {};
+
+        // Latin paragraph with an RTL run: the Hebrew run goes to level 1, the
+        // neutral space between different directions takes the base level.
+        const StringView mixed = u8"abc \u05D0\u05D1\u05D2";
+
+        STD_INSIST(mixed.length() == 10);
+        STD_INSIST(cx::bidiParagraphLevel(mixed) == 0);
+        STD_INSIST(cx::bidiLevels(mixed, 0, levels, 16) == 7);
+
+        static const u8 mixedLevels[] = {0, 0, 0, 0, 1, 1, 1};
+
+        for (size_t i = 0; i < 7; ++i) {
+            STD_INSIST(levels[i] == mixedLevels[i]);
+        }
+
+        // W7: a European number after an L is L, so "abc 123" stays level 0.
+        STD_INSIST(cx::bidiLevels(u8"abc 123", 0, levels, 16) == 7);
+
+        for (size_t i = 0; i < 7; ++i) {
+            STD_INSIST(levels[i] == 0);
+        }
+
+        // Hebrew paragraph: the number after the R stays EN and I2 raises it one
+        // level; the neutral between R and EN acts as R.
+        STD_INSIST(cx::bidiLevels(u8"\u05D0 123", 1, levels, 16) == 5);
+
+        static const u8 rtlNumberLevels[] = {1, 1, 2, 2, 2};
+
+        for (size_t i = 0; i < 5; ++i) {
+            STD_INSIST(levels[i] == rtlNumberLevels[i]);
+        }
+
+        // Arabic + digits: W2 turns the EN into AN (still level 2 under I2), and
+        // the Arabic letters/space resolve to level 1.
+        const StringView arabicDigits = u8"\u0633\u0644\u0627\u0645 123";
+
+        STD_INSIST(cx::bidiLevels(arabicDigits, 1, levels, 16) == 8);
+
+        static const u8 arabicLevels[] = {1, 1, 1, 1, 1, 2, 2, 2};
+
+        for (size_t i = 0; i < 8; ++i) {
+            STD_INSIST(levels[i] == arabicLevels[i]);
+        }
+
+        // Brackets resolve through N1/N2: in an RTL paragraph the pair around a
+        // Hebrew letter is RTL at level 1 (and gets mirrored by L4 later).
+        STD_INSIST(cx::bidiLevels(u8"(\u05D0)", 1, levels, 16) == 3);
+        STD_INSIST(levels[0] == 1 && levels[1] == 1 && levels[2] == 1);
+
+        // Too small a buffer: no partial write, no count.
+        STD_INSIST(cx::bidiLevels(mixed, 0, levels, 3) == 0);
+        STD_INSIST(cx::bidiLevels(mixed, 0, nullptr, 16) == 0);
+    }
+
+    STD_TEST(LineVisualOrderIsTheL2Permutation) {
+        u32 order[8] = {};
+
+        // Latin prefix + RTL run: reverse only the level-1 tail.
+        const u8 latinFirst[] = {0, 0, 0, 0, 1, 1, 1};
+
+        STD_INSIST(cx::lineVisualOrder(latinFirst, 7, order, 8) == 7);
+
+        static const u32 latinOrder[] = {0, 1, 2, 3, 6, 5, 4};
+
+        for (size_t i = 0; i < 7; ++i) {
+            STD_INSIST(order[i] == latinOrder[i]);
+        }
+
+        // RTL paragraph with an LTR run: the LTR run is reversed at level 2 and
+        // the whole line at level 1, so it ends up leftmost and in reading order.
+        const u8 rtlFirst[] = {1, 1, 1, 1, 2, 2, 2};
+
+        STD_INSIST(cx::lineVisualOrder(rtlFirst, 7, order, 8) == 7);
+
+        static const u32 rtlOrder[] = {4, 5, 6, 3, 2, 1, 0};
+
+        for (size_t i = 0; i < 7; ++i) {
+            STD_INSIST(order[i] == rtlOrder[i]);
+        }
+
+        // A line without an odd level needs no reordering.
+        const u8 evenOnly[] = {0, 0, 0, 2, 2, 2};
+
+        STD_INSIST(cx::lineVisualOrder(evenOnly, 6, order, 8) == 6);
+
+        for (size_t i = 0; i < 6; ++i) {
+            STD_INSIST(order[i] == i);
+        }
+
+        STD_INSIST(cx::lineVisualOrder(latinFirst, 7, order, 3) == 0);
+    }
+
+    STD_TEST(ReorderLineReordersLogicalRunsInPlace) {
+        cx::BidiRun runs[3] = {
+            {0, 4, 0},
+            {4, 10, 1},
+            {10, 13, 2},
+        };
+
+        STD_INSIST(cx::reorderLine(runs, 3) == 3);
+        // Level 2 reverses its own run (no-op), then level 1 reverses runs 1..2.
+        STD_INSIST(runs[0].begin == 0u && runs[0].level == 0u);
+        STD_INSIST(runs[1].begin == 10u && runs[1].level == 2u);
+        STD_INSIST(runs[2].begin == 4u && runs[2].level == 1u);
+        STD_INSIST(cx::reorderLine(nullptr, 3) == 0);
+        STD_INSIST(cx::reorderLine(runs, 0) == 0);
+    }
+
+    STD_TEST(RtlShapeKeepsABaseAndItsMarkTogether) {
+        // Hebrew alef + qamats + bet: L2 reverses the run, then the cluster's
+        // logical order is restored, so the base stays before its mark.
+        cx::Glyph glyphs[4];
+        const cx::ShapedText shaped = backend.shape(u8"\u05D0\u05B8\u05D1", style, glyphs, 4);
+
+        STD_INSIST(shaped.count == 3);
+        STD_INSIST(shaped.width == 24.0f);
+        STD_INSIST(glyphs[0].byteOffset == 4u);
+        STD_INSIST(glyphs[1].byteOffset == 0u);
+        STD_INSIST(glyphs[2].byteOffset == 2u);
+        STD_INSIST(glyphs[0].cluster == 4u);
+        STD_INSIST(glyphs[1].cluster == 0u && glyphs[2].cluster == 0u);
+    }
+
+    STD_TEST(TextAlignOffsetFollowsTheParagraphDirection) {
+        STD_INSIST(cx::textAlignOffset(cx::TextAlign::Start, cx::TextDirection::Ltr, 100.0f, 20.0f) == 0.0f);
+        STD_INSIST(cx::textAlignOffset(cx::TextAlign::Start, cx::TextDirection::Rtl, 100.0f, 20.0f) == 80.0f);
+        STD_INSIST(cx::textAlignOffset(cx::TextAlign::End, cx::TextDirection::Ltr, 100.0f, 20.0f) == 80.0f);
+        STD_INSIST(cx::textAlignOffset(cx::TextAlign::End, cx::TextDirection::Rtl, 100.0f, 20.0f) == 0.0f);
+        STD_INSIST(cx::textAlignOffset(cx::TextAlign::Center, cx::TextDirection::Ltr, 100.0f, 20.0f) == 40.0f);
+        STD_INSIST(cx::textAlignOffset(cx::TextAlign::Center, cx::TextDirection::Rtl, 100.0f, 20.0f) == 40.0f);
+        // Neutral reads like LTR, and an over-wide run yields a negative offset
+        // instead of clipping the arithmetic.
+        STD_INSIST(cx::textAlignOffset(cx::TextAlign::Start, cx::TextDirection::Neutral, 100.0f, 20.0f) == 0.0f);
+        STD_INSIST(cx::textAlignOffset(cx::TextAlign::Start, cx::TextDirection::Rtl, 10.0f, 20.0f) == -10.0f);
+    }
+}

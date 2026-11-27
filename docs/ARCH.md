@@ -58,9 +58,9 @@ everything else may depend on them, they depend on nothing in-tree.
 | `mol/action`, `mol/frame` | side effects and the frame queue | `Action`, `Frame::schedule(deadline)`, `request_frame()`, frame/action counters |
 | `mol/paint` | frozen vocabulary and the display list | `Size/Point/Rect/Color`, `Canvas`, `DrawList` (`rect`, `round`, `clip`, `text`, `image`, `toText()`), `Damage` |
 | `mol/raster` | CPU RGBA8 rasterizer | `rasterize(DrawList, Canvas, Damage?, TextBackend*)`; AA rects/rounds, clip, text via backend, opaque-rect fast paths |
-| `mol/text` | the text contract | `TextBackend` (`match`/`shape`/`rasterize`/`metrics`), deterministic `stub`, UAX#14 `breakLines`, `textDirection`, `nextClusterBoundary`/`prevClusterBoundary` |
+| `mol/text` | the text contract | `TextBackend` (`match`/`shape`/`rasterize`/`metrics`), deterministic `stub`, UAX#14 `breakLines`, UAX#9 `bidiClass`/`bidiParagraphLevel`/`bidiLevels`/`lineVisualOrder`/`reorderLine`/`mirroredCodepoint`/`bidiGlyphs`, `TextAlign`/`textAlignOffset`, `textDirection`, `nextClusterBoundary`/`prevClusterBoundary` |
 | `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend | `SdlTtfBackend`, `GlyphAtlas` keyed by (font, size, dpi), committed DejaVuSans |
-| `mol/text/pango` | native Linux shaping | `PangoTextBackend`: itemize + `pango_reorder_items`, FreeType A8 ink, bounded LRU shape/metrics cache, fixed-capacity A8 glyph raster cache (256 entries, 256 KiB arena, strict LRU) |
+| `mol/text/pango` | native Linux shaping | `PangoTextBackend`: itemize + item `analysis.level` + mol/text L2 (`lineVisualOrder`), FreeType A8 ink, bounded LRU shape/metrics cache, fixed-capacity A8 glyph raster cache (256 entries, 256 KiB arena, strict LRU) |
 | `mol/text/dwrite` | Windows shaping | `DirectWriteTextBackend`: `IDWriteTextAnalyzer`, grayscale-AA A8 masks, in-memory font file |
 | `mol/host` | window/event/present seam | `Host` (`poll`, `wait`, `present`, `present(Canvas, Damage)`, size, dpi, GL hooks), `HeadlessHost`, `SDL3Host`, `Win32Host` (+`Win32UiaProvider`, `Win32WindowGlSurface`, GDI capture) |
 | `mol/host/embed` | platform-free embedding | `EmbedHost`: caller-owned canvas, thread-safe event queue, damage present |
@@ -210,8 +210,12 @@ Pango paint no ink at all — see §14).
 Rules that hold across backends:
 
 - Glyphs are stored in **visual** order (non-decreasing `x`); `byteOffset` and
-  `cluster` stay **logical** UTF-8 byte offsets. `width == sum(advance)`, and
-  `measure() == shape().width`.
+  `cluster` stay **logical** UTF-8 byte offsets, and `level` is the UAX#9
+  embedding level the glyph was shaped at. `width == sum(advance)`, and
+  `measure() == shape().width`. `Glyph` is seven 4-byte fields (`codepoint`,
+  `byteOffset`, `cluster`, `x`, `advance`, `glyph`, `level`), so it has no
+  padding and `memcmp`/determinism checks keep meaning the same bytes; the GL
+  and render atlases key on the shaped glyph id, never on `level`.
 - `breakLines()` measures through `lineAdvance()`, never `metrics().advance`: the
   default is one nominal advance per code point (exact for the fixed-width stub),
   and `sdl_ttf` overrides it with the real per-glyph advances plus adjacent
@@ -243,9 +247,38 @@ Rules that hold across backends:
   `SdlTtfBackend(u8"")` forces the embedded bytes), and DirectWrite keeps its own
   `IDWriteFontFileLoader` over the same TTF bytes (`CX_DWRITE_FONT`).
 - Direction: `textDirection()` applies UAX#9 P2/P3 (first strong character,
-  `Neutral` when there is none), Pango sets the paragraph level from it and
-  reorders mixed runs visually; `String` aligns RTL values to the inner right
-  edge. Caret, Delete and Backspace move by editing cluster, never by byte.
+  `Neutral` when there is none) and `bidiParagraphLevel()` turns the same answer
+  into the paragraph embedding level (1 for RTL, 0 otherwise). Caret, Delete and
+  Backspace move by editing cluster, never by byte.
+- Bidi: `bidiLevels()` resolves P2/P3, W1–W7, N1/N2, I1/I2 and L1 into one level
+  per code point in caller-owned storage, and `lineVisualOrder()`/`reorderLine()`
+  apply L2 to the **whole line**, so a mixed line is one permutation instead of
+  per-run mirrors (`BidiRun`, `lineVisualOrder(order[visual] = logical)`).
+  Everything is deterministic and allocation-free. Pango takes `analysis.level`
+  from each `PangoItem`, reorders items with the same L2 and stamps
+  `Glyph::level`; the backends without a shaper (stub, `sdl_ttf`) call
+  `bidiGlyphs()`, which computes levels, reorders whole clusters and restores a
+  cluster's internal logical order. Explicit embedding/override/isolate
+  controls and the N0 bracket-pair rule are not applied: formatting controls are
+  boundary neutrals and brackets resolve through N1/N2.
+- L4 mirroring: `mirroredCodepoint()` is the compact `Bidi_Mirroring_Glyph`
+  table (brackets, quotes and the frequent math signs, ~130 pairs) applied only
+  at odd levels. Pango mirrors through the shaped glyph id while the logical
+  `codepoint`/`byteOffset` stay untouched, so existing ink and cache tests keep
+  their meaning; `stub`/`sdl_ttf` replace the codepoint before rasterizing,
+  which is how a backend without a shaper draws `(` as `)` after an RTL run.
+- Alignment: `TextAlign{Start, End, Center}` with `textAlignOffset()` is a brick
+  property (`Align` on `Label`, `Button`, `Page` and `String`). `Start`/`End`
+  follow the brick's own paragraph direction, so an RTL label with the default
+  `Start` paints at the right edge; `Button` defaults to `Center` (the M1 look)
+  and the other bricks to `Start`. The offset may be negative for an overlong
+  run; the caller clips.
+- The `String` caret and selection come from the shaped glyph geometry
+  (`glyph.x` plus `glyph.level`, a cluster's right edge at an odd level and left
+  edge at an even one) rather than from `measure(prefix)`, so a mixed logical
+  prefix whose visual span differs still places highlight and caret on the same
+  visual boundary. A run that does not fit the fixed caret scratch falls back to
+  the historical prefix-width mapping.
 - Line breaking is inherited by every backend (`TextBackend::breakLines`) and is
   the pairwise subset of UAX#14: opportunity after a space, ZWSP and hyphen,
   glue on both sides of NBSP/WJ, no break before a closer or after an opener, no

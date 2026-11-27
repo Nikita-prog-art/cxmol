@@ -48,6 +48,106 @@ namespace cx {
 
     TextDirection textDirection(stl::StringView text) noexcept;
 
+    // Paragraph-relative horizontal alignment of a text run inside a box.
+    //
+    // `Start` is the paragraph's reading start: the left edge for an LTR (or
+    // neutral) paragraph and the right edge for an RTL one. `End` is the
+    // opposite edge, so on an RTL paragraph `End` is the left edge. `Center` is
+    // direction independent. The value is a brick property (Label, Button,
+    // Page, String) and the brick resolves it with the direction of its own
+    // text, so an RTL label with the default `Start` paints at the right edge.
+    enum class TextAlign : u8 {
+        Start = 0,
+        End,
+        Center,
+    };
+
+    // Horizontal offset of a run of `runWidth` inside a `boxWidth` box for
+    // `align` and a paragraph of `direction`; add the box's left edge to get
+    // the run origin. `Neutral` reads like LTR. The offset may be negative when
+    // the run is wider than the box (the caller clips, exactly as before).
+    f32 textAlignOffset(TextAlign align, TextDirection direction, f32 boxWidth, f32 runWidth) noexcept;
+
+    // ---- UAX#9 bidi for one line -------------------------------------------
+    //
+    // mol/text implements the line part of the Unicode bidirectional algorithm
+    // that mixed Hebrew/Arabic/Latin UI text needs: P2/P3 (paragraph level from
+    // the first strong character, `textDirection`), W1-W7 (weak types, numbers
+    // and the AL/L rule), N1/N2 (neutral resolution, with EN/AN acting as R),
+    // I1/I2 (implicit levels) and L1/L2 (line levels and visual reordering).
+    // Explicit embedding/override/isolate controls (LRE/RLE/PDF/LRI/RLI/FSI/
+    // PDI) and the N0 bracket-pair rule are not applied: formatting controls
+    // are treated as boundary neutrals and brackets resolve through N1/N2,
+    // which is what Pango/FriBidi do for the bracket cases this toolkit paints.
+    // Bidi_Mirroring is applied separately as L4 by the backends without their
+    // own shaper (see bidiGlyphs).
+    //
+    // Every function is deterministic, allocation-free and takes caller-owned
+    // storage. Levels are UAX#9 embedding levels; an odd level is RTL.
+
+    // The UAX#9 bidirectional class of a code point. The table is compact and
+    // range-based, like the direction tables; it covers the strong scripts,
+    // European/Arabic numbers, separators, combining marks, whitespace and the
+    // boundary neutrals, which is the subset the rules above consume. It is not
+    // the complete Unicode Bidi_Class table: unlisted letter blocks fall back to
+    // directionOf()'s LTR/RTL block classification and everything else is ON.
+    enum class BidiClass : u8 {
+        L = 0,
+        R,
+        AL,
+        EN,
+        ES,
+        ET,
+        AN,
+        CS,
+        NSM,
+        BN,
+        B,
+        S,
+        WS,
+        ON,
+    };
+
+    BidiClass bidiClass(u32 codepoint) noexcept;
+
+    // P2/P3 as an embedding level: 1 for an RTL paragraph (a strong R/AL
+    // character first), 0 otherwise. Neutral text (digits, punctuation, spaces)
+    // gets the historical LTR default, like textDirection().
+    u8 bidiParagraphLevel(stl::StringView text) noexcept;
+
+    // Resolves one level per code point of `text` in logical order and writes
+    // them to `levels[0..count)`. `baseLevel` is 0 or 1 (bidiParagraphLevel()).
+    // Returns the number of code points; returns 0 and writes nothing when
+    // `levels` is null or `capacity` is smaller than the code point count.
+    // `levels` doubles as the rule scratch, so no other storage is needed.
+    size_t bidiLevels(stl::StringView text, u8 baseLevel, u8* levels, size_t capacity) noexcept;
+
+    // A logical byte span with one embedding level: the unit of L2. Pango
+    // itemizes a line into such runs (its PangoItem offsets and levels), and a
+    // caller with per-code-point levels can build one run per code point.
+    struct BidiRun {
+        u32 begin;
+        u32 end;
+        u8 level;
+    };
+
+    // L2 over per-unit levels: `order[visual] = logical index` for the `count`
+    // units, reversing level runs from the highest level down to the lowest odd
+    // level. `order` is caller-owned; returns `count`, or 0 when the arguments
+    // are invalid or `capacity < count`. Deterministic and allocation-free.
+    size_t lineVisualOrder(const u8* levels, size_t count, u32* order, size_t capacity) noexcept;
+
+    // L2 over logical runs: reorders `runs[0..count)` in place into visual
+    // order using each run's level. Deterministic and allocation-free. Returns
+    // `count` (0 for an empty or null array).
+    size_t reorderLine(BidiRun* runs, size_t count) noexcept;
+
+    // L4: the Unicode Bidi_Mirroring_Glyph of `codepoint`, or `codepoint`
+    // itself when the character has no mirror. The table is the compact common
+    // punctuation subset (brackets, quotes and the frequent math signs), not
+    // the whole BidiMirroring.txt.
+    u32 mirroredCodepoint(u32 codepoint) noexcept;
+
     // Byte offset of the editing cluster boundary after `offset`: one decoded
     // code point plus any following extending code points (combining marks,
     // ZWJ, variation selectors), because a caret must never split a grapheme
@@ -67,8 +167,8 @@ namespace cx {
     inline constexpr u32 noGlyphId = 0xFFFFFFFFu;
 
     // One shaped glyph. The stub has one glyph per decoded code point, hence one
-    // cluster per glyph and `cluster == index`. Byte offsets are u32, so a single
-    // run must stay below 4 GiB.
+    // entry per code point and `cluster == index` for LTR text. Byte offsets are
+    // u32, so a single run must stay below 4 GiB.
     //
     // `glyph` is the shaped identity: the font's own glyph index, which is what a
     // shaping engine produces for a joined form, a ligature or a composed mark.
@@ -79,10 +179,10 @@ namespace cx {
     // back to the code point, which keeps the stub and sdl_ttf behaviour exactly
     // as it was.
     //
-    // The field is last and defaulted so a pre-B4 five-field aggregate
-    // initializer (`Glyph{codepoint, byteOffset, cluster, x, advance}`) keeps its
-    // meaning and gets `noGlyphId` for free; a shaper must stamp the id
-    // explicitly.
+    // `glyph` and `level` are last and defaulted so a pre-B4 five-field
+    // aggregate initializer (`Glyph{codepoint, byteOffset, cluster, x, advance}`)
+    // keeps its meaning and gets `noGlyphId` and level 0 for free; a shaper must
+    // stamp the id explicitly.
     struct Glyph {
         u32 codepoint;         // decoded code point; a malformed byte maps to itself
         u32 byteOffset;        // offset of the glyph's first byte in the shaped text
@@ -90,6 +190,12 @@ namespace cx {
         f32 x;                 // glyph origin relative to the run origin, px
         f32 advance;           // pen advance, px (8 in the stub)
         u32 glyph = noGlyphId; // shaped glyph id, or noGlyphId (see above)
+        // UAX#9 embedding level this glyph was shaped at (B6). Odd is RTL. The
+        // shaped run is in visual order, so the level is what caret placement
+        // and mirroring tests read: it is the shaper's own item level for Pango
+        // and the resolved level for the backends without a shaper. Zero for a
+        // backend that does not run bidi (DirectWrite today).
+        u32 level = 0;
     };
 
     // A shaped run. Non-owning: `glyphs` points into the caller's storage passed
@@ -106,6 +212,18 @@ namespace cx {
         size_t clusters;
         bool truncated;
     };
+
+    // Applies the line algorithm and L4 to a logical run in place: `glyphs`
+    // holds one entry per code point in logical order (`codepoint`,
+    // `byteOffset`, `cluster` already set), `baseLevel` comes from
+    // bidiParagraphLevel(). On return every glyph carries its resolved
+    // `level`, the array is in visual order, `x` is the cumulative pen position
+    // in that order, and a codepoint at an odd level with a mirror is replaced
+    // by its mirrored codepoint. Clusters (equal `cluster`) keep their internal
+    // logical order, so a base and its marks stay together. Used by the
+    // backends without a shaper (stub, sdl_ttf); Pango takes its levels from
+    // itemize and only needs lineVisualOrder/reorderLine. Allocation-free.
+    void bidiGlyphs(Glyph* glyphs, size_t count, u8 baseLevel) noexcept;
 
     // A laid-out line as byte offsets into the source text: [begin, end).
     // Delimiter spaces at a line break belong to neither line; spaces inside a
@@ -158,10 +276,13 @@ namespace cx {
         //
         // A backend with a shaper stamps Glyph::glyph with the font's glyph id;
         // glyphs stay in visual order and `byteOffset`/`cluster` stay logical, so
-        // an RTL run and a ligature keep their source offsets. A ligature, a
-        // joined lam-alef pair or a composed mark yields fewer glyphs than code
-        // points at the same width; `clusters` remains the whole-run glyph slot
-        // count a caller may need.
+        // an RTL run and a ligature keep their source offsets. Glyph::level is
+        // the UAX#9 embedding level of the glyph: Pango takes it from its item
+        // levels, and the backends without a shaper resolve it with bidiGlyphs()
+        // (which also reorders and mirrors them). A backend that does not run
+        // bidi leaves 0. A ligature, a joined lam-alef pair or a composed mark
+        // yields fewer glyphs than code points at the same width; `clusters`
+        // remains the whole-run glyph slot count a caller may need.
         virtual ShapedText shape(stl::StringView text, TextStyle style, Glyph* glyphs = nullptr, size_t capacity = 0) const noexcept = 0;
 
         // Writes an A8 coverage mask for `shaped` at `origin`: one byte per

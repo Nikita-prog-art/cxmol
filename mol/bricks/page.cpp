@@ -8,6 +8,7 @@ namespace cx {
     Page::Page() noexcept {
         setPadding(bricksTheme().padding);
         setGap(bricksTheme().gap);
+        setAlign(TextAlign::Start);
     }
 
     Page::~Page() = default;
@@ -83,8 +84,11 @@ namespace cx {
 
         const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
         const Rect box = contentBounds();
+        const StringView title = Title();
+        const f32 titleWidth = bricksTextBackend().measure(title, theme.textStyle);
+        const f32 originX = box.x + textAlignOffset(Align(), textDirection(title), box.w, titleWidth);
 
-        out.text(Point{box.x, box.y + metrics.ascent}, Title(), theme.text);
+        out.text(Point{originX, box.y + metrics.ascent}, title, theme.text);
     }
 
     char const* Page::viewKind() const noexcept {
