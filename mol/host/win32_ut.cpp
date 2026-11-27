@@ -1654,6 +1654,71 @@ STD_TEST_SUITE(HostWin32Uia) {
 
         STD_INSIST(enabled == FALSE);
 
+        // The text field is the second enabled source: a disabled String reads
+        // IsEnabled=false and IsKeyboardFocusable=false, the ValuePattern
+        // refuses the write, and the element stays in the tree with its value.
+        const LONG enabledBeforeEdit = recorder->enabledEvents;
+
+        scene.draft.setDisabled(true);
+        host.publishUia(scene.page);
+        STD_INSIST(waitForUia([&recorder, enabledBeforeEdit] { return recorder->enabledEvents > enabledBeforeEdit; }));
+
+        IUIAutomationElementArray* disabledTree = nullptr;
+
+        STD_INSIST(root->FindAll(TreeScope_Subtree, all, &disabledTree) == S_OK);
+
+        IUIAutomationElement* disabledEdit = findElement(disabledTree, L"what needs doing?", UIA_EditControlTypeId);
+
+        STD_INSIST(disabledEdit != nullptr);
+        disabledTree->Release();
+
+        BOOL editEnabled = TRUE;
+
+        STD_INSIST(disabledEdit->get_CurrentIsEnabled(&editEnabled) == S_OK);
+        STD_INSIST(editEnabled == FALSE);
+        STD_INSIST(disabledEdit->get_CurrentIsKeyboardFocusable(&editEnabled) == S_OK);
+        STD_INSIST(editEnabled == FALSE);
+
+        IUnknown* disabledValueUnknown = nullptr;
+
+        STD_INSIST(disabledEdit->GetCurrentPattern(UIA_ValuePatternId, &disabledValueUnknown) == S_OK);
+        STD_INSIST(disabledValueUnknown != nullptr);
+
+        IUIAutomationValuePattern* disabledValue = nullptr;
+
+        STD_INSIST(disabledValueUnknown->QueryInterface(IID_IUIAutomationValuePattern, (void**)&disabledValue) == S_OK);
+
+        BSTR nope = SysAllocString(L"nope");
+
+        STD_INSIST(nope != nullptr);
+        STD_INSIST(disabledValue->SetValue(nope) != S_OK);
+        SysFreeString(nope);
+        disabledValue->Release();
+        disabledValueUnknown->Release();
+        disabledEdit->Release();
+
+        // Re-enabling restores IsEnabled and the writable path.
+        const LONG enabledAfterEdit = recorder->enabledEvents;
+
+        scene.draft.setDisabled(false);
+        host.publishUia(scene.page);
+        STD_INSIST(waitForUia([&recorder, enabledAfterEdit] { return recorder->enabledEvents > enabledAfterEdit; }));
+
+        IUIAutomationElementArray* restoredTree = nullptr;
+
+        STD_INSIST(root->FindAll(TreeScope_Subtree, all, &restoredTree) == S_OK);
+
+        IUIAutomationElement* restoredEdit = findElement(restoredTree, L"what needs doing?", UIA_EditControlTypeId);
+
+        STD_INSIST(restoredEdit != nullptr);
+        restoredTree->Release();
+
+        BOOL restoredEnabled = FALSE;
+
+        STD_INSIST(restoredEdit->get_CurrentIsEnabled(&restoredEnabled) == S_OK);
+        STD_INSIST(restoredEnabled == TRUE);
+        restoredEdit->Release();
+
         printf(
             "win32uia: events live=1 focus=%ld name=%ld value=%ld enabled=%ld structure=%ld\n",
             (long)recorder->focusEvents,
