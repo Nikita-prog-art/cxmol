@@ -60,7 +60,7 @@ everything else may depend on them, they depend on nothing in-tree.
 | `mol/raster` | CPU RGBA8 rasterizer | `rasterize(DrawList, Canvas, Damage?, TextBackend*)`; AA rects/rounds, clip, text via backend, opaque-rect fast paths |
 | `mol/text` | the text contract | `TextBackend` (`match`/`shape`/`rasterize`/`metrics`), deterministic `stub`, UAX#14 `breakLines`, `textDirection`, `nextClusterBoundary`/`prevClusterBoundary` |
 | `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend | `SdlTtfBackend`, `GlyphAtlas` keyed by (font, size, dpi), committed DejaVuSans |
-| `mol/text/pango` | native Linux shaping | `PangoTextBackend`: itemize + `pango_reorder_items`, FreeType A8 ink, bounded LRU shape/metrics cache |
+| `mol/text/pango` | native Linux shaping | `PangoTextBackend`: itemize + `pango_reorder_items`, FreeType A8 ink, bounded LRU shape/metrics cache, fixed-capacity A8 glyph raster cache (256 entries, 256 KiB arena, strict LRU) |
 | `mol/text/dwrite` | Windows shaping | `DirectWriteTextBackend`: `IDWriteTextAnalyzer`, grayscale-AA A8 masks, in-memory font file |
 | `mol/host` | window/event/present seam | `Host` (`poll`, `wait`, `present`, `present(Canvas, Damage)`, size, dpi, GL hooks), `HeadlessHost`, `SDL3Host`, `Win32Host` (+`Win32UiaProvider`, `Win32WindowGlSurface`, GDI capture) |
 | `mol/host/embed` | platform-free embedding | `EmbedHost`: caller-owned canvas, thread-safe event queue, damage present |
@@ -204,7 +204,7 @@ Pango paint no ink at all — see §14).
 | --- | --- | --- | --- |
 | `stub` | always | one 8 px box per code point | deterministic 1-bit |
 | `sdl_ttf` | Linux/any with SDL3_ttf | FreeType | blended A8, glyph atlas |
-| `pango` | Linux | Pango itemize + reorder + shape | FreeType A8, 64-entry LRU shape cache |
+| `pango` | Linux | Pango itemize + reorder + shape | FreeType A8 with a 256-entry / 256 KiB strict-LRU raster cache, 64-entry LRU shape cache |
 | `dwrite` | Windows | `IDWriteTextAnalyzer` | DirectWrite grayscale-AA A8 |
 
 Rules that hold across backends:
@@ -448,7 +448,7 @@ stdwin) and fails on the first red test.
 
 | Gate | Command | Proves |
 | --- | --- | --- |
-| native | `JOBS=8 ./dev/build.sh` | build + full suite, **443** tests, 0 ERR |
+| native | `JOBS=8 ./dev/build.sh` | build + full suite, **467** tests, 0 ERR |
 | acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--bench4k`, `--gl-idle`; AT-SPI line |
 | windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **415** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL; fails unless `sdl3: windows compiled=0 uia=win32-only` is still the honest B3 line |
 | live | `./dev/live.sh` | one interactive session per platform on a real display: a visible Wayland SDL3 window through `GlRenderer` (frames, swaps, non-blank GL back buffer, BMP→PNG under `.tmp/`) plus idle CPU sampled from `/proc/<pid>/stat` (1 s settle, then 3 s; 0.00 % on WSLg/llvmpipe), and Win32+GL through WSL interop in the Console session (`--win32-idle --gl` counters, back-buffer `--win32-shot --gl` BMP→PNG); honestly SKIPs without a Wayland socket or interop |

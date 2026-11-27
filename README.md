@@ -103,7 +103,7 @@ retries a loaded run.
 | `mol/a11y` | typed mirror (`dumpA11yTree`), snapshot, platform-free event diff and AT-SPI cache items, live AT-SPI2 provider (`atspi`, libdbus) with value/focus/action writes, cache (`Cache.GetItems`, Add/Remove) and events |
 | `mol/host/embed` | `EmbedHost` for Qt/GTK-style embedding: caller canvas, thread-safe event queue, damage present |
 | `mol/host/qt6`, `mol/host/gtk4` | QWidget / GtkDrawingArea adapters on `EmbedHost`; compiled only when the toolkit is found |
-| `mol/text/pango` | native shaping: Pango itemize/reorder/shape over a FreeType font map, A8 rasterization, 512-byte-key LRU shape/metrics cache |
+| `mol/text/pango` | native shaping: Pango itemize/reorder/shape over a FreeType font map, A8 rasterization with a fixed-capacity glyph raster cache, 512-byte-key LRU shape/metrics cache |
 | `mol/view` inspector | `dumpViewTree`/`viewKind`/`dumpProps` runtime mirror of the arranged tree |
 | `mol/paint/damage` | bounded dirty-rect list, pixel snapping, partial present and raster scissoring |
 | `mol/time` | frozen shared monotonic clock (`nowUs`, `foreverUs`, `noWaitUs`) |
