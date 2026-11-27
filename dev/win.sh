@@ -105,6 +105,26 @@ else
     say "built $stdwin_lib"
 fi
 
+# Vulkan headers for the cross build: nixpkgs ships them header-only, so the
+# Windows binary can use the real struct layouts instead of compiling mol/vk out.
+# An inherited CX_VK_INCLUDE wins (a caller may point at a local SDK); a missing
+# one is not an error, it just leaves the backend on its honest SKIP path.
+vk_include=${CX_VK_INCLUDE:-}
+
+if [ -z "$vk_include" ] && command -v nix-build >/dev/null 2>&1; then
+    vk_root=$(nix-build '<nixpkgs>' -A vulkan-headers --no-out-link 2>/dev/null || true)
+
+    if [ -n "$vk_root" ] && [ -f "$vk_root/include/vulkan/vulkan_core.h" ]; then
+        vk_include=$vk_root/include
+    fi
+fi
+
+if [ -n "$vk_include" ]; then
+    say "vulkan headers: $vk_include"
+else
+    say "vulkan headers: none found; mol/vk compiles to its SKIP path"
+fi
+
 say "step 2/3: cross-building $target into $build_dir ($jobs jobs)"
 targets=$(./build --target "$target" -B "$build_dir" --list) || die "target list failed"
 printf '%s\n' "$targets" | grep -qx test || die "target list does not contain 'test'"
@@ -121,6 +141,7 @@ nix-shell -p "$nix_clang" --run "
     cd '$root'
     CC='$cc' CXX='$cxx' AR='$ar' \
     CX_STDWIN_LIB='$root/$stdwin_lib' \
+    CX_VK_INCLUDE='$vk_include' \
         ./build --target '$target' -B '$build_dir' -j '$jobs'
 " || die "Windows cross build failed"
 
@@ -263,6 +284,19 @@ if [ -x "./$build_dir/app/todo.exe" ]; then
         die "todo.exe --compare failed (CPU vs win32+gl pixels)"
     fi
     say "todo.exe: $compare"
+
+    # Vulkan on the Windows driver, when one is installed: the same comparison
+    # the Linux accept gate runs on lavapipe, but here the ICD is the vendor's
+    # (Intel Iris Xe reports Vulkan 1.4). No ICD is an honest SKIP, not a
+    # failure, so this check never turns a machine without Vulkan red.
+    if ! vk_compare=$("./$build_dir/app/todo.exe" --compare --vk 2>&1); then
+        die "todo.exe --compare --vk failed (CPU vs Vulkan pixels)"
+    fi
+    case "$vk_compare" in
+        *"todo compare ok renderer=cpu,vk"*) say "todo.exe: $vk_compare" ;;
+        *SKIP*) say "todo.exe: $vk_compare (no Vulkan ICD; the Windows driver runs nothing here)" ;;
+        *) die "todo.exe --compare --vk printed neither a comparison nor a SKIP: $vk_compare" ;;
+    esac
 
     if ! bench4k=$("./$build_dir/app/todo.exe" --bench4k); then
         die "todo.exe --bench4k failed (4K renderer gate)"
