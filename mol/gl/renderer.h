@@ -7,6 +7,14 @@
 #include <std/sys/types.h>
 
 namespace cx::gl {
+    // True when `backend` reports a different line box for `defaultTextStyle()`
+    // at `scale` than at 1.0 — i.e. its masks and metrics follow
+    // TextStyle::size, so a display density can be honoured by re-rasterizing
+    // instead of magnifying the logical mask. Unit scale measures the same style
+    // twice and answers false; callers that special-case it (the comparison at
+    // 1.0) do not need to ask.
+    bool scalesWithStyleSize(cx::TextBackend const& backend, f32 scale) noexcept;
+
     // One-shader GPU renderer for the DrawList display list.
     //
     // Rectangles and rounded rectangles are drawn with a signed-distance field
@@ -15,6 +23,16 @@ namespace cx::gl {
     // whole list is batched into one interleaved vertex buffer. Per-command
     // clips become scissor groups, damage rects further restrict the scissor, so
     // a partial redraw never touches the pixels outside the damage.
+    //
+    // The glyph atlas is keyed by (text backend, style size x content scale,
+    // code point): after a DPI change a glyph is re-rasterized at the new
+    // physical size instead of magnifying the old mask, which is what keeps GL
+    // text as sharp as the CPU path at 125 % and above. A backend whose
+    // TextStyle metrics do not grow with the style size (the deterministic
+    // stub, which is documented to ignore `TextStyle::size`) keeps its logical
+    // mask and is magnified by the viewport, because re-shaping it at a larger
+    // size would not produce a larger glyph — only shrink the glyph relative to
+    // the logical line box.
     //
     // The renderer never allocates after the first frames (buffers and the atlas
     // grow to their high-water mark), never calls the GL API through a null
@@ -39,6 +57,8 @@ namespace cx::gl {
         // and lets the viewport/scissor cover the physical extent, so the scene
         // is laid out in points and rasterized at the display's real density.
         // Default 1.0 (offscreen FBOs). Invalid/negative values reset to 1.
+        // Changing the scale invalidates the cached glyph size, so the next
+        // frame re-rasterizes the atlas at the new density (see above).
         void setContentScale(f32 scale) noexcept;
         f32 contentScale() const noexcept;
 
@@ -52,12 +72,18 @@ namespace cx::gl {
         i32 width() const noexcept;
         i32 height() const noexcept;
 
-        // Diagnostics for tests.
+        // Diagnostics for tests. `atlasGlyphs` is the number of live cache
+        // entries (uploads); `atlasSize` the atlas dimension; the two
+        // `atlasGlyph*` accessors the physical pixel extent of the mask cached
+        // for `codepoint` at the current text backend and content scale (0 when
+        // that glyph is not cached).
         u32 drawCalls() const noexcept;
         u32 vertexCount() const noexcept;
         u32 vertexCapacity() const noexcept;
         u32 atlasGlyphs() const noexcept;
         u32 atlasSize() const noexcept;
+        i32 atlasGlyphWidth(u32 codepoint) const noexcept;
+        i32 atlasGlyphHeight(u32 codepoint) const noexcept;
 
     private:
         struct Impl;
