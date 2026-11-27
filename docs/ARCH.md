@@ -209,8 +209,10 @@ Rules that hold across backends:
   `framebuffer()` (0 = window), `present(Rect)`, `swap()`. Implementations:
   EGL surfaceless + FBO (tests), SDL3 window, Win32 windowed WGL.
 - **Damage** (`mol/paint/damage.h`): up to 8 disjoint rects, touching or
-  overlapping rects unite, a ninth collapses into `bounds()` and bumps
-  `overflow()`. `ViewRoot` records damage on `invalidate()` and reports
+  overlapping rects unite. A rect that does not fit merges the stored pair whose
+  bounding union adds the least area and bumps `overflow()`, so a deep edit storm
+  stays local instead of collapsing into `bounds()`; every added rect remains
+  covered. `ViewRoot` records damage on `invalidate()` and reports
   `drawnNodes()`/`skippedNodes()`; `rasterize(..., Damage)` and
   `Host::present(Canvas, Damage)` touch only damaged pixels; the GL path sets
   scissor per damage rect.
