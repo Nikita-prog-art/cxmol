@@ -43,6 +43,9 @@ be mixed at runtime).
 ./todo --bench          # 10k rows, 2560x1440, prints p50/p95 and verifies p95 <= 4.5 ms
 ./todo --bench4k        # 3840x2160, per renderer (cpu, gl): p95 <= 16.6 ms
 ./todo --compare        # same scene through CPU and GL, pixel comparison (cpu vs gl)
+./todo --compare --scale=1.25   # the same comparison at a display density (1.25, 1.5, 2.0):
+                                # both renderers rasterize at the physical size, so a
+                                # magnified instead of re-rasterized GL glyph atlas shows up
 ./todo --inspector      # deterministic view-tree dump (kinds, bounds, flags, props)
 ./todo --theme=dark     # typed theme tokens, same layout
 ./todo --text=ttf|pango|dwrite|stub   # text backend (dwrite is Windows-only)
@@ -82,7 +85,7 @@ retries a loaded run.
 | `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend, antialiased A8 glyph atlas, committed DejaVuSans font |
 | `mol/text/dwrite` | Windows DirectWrite backend: analyzer shaping, line metrics, grayscale-AA A8 masks, committed TTF through a custom `IDWriteFontFileLoader` |
 | `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`, windowed WGL `GlSurface`, UIA provider, GDI `captureClientArea`, `readGlPixels`), WGL offscreen surface |
-| `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer, R8 glyph atlas, scissor-based damage, `setContentScale` |
+| `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer, R8 glyph atlas keyed by (backend, code point, style size × content scale), scissor-based damage, `setContentScale` |
 | `mol/a11y` | typed mirror (`dumpA11yTree`), snapshot, platform-free event diff, live AT-SPI2 provider (`atspi`, libdbus) with value/focus/action writes and events |
 | `mol/host/embed` | `EmbedHost` for Qt/GTK-style embedding: caller canvas, thread-safe event queue, damage present |
 | `mol/host/qt6`, `mol/host/gtk4` | QWidget / GtkDrawingArea adapters on `EmbedHost`; compiled only when the toolkit is found |

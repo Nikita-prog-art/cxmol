@@ -184,7 +184,9 @@ Rules that hold across backends:
   `cluster` stay **logical** UTF-8 byte offsets. `width == sum(advance)`, and
   `measure() == shape().width`.
 - `rasterize()` carries no style, so it uses the em size stamped by the last
-  `shape()` (the pairing rule).
+  `shape()` (the pairing rule). The GL glyph atlas relies on it: it shapes each
+  code point at `style.size * contentScale` and rasterizes at that em, so a DPI
+  change re-rasterizes the mask instead of magnifying a logical one (§9).
 - Deterministic for the same font bytes; the committed DejaVuSans is loaded from
   its compile-time path (`CX_FONT_PATH` / `CX_DWRITE_FONT` override).
 - Direction: `textDirection()` applies UAX#9 P2/P3 (first strong character,
@@ -202,9 +204,15 @@ Rules that hold across backends:
 - **GPU** (`mol/gl`): no GL headers anywhere — `gl_api.h` declares its own types
   and resolves entry points through `getProcAddress`. One shader (SDF fills +
   rounded rects + textured text quads), one VBO/EBO, batches flushed on
-  texture/scissor change, R8 glyph atlas keyed per code point,
-  `setContentScale()` for DPI so the scene stays in logical points while the
-  viewport/scissor use physical pixels.
+  texture/scissor change, R8 glyph atlas keyed by (text backend, code point,
+  style size × content scale), `setContentScale()` for DPI so the scene stays in
+  logical points while the viewport/scissor use physical pixels. A scale change
+  is a cache miss, so glyphs are rasterized at the physical em (`style.size *
+  contentScale`) and their quads are placed on the physical pixel grid, not
+  magnified. A backend whose metrics do not grow with `TextStyle::size` (the
+  stub, by contract) keeps its logical mask and is magnified — re-shaping it
+  would not produce a larger glyph. `GlRenderer::atlasGlyphs()` and
+  `atlasGlyphWidth/Height()` expose the cache for the key tests.
 - `GlSurface` is what a host lends the renderer: `makeCurrent`, `width/height`,
   `framebuffer()` (0 = window), `present(Rect)`, `swap()`. Implementations:
   EGL surfaceless + FBO (tests), SDL3 window, Win32 windowed WGL.
@@ -301,7 +309,7 @@ by building stdwin) and fails on the first red test.
 | Gate | Command | Proves |
 | --- | --- | --- |
 | native | `JOBS=8 ./dev/build.sh` | build + full suite, **354** tests, 0 ERR |
-| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--bench4k`, `--gl-idle`; AT-SPI line |
+| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--bench4k`, `--gl-idle`; AT-SPI line |
 | windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **333** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
@@ -309,7 +317,8 @@ by building stdwin) and fails on the first red test.
 
 Budgets: CPU 1440p scroll p95 ≤ 4500 µs (p50 ≈ 2.5 ms); 4K p95 ≤ 16 600 µs
 per renderer, 25 000 µs for the software rasterizer (llvmpipe); CPU-vs-GL
-`mean_abs_diff ≤ 4/255` and `diff_fraction(>32) ≤ 3 %`.
+`mean_abs_diff ≤ 4/255` and `diff_fraction(>32) ≤ 3 %` — at unit scale and at
+the display densities the acceptance gate runs (`--compare --scale=1.25|1.5|2.0`).
 
 ## 14. Invariants and how they are enforced
 
