@@ -214,11 +214,16 @@ namespace cx {
     // Title and initial logical size of the window. The title is only read
     // while the host is constructed (SDL copies it), so it need not outlive the
     // call. `dpiScale` is a hint for the headless host; a real window reports
-    // the display's scale.
+    // the display's scale. `gl` asks a window backend for a window its own GL
+    // context can render into (SDL3: SDL_WINDOW_OPENGL); the offscreen SDL
+    // driver accepts a plain window, a real Wayland/X11 display does not, which
+    // is why an interactive GL window must be requested at construction time.
+    // Hosts without a GL window ignore it.
     struct HostConfig {
         stl::StringView title = u8"cxmol";
         Size size{1024.0f, 768.0f};
         f32 dpiScale = 1.0f;
+        bool gl = false;
     };
 
     // Window/event/present surface shared by every backend. One instance is one
