@@ -25,14 +25,17 @@ namespace cx::gl {
     // a partial redraw never touches the pixels outside the damage.
     //
     // The glyph atlas is keyed by (text backend, style size x content scale,
-    // code point): after a DPI change a glyph is re-rasterized at the new
-    // physical size instead of magnifying the old mask, which is what keeps GL
-    // text as sharp as the CPU path at 125 % and above. A backend whose
-    // TextStyle metrics do not grow with the style size (the deterministic
-    // stub, which is documented to ignore `TextStyle::size`) keeps its logical
-    // mask and is magnified by the viewport, because re-shaping it at a larger
-    // size would not produce a larger glyph — only shrink the glyph relative to
-    // the logical line box.
+    // shaped glyph id) — by code point when the backend stamps no id (the stub
+    // and sdl_ttf). Keying on the shaped id is what paints joined Arabic forms,
+    // ligatures and RTL runs with the same ink as the CPU, because the mask and
+    // the quad both come from the shaped run (`glyph.x` and the advance). After
+    // a DPI change a glyph is re-rasterized at the new physical size instead of
+    // magnifying the old mask, which is what keeps GL text as sharp as the CPU
+    // path at 125 % and above. A backend whose TextStyle metrics do not grow
+    // with the style size (the deterministic stub, which is documented to ignore
+    // `TextStyle::size`) keeps its logical mask and is magnified by the
+    // viewport, because re-shaping it at a larger size would not produce a
+    // larger glyph — only shrink the glyph relative to the logical line box.
     //
     // The renderer never allocates after the first frames (buffers and the atlas
     // grow to their high-water mark), never calls the GL API through a null
@@ -76,7 +79,9 @@ namespace cx::gl {
         // entries (uploads); `atlasSize` the atlas dimension; the two
         // `atlasGlyph*` accessors the physical pixel extent of the mask cached
         // for `codepoint` at the current text backend and content scale (0 when
-        // that glyph is not cached).
+        // that codepoint is not cached — a shaped glyph lives under its glyph
+        // id instead). `atlasShapedGlyph*` answer the same question for a
+        // shaped glyph id.
         u32 drawCalls() const noexcept;
         u32 vertexCount() const noexcept;
         u32 vertexCapacity() const noexcept;
@@ -84,9 +89,14 @@ namespace cx::gl {
         u32 atlasSize() const noexcept;
         i32 atlasGlyphWidth(u32 codepoint) const noexcept;
         i32 atlasGlyphHeight(u32 codepoint) const noexcept;
+        i32 atlasShapedGlyphWidth(u32 glyphId) const noexcept;
+        i32 atlasShapedGlyphHeight(u32 glyphId) const noexcept;
 
     private:
         struct Impl;
+
+        i32 atlasExtent(u32 content, u32 kind, bool width) const noexcept;
+
         Impl* impl_;
     };
 }
