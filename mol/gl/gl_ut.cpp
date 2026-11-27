@@ -146,6 +146,124 @@ namespace {
         return (static_cast<u32>(color.r) << 16) | (static_cast<u32>(color.g) << 8) | static_cast<u32>(color.b);
     }
 
+    // A deterministic shaper stand-in for the B13 atlas-key tests. It stamps
+    // glyph ids that are deliberately unrelated to code points, collapses "fi"
+    // and the Arabic lam-alef pair into one glyph, and can report two different
+    // ids for one code point — the only B4 property the renderer may rely on.
+    // Unlike real shaping it needs no font, so the key tests are exact on every
+    // host.
+    class ShapedTestBackend final: public cx::TextBackend {
+    public:
+        bool stampIds = true;
+        mutable u32 rasterizedIds[8] = {};
+        mutable size_t rasterizedCount = 0;
+
+        bool sawGlyphId(u32 id) const {
+            for (size_t i = 0; i < rasterizedCount; ++i) {
+                if (rasterizedIds[i] == id) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        bool match(stl::StringView) const noexcept override {
+            return true;
+        }
+
+        cx::ShapedText shape(stl::StringView text, cx::TextStyle, cx::Glyph* glyphs, size_t capacity) const noexcept override {
+            const u8* data = text.data();
+            const size_t length = text.length();
+            cx::Glyph scratch[8];
+            size_t total = 0;
+            float pen = 0.0f;
+
+            const auto add = [&](u32 codepoint, u32 id, float x, float advance) noexcept {
+                if (total < 8u) {
+                    scratch[total] = cx::Glyph{codepoint, 0u, static_cast<u32>(total), x, advance, id};
+                }
+                ++total;
+                pen = x + advance;
+            };
+
+            if (stampIds && length == 2u && data[0] == u8'f' && data[1] == u8'i') {
+                // A Latin ligature: two code points, one glyph, one cluster.
+                add(u8'f', 1001u, 0.0f, 16.0f);
+            } else if (stampIds && length == 4u && data[0] == 0xD9u && data[1] == 0x84u && data[2] == 0xD8u && data[3] == 0xA7u) {
+                // The lam-alef ligature (U+0644 U+0627): one joined glyph.
+                add(0x0644u, 1002u, 0.0f, 16.0f);
+            } else if (stampIds && length == 4u && data[0] == u8's' && data[1] == u8'a' && data[2] == u8'm' && data[3] == u8'e') {
+                // One code point, two shaped ids (a composed and a plain form).
+                add(u8's', 6001u, 0.0f, 8.0f);
+                add(u8's', 6002u, 8.0f, 8.0f);
+            } else if (stampIds && length == 3u && data[0] == u8'#') {
+                // Distinct ids for the capacity test.
+                add(u8'A', 30000u + (static_cast<u32>(data[1]) << 8) + static_cast<u32>(data[2]), 0.0f, 8.0f);
+            } else {
+                for (size_t i = 0; i < length; ++i) {
+                    add(data[i], stampIds ? 2000u + static_cast<u32>(data[i]) : cx::noGlyphId, static_cast<float>(i) * 8.0f, 8.0f);
+                }
+            }
+
+            cx::ShapedText shaped{};
+            shaped.glyphs = glyphs;
+            shaped.width = pen;
+            shaped.ascent = 10.0f;
+            shaped.descent = 4.0f;
+            shaped.clusters = total;
+
+            if (glyphs != nullptr) {
+                const size_t stored = capacity < total ? capacity : total;
+
+                for (size_t i = 0; i < stored; ++i) {
+                    glyphs[i] = scratch[i];
+                }
+                shaped.count = stored;
+            }
+            shaped.truncated = shaped.count < total;
+
+            return shaped;
+        }
+
+        bool rasterize(const cx::ShapedText& shaped, cx::Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept override {
+            if (mask == nullptr || width <= 0 || height <= 0 || stride < width || shaped.glyphs == nullptr || shaped.count == 0) {
+                return false;
+            }
+
+            for (i32 y = 0; y < height; ++y) {
+                std::memset(mask + static_cast<size_t>(y) * static_cast<size_t>(stride), 0, static_cast<size_t>(width));
+            }
+
+            for (size_t i = 0; i < shaped.count; ++i) {
+                if (rasterizedCount < 8u) {
+                    rasterizedIds[rasterizedCount++] = shaped.glyphs[i].glyph;
+                }
+            }
+
+            // Deterministic ink: a four-pixel block at the cell's origin, so the
+            // mask is non-empty whatever the metrics are.
+            const i32 left = static_cast<i32>(origin.x);
+            const i32 top = static_cast<i32>(origin.y);
+
+            for (i32 y = 0; y < 4; ++y) {
+                for (i32 x = 0; x < 4; ++x) {
+                    const i32 px = left + x;
+                    const i32 py = top + y;
+
+                    if (px >= 0 && px < width && py >= 0 && py < height) {
+                        mask[static_cast<size_t>(py) * static_cast<size_t>(stride) + static_cast<size_t>(px)] = 255;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        cx::TextMetrics metrics(cx::TextStyle) const noexcept override {
+            return cx::stubTextMetrics;
+        }
+    };
 }
 
 STD_TEST_SUITE(MolGl) {
@@ -344,6 +462,122 @@ STD_TEST(GlAtlasDropsMasksWhenTheBackendChanges) {
     STD_INSIST(fixture.renderer.atlasGlyphs() == 0u);
     fixture.draw(list);
     STD_INSIST(fixture.renderer.atlasGlyphs() >= 1u);
+}
+
+// B13: the atlas key follows the shaper's glyph id, not the code point, so a
+// ligature is one mask and a joined form is not the isolated one.
+STD_TEST(GlAtlasKeysLigaturesByShapedGlyphId) {
+    Fixture fixture;
+    requireContext(fixture);
+
+    ShapedTestBackend backend;
+    fixture.renderer.setTextBackend(&backend);
+
+    fixture.clear(cx::rgb(0, 0, 0));
+    cx::DrawList list;
+    list.text(cx::Point{8.0f, 30.0f}, u8"fi", cx::rgb(255, 255, 255));
+    list.text(cx::Point{8.0f, 60.0f}, u8"\u0644\u0627", cx::rgb(255, 255, 255));
+    fixture.draw(list);
+
+    // Two glyph ids for four code points: one mask per shaped glyph (one quad
+    // each). Keying by code point would have cached four entries and drawn the
+    // isolated forms.
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 2u);
+    STD_INSIST(fixture.renderer.vertexCount() == 8u);
+    STD_INSIST(fixture.renderer.atlasShapedGlyphWidth(1001u) > 0);
+    STD_INSIST(fixture.renderer.atlasShapedGlyphHeight(1001u) > 0);
+    STD_INSIST(fixture.renderer.atlasShapedGlyphWidth(1002u) > 0);
+    STD_INSIST(fixture.renderer.atlasShapedGlyphHeight(1002u) > 0);
+    STD_INSIST(fixture.renderer.atlasGlyphWidth(static_cast<u32>(u8'f')) == 0);
+    STD_INSIST(fixture.renderer.atlasGlyphWidth(0x0644u) == 0);
+
+    // The mask was rasterized from the shaped id, exactly what B4's rasterize()
+    // contract needs to paint the joined outline.
+    STD_INSIST(backend.sawGlyphId(1001u));
+    STD_INSIST(backend.sawGlyphId(1002u));
+    STD_INSIST(!backend.sawGlyphId(static_cast<u32>(u8'f')));
+}
+
+STD_TEST(GlAtlasSeparatesDistinctGlyphIdsOfOneCodePoint) {
+    Fixture fixture;
+    requireContext(fixture);
+
+    ShapedTestBackend backend;
+    fixture.renderer.setTextBackend(&backend);
+
+    fixture.clear(cx::rgb(0, 0, 0));
+    cx::DrawList list;
+    list.text(cx::Point{8.0f, 40.0f}, u8"same", cx::rgb(255, 255, 255));
+    fixture.draw(list);
+
+    // Two ids for one code point are two entries; a code point key would have
+    // shared one mask between two different outlines.
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 2u);
+    STD_INSIST(fixture.renderer.atlasShapedGlyphWidth(6001u) > 0);
+    STD_INSIST(fixture.renderer.atlasShapedGlyphWidth(6002u) > 0);
+    STD_INSIST(fixture.renderer.atlasGlyphWidth(static_cast<u32>(u8's')) == 0);
+}
+
+STD_TEST(GlAtlasFallsBackToCodePointsWithoutGlyphIds) {
+    Fixture fixture;
+    requireContext(fixture);
+
+    // A backend without a shaper (the stub, sdl_ttf) stamps noGlyphId: the
+    // pre-B13 code point path must still serve, so "fi" stays two isolated
+    // masks and no shaped entry exists.
+    ShapedTestBackend backend;
+    backend.stampIds = false;
+    fixture.renderer.setTextBackend(&backend);
+
+    fixture.clear(cx::rgb(0, 0, 0));
+    cx::DrawList list;
+    list.text(cx::Point{8.0f, 40.0f}, u8"fi", cx::rgb(255, 255, 255));
+    fixture.draw(list);
+
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 2u);
+    STD_INSIST(fixture.renderer.atlasGlyphWidth(static_cast<u32>(u8'f')) > 0);
+    STD_INSIST(fixture.renderer.atlasGlyphWidth(static_cast<u32>(u8'i')) > 0);
+    STD_INSIST(fixture.renderer.atlasShapedGlyphWidth(1001u) == 0);
+    STD_INSIST(backend.sawGlyphId(cx::noGlyphId));
+}
+
+STD_TEST(GlAtlasStubKeysByCodePoint) {
+    Fixture fixture;
+    requireContext(fixture);
+
+    cx::DrawList list;
+    list.text(cx::Point{8.0f, 40.0f}, u8"Hi", cx::rgb(255, 255, 255));
+    fixture.draw(list);
+
+    // The deterministic stub stamps no ids, so its masks are the code point
+    // entries the pre-B13 tests and the magnified-size path depend on.
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 2u);
+    STD_INSIST(fixture.renderer.atlasGlyphWidth(static_cast<u32>(u8'H')) > 0);
+    STD_INSIST(fixture.renderer.atlasGlyphHeight(static_cast<u32>(u8'H')) > 0);
+    STD_INSIST(fixture.renderer.atlasShapedGlyphWidth(1001u) == 0);
+}
+
+STD_TEST(GlAtlasStaysBoundedWhenGlyphIdsKeepGrowing) {
+    Fixture fixture;
+    requireContext(fixture);
+
+    ShapedTestBackend backend;
+    fixture.renderer.setTextBackend(&backend);
+
+    // More unique glyph ids than the 4096-entry table and than the 1024 square
+    // can hold: the cache reclaims itself instead of growing, and still draws.
+    cx::DrawList list;
+
+    for (u32 i = 0; i < 4500u; ++i) {
+        const u8 text[3] = {u8'#', static_cast<u8>(i & 0xFFu), static_cast<u8>((i >> 8) & 0xFFu)};
+        list.text(cx::Point{4.0f, 20.0f}, stl::StringView{text, 3}, cx::rgb(255, 255, 255));
+    }
+    fixture.draw(list);
+
+    STD_INSIST(fixture.renderer.atlasSize() == 1024u);
+    STD_INSIST(fixture.renderer.atlasGlyphs() > 0u);
+    STD_INSIST(fixture.renderer.atlasGlyphs() < 4096u);
+    STD_INSIST(fixture.renderer.vertexCount() == 4500u * 4u);
 }
 
 STD_TEST(GlClipIsAppliedPerCommandGroup) {

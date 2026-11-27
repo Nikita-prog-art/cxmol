@@ -112,8 +112,17 @@ void main() {
             u32 indexCount = 0;
         };
 
+        // What the atlas caches beside (font epoch, physical em): a shaper's
+        // glyph id, or the code point when the backend has no shaper (B13). A
+        // glyph id is face-relative and numerically unrelated to code points, so
+        // the kind is part of the key: an isolated form cached from a code point
+        // must never serve a joined form that happens to share the number.
+        constexpr u32 keyCodepoint = 0;
+        constexpr u32 keyShapedGlyph = 1;
+
         struct AtlasEntry {
-            u32 codepoint = 0;
+            u32 content = 0; // glyph id (keyShapedGlyph) or code point (keyCodepoint)
+            u32 kind = keyCodepoint;
             // Physical em size in 1/64 px: the "style size x content scale"
             // component of the key, so a DPI change is a cache miss and the
             // glyph is re-rasterized at the new density.
@@ -122,6 +131,11 @@ void main() {
             // epoch, so masks rasterized by a previous backend never serve.
             u32 fontKey = 0;
             bool used = false;
+            // Mask top-left relative to the glyph origin, in physical pixels:
+            // negative for a shaped glyph whose cell carries an overhang margin,
+            // 0 when the mask is the isolated code point's own cell.
+            i32 offsetX = 0;
+            i32 offsetY = 0;
             f32 u0 = 0.0f;
             f32 v0 = 0.0f;
             f32 u1 = 0.0f;
@@ -244,15 +258,15 @@ void main() {
             atlasRowHeight = 0;
         }
 
-        AtlasEntry* findEntry(u32 codepoint, u32 sizeKey) noexcept {
-            const u32 start = mixKey(codepoint ^ (sizeKey * 2654435761u) ^ (fontEpoch * 2246822519u)) % atlasCapacity;
+        AtlasEntry* findEntry(u32 content, u32 kind, u32 sizeKey) noexcept {
+            const u32 start = mixKey(content ^ (kind * 0x9e3779b9u) ^ (sizeKey * 2654435761u) ^ (fontEpoch * 2246822519u)) % atlasCapacity;
 
             for (u32 step = 0; step < atlasCapacity; ++step) {
                 AtlasEntry& entry = atlas[(start + step) % atlasCapacity];
                 if (!entry.used) {
                     return &entry;
                 }
-                if (entry.codepoint == codepoint && entry.sizeKey == sizeKey && entry.fontKey == fontEpoch) {
+                if (entry.content == content && entry.kind == kind && entry.sizeKey == sizeKey && entry.fontKey == fontEpoch) {
                     return &entry;
                 }
             }
@@ -260,8 +274,70 @@ void main() {
             return nullptr;
         }
 
-        bool uploadGlyph(AtlasEntry& entry, u32 codepoint, u32 sizeKey, cx::TextStyle style) noexcept {
+        // Finds the slot for a key, reclaiming the whole atlas (entries and
+        // texture) when the fixed table is full. The cache never grows.
+        AtlasEntry* lookup(u32 content, u32 kind, u32 sizeKey) noexcept {
+            AtlasEntry* entry = findEntry(content, kind, sizeKey);
+            if (entry == nullptr) {
+                resetAtlas();
+                entry = findEntry(content, kind, sizeKey);
+            }
+
+            return entry;
+        }
+
+        // Moves the atlas cursor so a `width` x `height` mask fits, wrapping to
+        // the next row and finally reclaiming the whole 1024 square. The caller
+        // must not advance the cursor: storeMask() does it.
+        bool reserveMask(u32 width, u32 height) noexcept {
+            if (width == 0u || height == 0u || width > atlasDimension || height > atlasDimension) {
+                return false;
+            }
+            if (atlasX + width > atlasDimension || atlasY + height > atlasDimension) {
+                if (atlasX + width > atlasDimension) {
+                    atlasX = 0;
+                    atlasY += atlasRowHeight + 1u;
+                    atlasRowHeight = 0;
+                }
+                if (atlasX + width > atlasDimension || atlasY + height > atlasDimension) {
+                    resetAtlas();
+                    api().TexSubImage2D(Texture2D, 0, 0, 0, 1, 1, Red, UnsignedByte, nullptr);
+                }
+            }
+
+            return atlasX + width <= atlasDimension && atlasY + height <= atlasDimension;
+        }
+
+        // Uploads the filled mask at the cursor and records the entry. The
+        // rectangle must already be reserved (see reserveMask).
+        void storeMask(AtlasEntry& entry, u8 const* pixels, u32 content, u32 kind, u32 sizeKey, i32 width, i32 height, i32 offsetX, i32 offsetY) noexcept {
             Api& gl = api();
+            gl.PixelStorei(UnpackAlignment, 1);
+            gl.TexSubImage2D(Texture2D, 0, static_cast<GLint>(atlasX), static_cast<GLint>(atlasY), width, height, Red, UnsignedByte, pixels);
+
+            entry.content = content;
+            entry.kind = kind;
+            entry.sizeKey = sizeKey;
+            entry.fontKey = fontEpoch;
+            entry.used = true;
+            entry.offsetX = offsetX;
+            entry.offsetY = offsetY;
+            entry.width = width;
+            entry.height = height;
+            entry.u0 = (static_cast<f32>(atlasX) + 0.5f) / static_cast<f32>(atlasDimension);
+            entry.v0 = (static_cast<f32>(atlasY) + 0.5f) / static_cast<f32>(atlasDimension);
+            entry.u1 = (static_cast<f32>(atlasX) + static_cast<f32>(width) - 0.5f) / static_cast<f32>(atlasDimension);
+            entry.v1 = (static_cast<f32>(atlasY) + static_cast<f32>(height) - 0.5f) / static_cast<f32>(atlasDimension);
+
+            atlasUsed++;
+            atlasX += static_cast<u32>(width) + 1u;
+            atlasRowHeight = atlasRowHeight > static_cast<u32>(height) ? atlasRowHeight : static_cast<u32>(height);
+        }
+
+        // The pre-B4 path: a backend without a shaper (stub, sdl_ttf) shapes the
+        // code point into its isolated mask and the entry is keyed by that code
+        // point. Unchanged on purpose — it is the fallback contract.
+        bool uploadCodepoint(AtlasEntry& entry, u32 codepoint, u32 sizeKey, cx::TextStyle style) noexcept {
             char utf8[4] = {};
             u32 length = 0;
             if (codepoint < 0x80u) {
@@ -295,18 +371,8 @@ void main() {
             if (glyphWidth <= 0 || glyphHeight <= 0) {
                 return false;
             }
-            if (atlasX + static_cast<u32>(glyphWidth) > atlasDimension || atlasY + static_cast<u32>(glyphHeight) > atlasDimension) {
-                resumePacking(static_cast<u32>(glyphWidth), static_cast<u32>(glyphHeight));
-                if (atlasX + static_cast<u32>(glyphWidth) > atlasDimension || atlasY + static_cast<u32>(glyphHeight) > atlasDimension) {
-                    resetAtlas();
-                    gl.TexSubImage2D(Texture2D, 0, 0, 0, 1, 1, Red, UnsignedByte, nullptr);
-                    atlasX = 0;
-                    atlasY = 0;
-                    atlasRowHeight = 0;
-                    if (atlasX + static_cast<u32>(glyphWidth) > atlasDimension || atlasY + static_cast<u32>(glyphHeight) > atlasDimension) {
-                        return false;
-                    }
-                }
+            if (!reserveMask(static_cast<u32>(glyphWidth), static_cast<u32>(glyphHeight))) {
+                return false;
             }
 
             const size_t maskBytes = static_cast<size_t>(glyphWidth) * static_cast<size_t>(glyphHeight);
@@ -318,53 +384,74 @@ void main() {
                 return false;
             }
 
-            gl.PixelStorei(UnpackAlignment, 1);
-            gl.TexSubImage2D(Texture2D, 0, static_cast<GLint>(atlasX), static_cast<GLint>(atlasY), glyphWidth, glyphHeight, Red, UnsignedByte, mask.mutData());
-
-            entry.codepoint = codepoint;
-            entry.sizeKey = sizeKey;
-            entry.fontKey = fontEpoch;
-            entry.used = true;
-            entry.width = glyphWidth;
-            entry.height = glyphHeight;
-            entry.u0 = (static_cast<f32>(atlasX) + 0.5f) / static_cast<f32>(atlasDimension);
-            entry.v0 = (static_cast<f32>(atlasY) + 0.5f) / static_cast<f32>(atlasDimension);
-            entry.u1 = (static_cast<f32>(atlasX) + static_cast<f32>(glyphWidth) - 0.5f) / static_cast<f32>(atlasDimension);
-            entry.v1 = (static_cast<f32>(atlasY) + static_cast<f32>(glyphHeight) - 0.5f) / static_cast<f32>(atlasDimension);
-
-            atlasUsed++;
-            atlasX += static_cast<u32>(glyphWidth) + 1u;
-            atlasRowHeight = atlasRowHeight > static_cast<u32>(glyphHeight) ? atlasRowHeight : static_cast<u32>(glyphHeight);
+            storeMask(entry, static_cast<u8 const*>(mask.mutData()), codepoint, keyCodepoint, sizeKey, glyphWidth, glyphHeight, 0, 0);
 
             return true;
         }
 
-        void resumePacking(u32 glyphWidth, u32 glyphHeight) noexcept {
-            if (atlasX + glyphWidth > atlasDimension) {
-                atlasX = 0;
-                atlasY += atlasRowHeight + 1u;
-                atlasRowHeight = 0;
+        // B13: a shaper's glyph id gets its own mask, so joined forms, ligatures
+        // and RTL runs paint the ink the CPU paints. The cell is the glyph's
+        // advance plus a small overhang margin: a joined outline can reach left
+        // of its origin, and a ligature can overhang its advance. A zero-advance
+        // combining mark has no advance to bound it, so its cell is a line box
+        // wide (rasterize() has no mark offset, so its ink sits at the origin).
+        bool uploadShaped(AtlasEntry& entry, cx::Glyph const& source, f32 ascent, f32 descent, u32 sizeKey) noexcept {
+            if (!(ascent >= 0.0f) || !(descent >= 0.0f)) {
+                return false;
             }
-            (void)glyphHeight;
+            const f32 advance = source.advance > 0.0f ? source.advance : 0.0f;
+            constexpr i32 padLeft = 2;
+            constexpr i32 padRight = 1;
+            const i32 cell = advance > 0.0f ? static_cast<i32>(std::ceil(advance)) : static_cast<i32>(std::ceil(ascent));
+            const i32 glyphWidth = cell + padLeft + padRight;
+            const i32 glyphHeight = static_cast<i32>(ascent + descent);
+            if (glyphWidth <= 0 || glyphHeight <= 0) {
+                return false;
+            }
+            if (!reserveMask(static_cast<u32>(glyphWidth), static_cast<u32>(glyphHeight))) {
+                return false;
+            }
+
+            const size_t maskBytes = static_cast<size_t>(glyphWidth) * static_cast<size_t>(glyphHeight);
+            if (mask.length() < maskBytes) {
+                mask.grow(maskBytes);
+            }
+            std::memset(mask.mutData(), 0, maskBytes);
+
+            cx::Glyph glyph = source;
+            glyph.x = 0.0f;
+            const cx::ShapedText one{&glyph, 1, advance, ascent, descent, 1, false};
+            if (!text->rasterize(one, cx::Point{static_cast<f32>(padLeft), 0.0f}, static_cast<u8*>(mask.mutData()), glyphWidth, glyphHeight, glyphWidth)) {
+                return false;
+            }
+
+            storeMask(entry, static_cast<u8 const*>(mask.mutData()), source.glyph, keyShapedGlyph, sizeKey, glyphWidth, glyphHeight, -padLeft, 0);
+
+            return true;
         }
 
-        AtlasEntry* entryFor(u32 codepoint, u32 sizeKey, cx::TextStyle style) noexcept {
-            AtlasEntry* entry = findEntry(codepoint, sizeKey);
+        AtlasEntry* codepointEntry(u32 codepoint, u32 sizeKey, cx::TextStyle style) noexcept {
+            AtlasEntry* entry = lookup(codepoint, keyCodepoint, sizeKey);
             if (entry == nullptr) {
-                resetAtlas();
-                entry = findEntry(codepoint, sizeKey);
-                if (entry == nullptr) {
-                    return nullptr;
-                }
+                return nullptr;
             }
             if (entry->used) {
                 return entry;
             }
-            if (!uploadGlyph(*entry, codepoint, sizeKey, style)) {
+
+            return uploadCodepoint(*entry, codepoint, sizeKey, style) ? entry : nullptr;
+        }
+
+        AtlasEntry* shapedEntry(cx::Glyph const& glyph, f32 ascent, f32 descent, u32 sizeKey) noexcept {
+            AtlasEntry* entry = lookup(glyph.glyph, keyShapedGlyph, sizeKey);
+            if (entry == nullptr) {
                 return nullptr;
             }
+            if (entry->used) {
+                return entry;
+            }
 
-            return entry;
+            return uploadShaped(*entry, glyph, ascent, descent, sizeKey) ? entry : nullptr;
         }
 
         void pushQuad(f32 x, f32 y, f32 w, f32 h, f32 u0, f32 v0, f32 u1, f32 v1, cx::Color color, f32 radius, f32 mode) noexcept {
@@ -441,13 +528,20 @@ void main() {
                         if (glyph.codepoint == static_cast<u32>(' ')) {
                             continue;
                         }
-                        const AtlasEntry* entry = entryFor(glyph.codepoint, sizeKey, style);
+                        // B13: a shaper's id gets the joined/ligated mask; a
+                        // backend without a shaper keeps the code point path
+                        // (the stub and sdl_ttf stamp noGlyphId). The mask's
+                        // own offset (an overhang margin on a shaped cell) is in
+                        // physical pixels, so it is added before the em
+                        // conversion.
+                        const bool byGlyph = glyph.glyph != cx::noGlyphId;
+                        const AtlasEntry* entry = byGlyph ? shapedEntry(glyph, shaped.ascent, shaped.descent, sizeKey) : codepointEntry(glyph.codepoint, sizeKey, style);
                         if (entry == nullptr) {
                             continue;
                         }
                         pushQuad(
-                            (left + glyph.x) / emScale,
-                            top / emScale,
+                            (left + glyph.x + static_cast<f32>(entry->offsetX)) / emScale,
+                            (top + static_cast<f32>(entry->offsetY)) / emScale,
                             static_cast<f32>(entry->width) / emScale,
                             static_cast<f32>(entry->height) / emScale,
                             entry->u0,
@@ -775,31 +869,34 @@ void main() {
         return atlasDimension;
     }
 
-    i32 GlRenderer::atlasGlyphWidth(u32 codepoint) const noexcept {
+    i32 GlRenderer::atlasExtent(u32 content, u32 kind, bool width) const noexcept {
         // Same key as the draw path for the current backend and display
         // density; a glyph cached for another scale does not answer.
         const u32 sizeKey = Impl::emKey(cx::defaultTextStyle().size * impl_->contentScale);
 
         for (u32 i = 0; i < atlasCapacity; ++i) {
             const AtlasEntry& entry = impl_->atlas[i];
-            if (entry.used && entry.codepoint == codepoint && entry.sizeKey == sizeKey && entry.fontKey == impl_->fontEpoch) {
-                return entry.width;
+            if (entry.used && entry.content == content && entry.kind == kind && entry.sizeKey == sizeKey && entry.fontKey == impl_->fontEpoch) {
+                return width ? entry.width : entry.height;
             }
         }
 
         return 0;
     }
 
+    i32 GlRenderer::atlasGlyphWidth(u32 codepoint) const noexcept {
+        return atlasExtent(codepoint, keyCodepoint, true);
+    }
+
     i32 GlRenderer::atlasGlyphHeight(u32 codepoint) const noexcept {
-        const u32 sizeKey = Impl::emKey(cx::defaultTextStyle().size * impl_->contentScale);
+        return atlasExtent(codepoint, keyCodepoint, false);
+    }
 
-        for (u32 i = 0; i < atlasCapacity; ++i) {
-            const AtlasEntry& entry = impl_->atlas[i];
-            if (entry.used && entry.codepoint == codepoint && entry.sizeKey == sizeKey && entry.fontKey == impl_->fontEpoch) {
-                return entry.height;
-            }
-        }
+    i32 GlRenderer::atlasShapedGlyphWidth(u32 glyphId) const noexcept {
+        return atlasExtent(glyphId, keyShapedGlyph, true);
+    }
 
-        return 0;
+    i32 GlRenderer::atlasShapedGlyphHeight(u32 glyphId) const noexcept {
+        return atlasExtent(glyphId, keyShapedGlyph, false);
     }
 }
