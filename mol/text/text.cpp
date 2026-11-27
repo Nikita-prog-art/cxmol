@@ -456,6 +456,12 @@ u32 cx::prevClusterBoundary(stl::StringView text, u32 offset) noexcept {
 TextBackend::~TextBackend() noexcept {
 }
 
+f32 TextBackend::lineAdvance(stl::StringView text, TextStyle style) const noexcept {
+    // One nominal advance per code point. Exact for the stub (8 px per code
+    // point at every size); a proportional backend overrides this.
+    return metrics(style).advance * static_cast<f32>(codepointCount(text, 0, static_cast<u32>(text.length())));
+}
+
 f32 TextBackend::measure(stl::StringView text, TextStyle style) const noexcept {
     return shape(text, style).width;
 }
@@ -505,7 +511,7 @@ LineLayout TextBackend::breakLines(stl::StringView text, TextStyle style, f32 ma
             decodeUtf8(text.data() + clusterBegin, clusterEnd - clusterBegin, codepoint);
 
             const BreakClass cls = breakClassOf(codepoint);
-            const f32 clusterWidth = tm.advance * static_cast<f32>(codepointCount(text, clusterBegin, clusterEnd));
+            const f32 clusterWidth = lineAdvance(stl::StringView(text.data() + clusterBegin, clusterEnd - clusterBegin), style);
 
             // Opportunities are only recorded at cluster starts, so a base and
             // its marks (or a whole ZWJ sequence) are one unit for every rule.
