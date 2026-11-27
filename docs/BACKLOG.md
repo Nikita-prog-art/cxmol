@@ -42,6 +42,50 @@ what the gate proves — the historical detail lives in the commit.
   texture-change flush (the GL path has one shader/atlas), text in the pixel
   model, AA edges.
 
+- **B9 — sdl_ttf metrics and font embedding**
+  `TextBackend::lineAdvance()` is the seam: the default stays
+  `metrics().advance` per code point, `sdl_ttf` overrides it with the shaped
+  advances (kerning pairs included) so it is bit-identical to `measure()` and
+  the size stamp is untouched. 12×`i` at 16 px is 48 px, not the nominal 168, so
+  it is one line instead of four; 10×`W` on a 112 px line gives 7+3 instead of
+  128 px of overflowing ink. The committed DejaVuSans is embedded:
+  `tools/embed_font.py` renders it into `.build/gen/DejaVuSans_ttf.cpp`
+  (759720 bytes, FNV-1a `0x4e78cd30`, never committed, double generation
+  compared in `accept.sh`), `FT_New_Memory_Face` + `TTF_OpenFontIO` open the
+  bytes, `CX_FONT_PATH` is only an override, and the file path is not opened by
+  `sdl_ttf` at all. Gate: red before (ERR 2 for breaking, 15 for the file-only
+  loader), 7 new tests. Not covered: Pango still breaks with the nominal
+  advance; kerning across a word/space boundary is not in the line width; the
+  default `todo` still opens the TTF because the Pango backend is built eagerly.
+
+- **B19 — Cross-process UIA verification**
+  `app/uia_client` is a separate `uia_client.exe` (Windows SDK only, no
+  stdwin/libmol) that finds the provider window by pid, walks the tree,
+  subscribes to focus / Name / Value / IsEnabled / structure and writes the edit
+  value through `IValueProvider`. `todo --uia-provider` publishes, prints its pid
+  and HWND, and applies queued requests on the app thread. The provider needed
+  `IRawElementProviderAdviseEvents` and an extra
+  `UiaRaiseAutomationEvent(UIA_StructureChangedEventId)`, because the dedicated
+  structure handler never fires out of process and
+  `UiaRaiseStructureChangedEvent` only accepts a null runtime id here.
+  `dev/uia.sh` asserts distinct pids, `nodes=10` and all five channels (focus,
+  name, value, enabled, structure) and fails otherwise: provider alone exits 3,
+  a foreign pid exits 2, no structure route gives `structure=0`. Not covered:
+  cross-process `Invoke` (the provider drains it, the client does not drive it),
+  a `Text_TextChanged` subscription (B22), the gate is not wired into
+  `dev/matrix.sh`, and it depends on the nix toolchain and stdwin's
+  `.build-win`.
+
+- **B24 — win.sh staging fragility**
+  Staging is primary inside the worktree (`.tmp/win-stage`, `CX_STAGE_DIR`
+  overrides), handed to Windows as a `\\wsl.localhost\<distro>\…` path through
+  `WSLENV` and verified from the Windows side with `cmd.exe /c dir /b` before it
+  is used, so `/mnt/c` is only read. Both fallbacks stay and were exercised: a
+  `%TEMP%` copy made by `cmd.exe` itself and the committed font's UNC path. Every
+  interop call runs from `/mnt/c`, so `cmd.exe` never starts in a UNC cwd and the
+  banner is gone at the source; BMP outputs stay in `%TEMP%`. The gate prints
+  `staging: dir=… windows=… source=worktree|temp|worktree-source window_cwd=…`.
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -125,12 +169,6 @@ Home/End/Delete, and the cursor shape requested by the view is not applied by
 can end mid-code-point. Acceptance: typing punctuation and RTL text works, the
 stored value is always valid UTF-8, and the host applies `Cursor`.
 
-**B9 — `sdl_ttf` metrics and font embedding**
-`metrics().advance` is the nominal `M` advance, so inherited breaking is
-approximate on a proportional face (Pango is exact on Linux). The font is a
-committed file loaded at its compile-time path; embed the bytes so a binary is
-self-contained and `CX_FONT_PATH` becomes an experiment only.
-
 **B10 — Pango glyph raster cache**
 Shaping is cached; `FT_Load_Char` per glyph per draw is not. Only worth doing if
 a future frame rasterizes much more text — the SDL_ttf `GlyphAtlas` is the model.
@@ -186,12 +224,6 @@ A screen reader can read and replace text, but not navigate inside it. Acceptanc
 insert/delete at a caret offset reach `String` in one frame and emit
 `TextChanged` spans.
 
-**B19 — Cross-process UIA verification**
-The UIA client is in-process (`test.exe`); no Inspect.exe or Narrator run. The
-hidden test window has no session desktop of its own under WSL, so this needs a
-real interactive Windows session. Acceptance: an external client walks the tree and
-receives focus/name/value/enabled/structure events.
-
 **B20 — AT-SPI cache**
 `Cache.GetItems` returns an empty array and no `Cache.AddAccessible`/
 `RemoveAccessible` is emitted, so clients fall back to per-property calls. A real
@@ -211,12 +243,6 @@ subscribe to it; the write is asserted through the property event and a fresh
 `ValuePattern` read. Also: structure events carry a null runtime id.
 
 ### Build, gates, developer workflow
-
-**B24 — `win.sh` staging fragility**
-Windows temp staging falls back to a worktree UNC path when `/mnt/c` is read-only
-under the file sandbox; `cmd.exe` warns on a UNC cwd. Works, but the fallback
-branch is the one that usually runs here — worth making the primary path
-sandbox-independent.
 
 **B25 — Ungated GTK controller field reads**
 GTK4 has no public `GdkEvent` constructors, so the suite drives the `dispatch*`
