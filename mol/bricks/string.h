@@ -35,9 +35,13 @@ namespace cx {
     // from cx::keyAscii(); Left/Right move by cluster in visual order,
     // Home/End jump to the logical edges of the line, Backspace and Delete
     // remove the cluster before/after the caret, Enter invokes Submit, Escape
-    // blurs. Ctrl/Alt chords are shortcuts, not text. Key codes still produce
-    // ASCII; arbitrary UTF-8 arrives through setValue() or the IME composition
-    // events (which commit at the caret).
+    // blurs. Shift+arrows and Shift+Home/End extend a selection, Ctrl+A selects
+    // all and Ctrl+C/X/V copy, cut and paste through the clipboard seam. A
+    // printable key, a paste and an IME commit replace the selection; a
+    // Backspace/Delete over a selection removes it. Ctrl/Alt chords that are not
+    // shortcuts are not text. Key codes still produce ASCII; arbitrary UTF-8
+    // arrives through setValue(), a paste or the IME composition events (which
+    // commit at the caret).
     class String: public View {
     public:
         static constexpr u32 valueCapacity = 64;
@@ -59,6 +63,25 @@ namespace cx {
 
         // Caret byte offset inside the value, always a cluster boundary.
         u32 caret() const noexcept;
+
+        // Selection: the caret and an anchor bound the selected range, both on
+        // cluster boundaries. They are equal when nothing is selected. The
+        // accessors report the logical [begin, end) span, so paint and deletion
+        // never depend on which end of the range the caret sits on.
+        u32 anchor() const noexcept;
+        u32 selectionBegin() const noexcept;
+        u32 selectionEnd() const noexcept;
+        bool hasSelection() const noexcept;
+        cx::StringView selection() const noexcept;
+
+        // Clipboard shortcuts go through the process-wide in-process seam
+        // (mol/host/clipboard.h); a host with a system clipboard writes and
+        // refreshes through it. Exposed so an app can wire a menu item to the
+        // same operations the Ctrl+A/C/X/V keys use.
+        void selectAll();
+        void copySelection();
+        void cutSelection();
+        void paste();
 
         CX_PROP_TEXT(Hint)
         CX_PROP_ACTION(Submit)
@@ -90,10 +113,15 @@ namespace cx {
     private:
         bool hoveredNow() const noexcept;
         bool insert(u32 offset, cx::StringView text);
+        // Removes [begin, end) and collapses caret and anchor onto `begin`.
+        // Requests one frame; the caller never has to invalidate again.
+        bool deleteRange(u32 begin, u32 end);
+        void moveCaret(u32 offset, bool extend);
 
         u8 value_[valueCapacity]{};
         u32 valueLength_ = 0;
         u32 caret_ = 0;
+        u32 anchor_ = 0;
         u8 composition_[valueCapacity]{};
         u32 compositionLength_ = 0;
         bool composing_ = false;

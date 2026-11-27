@@ -6,6 +6,8 @@
 
 #include <mol/bricks/string.h>
 
+#include <mol/bricks/theme.h>
+#include <mol/host/clipboard.h>
 #include <mol/paint/draw_list.h>
 #include <mol/view/view.h>
 
@@ -70,6 +72,49 @@ namespace {
         }
 
         return true;
+    }
+
+    // The clipboard is process-wide, like the theme: a test that uses it starts
+    // and ends with no backend and an empty copy, so order never matters.
+    bool near(cx::f32 a, cx::f32 b) {
+        const cx::f32 diff = a > b ? a - b : b - a;
+
+        return diff <= 0.01f;
+    }
+
+    void resetClipboard() {
+        cx::clipboard().install(nullptr, nullptr, nullptr);
+        cx::clipboard().set(cx::StringView());
+    }
+
+    stl::Buffer systemClipboard;
+    u32 systemClipboardReads = 0;
+
+    bool readSystemClipboard(void* user, stl::Buffer& out) noexcept {
+        (void)user;
+
+        ++systemClipboardReads;
+
+        if (systemClipboard.used() == 0) {
+            return false;
+        }
+
+        out.append(systemClipboard.data(), systemClipboard.used());
+
+        return true;
+    }
+
+    // The first command painted with the theme's selection color, or null.
+    const cx::DrawCommand* selectionCommand(cx::DrawList const& list) {
+        const cx::Color selection = cx::bricksTheme().selection;
+
+        for (const cx::DrawCommand& command : list.commands()) {
+            if (command.kind == cx::DrawCommandKind::Rect && command.color.r == selection.r && command.color.g == selection.g && command.color.b == selection.b && command.color.a == selection.a) {
+                return &command;
+            }
+        }
+
+        return nullptr;
     }
 
     // 63 ASCII bytes: one short of the value capacity, so appending a two-byte
@@ -435,6 +480,262 @@ STD_TEST_SUITE(BricksStringEdit) {
         STD_INSIST(field.caret() == 0);
         STD_INSIST(field.Value() == u8"x");
         STD_INSIST(validUtf8(field.Value()));
+    }
+
+    STD_TEST(ShiftArrowsExtendTheSelection) {
+        cx::String field;
+        field.setValue(u8"abcd");
+        STD_INSIST(field.caret() == 4);
+        STD_INSIST(!field.hasSelection());
+
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Left, cx::Mods::Shift)));
+        STD_INSIST(field.caret() == 3);
+        STD_INSIST(field.anchor() == 4);
+        STD_INSIST(field.hasSelection());
+        STD_INSIST(field.selectionBegin() == 3);
+        STD_INSIST(field.selectionEnd() == 4);
+        STD_INSIST(field.selection() == u8"d");
+
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Left, cx::Mods::Shift)));
+        STD_INSIST(field.caret() == 2);
+        STD_INSIST(field.selection() == u8"cd");
+
+        // Extending back to the anchor collapses the selection.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Right, cx::Mods::Shift)));
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Right, cx::Mods::Shift)));
+        STD_INSIST(field.caret() == 4);
+        STD_INSIST(!field.hasSelection());
+        STD_INSIST(field.Value() == u8"abcd");
+
+        // A plain arrow collapses a selection onto its visual edge instead of
+        // moving one more cluster.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home, cx::Mods::Shift)));
+        STD_INSIST(field.selection() == u8"abcd");
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Left)));
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(!field.hasSelection());
+    }
+
+    STD_TEST(ShiftHomeAndShiftEndExtendToTheLogicalEdges) {
+        cx::String field;
+        field.setValue(u8"abcd");
+        STD_INSIST(field.caret() == 4);
+
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home, cx::Mods::Shift)));
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(field.anchor() == 4);
+        STD_INSIST(field.selection() == u8"abcd");
+
+        // Shift+End from the opposite edge of the same anchor collapses it.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::End, cx::Mods::Shift)));
+        STD_INSIST(field.caret() == 4);
+        STD_INSIST(!field.hasSelection());
+
+        // Home without Shift clears the anchor as well.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home, cx::Mods::Shift)));
+        STD_INSIST(field.hasSelection());
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home)));
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(!field.hasSelection());
+    }
+
+    STD_TEST(RtlShiftArrowsExtendInVisualOrder) {
+        static const u8 hebrewShalom[] = {
+            static_cast<u8>(0xD7), static_cast<u8>(0xA9), static_cast<u8>(0xD7), static_cast<u8>(0x9C), static_cast<u8>(0xD7), static_cast<u8>(0x95), static_cast<u8>(0xD7), static_cast<u8>(0x9D),
+        };
+
+        cx::String field;
+        field.setValue(cx::StringView(hebrewShalom, sizeof(hebrewShalom)));
+        STD_INSIST(field.caret() == 8);
+
+        // Right in RTL text moves the caret visually left, i.e. towards the
+        // logical start: the selection is the final logical cluster.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Right, cx::Mods::Shift)));
+        STD_INSIST(field.caret() == 6);
+        STD_INSIST(field.anchor() == 8);
+        STD_INSIST(field.selection() == cx::StringView(hebrewShalom + 6, 2));
+
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Left, cx::Mods::Shift)));
+        STD_INSIST(field.caret() == 8);
+        STD_INSIST(!field.hasSelection());
+    }
+
+    STD_TEST(TypingReplacesTheSelection) {
+        resetClipboard();
+
+        cx::String field;
+        field.setValue(u8"abcd");
+        field.selectAll();
+        STD_INSIST(field.selection() == u8"abcd");
+
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Comma)));
+        STD_INSIST(field.Value() == u8",");
+        STD_INSIST(field.caret() == 1);
+        STD_INSIST(field.anchor() == 1);
+        STD_INSIST(!field.hasSelection());
+    }
+
+    STD_TEST(BackspaceAndDeleteRemoveTheWholeSelection) {
+        cx::String field;
+        field.setValue(u8"abcdef");
+
+        field.selectAll();
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Backspace)));
+        STD_INSIST(field.Value().empty());
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(!field.hasSelection());
+
+        // Select "ab" from the logical start: Shift+Home puts the anchor at the
+        // end, so the anchor is collapsed first by a plain Home.
+        field.setValue(u8"abcdef");
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home)));
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Right, cx::Mods::Shift)));
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Right, cx::Mods::Shift)));
+        STD_INSIST(field.selection() == u8"ab");
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Delete)));
+        STD_INSIST(field.Value() == u8"cdef");
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(!field.hasSelection());
+    }
+
+    STD_TEST(CtrlAThenCtrlCRoundTripsThroughTheClipboard) {
+        resetClipboard();
+
+        cx::String field;
+        field.setValue(u8"caf\xC3\xA9");
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::A, cx::Mods::Ctrl)));
+        STD_INSIST(field.selectionBegin() == 0);
+        STD_INSIST(field.selectionEnd() == 5);
+
+        const u64 setsBase = cx::clipboard().sets();
+
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::C, cx::Mods::Ctrl)));
+        STD_INSIST(cx::clipboard().text() == u8"caf\xC3\xA9");
+        STD_INSIST(cx::clipboard().sets() == setsBase + 1);
+        // Copying changes nothing on screen.
+        STD_INSIST(field.Value() == u8"caf\xC3\xA9");
+
+        // Delete everything, then paste it back: bytes and caret survive.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::A, cx::Mods::Ctrl)));
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Delete)));
+        STD_INSIST(field.Value().empty());
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::V, cx::Mods::Ctrl)));
+        STD_INSIST(field.Value() == u8"caf\xC3\xA9");
+        STD_INSIST(field.caret() == 5);
+        STD_INSIST(!field.hasSelection());
+        STD_INSIST(validUtf8(field.Value()));
+
+        resetClipboard();
+    }
+
+    STD_TEST(CutRemovesTheSelectionAndKeepsTheClipboard) {
+        resetClipboard();
+
+        cx::String field;
+        field.setValue(u8"hello world");
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home, cx::Mods::Shift)));
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::X, cx::Mods::Ctrl)));
+        STD_INSIST(field.Value().empty());
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(!field.hasSelection());
+        STD_INSIST(cx::clipboard().text() == u8"hello world");
+
+        // Pasting it back restores the value byte for byte.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::V, cx::Mods::Ctrl)));
+        STD_INSIST(field.Value() == u8"hello world");
+
+        resetClipboard();
+    }
+
+    STD_TEST(PasteReplacesTheSelectionAndKeepsRtlValid) {
+        resetClipboard();
+
+        static const u8 hebrewShalom[] = {
+            static_cast<u8>(0xD7), static_cast<u8>(0xA9), static_cast<u8>(0xD7), static_cast<u8>(0x9C), static_cast<u8>(0xD7), static_cast<u8>(0x95), static_cast<u8>(0xD7), static_cast<u8>(0x9D),
+        };
+
+        cx::String field;
+        field.setValue(u8"abc");
+
+        // Clipboard text is arbitrary UTF-8: paste it over the selection.
+        cx::clipboard().set(cx::StringView(hebrewShalom, sizeof(hebrewShalom)));
+        field.selectAll();
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::V, cx::Mods::Ctrl)));
+        STD_INSIST(field.Value() == cx::StringView(hebrewShalom, sizeof(hebrewShalom)));
+        STD_INSIST(field.caret() == 8);
+        STD_INSIST(!field.hasSelection());
+        STD_INSIST(validUtf8(field.Value()));
+
+        resetClipboard();
+    }
+
+    STD_TEST(PastePullsInTheSystemClipboard) {
+        resetClipboard();
+        cx::clipboard().install(&readSystemClipboard, nullptr, nullptr);
+        systemClipboard.reset();
+        systemClipboard.append(u8"system", 6);
+        systemClipboardReads = 0;
+
+        cx::String field;
+
+        // The in-process copy is stale; the paste refreshes from the backend
+        // first, which is how text copied in another application arrives.
+        cx::clipboard().set(u8"stale");
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::V, cx::Mods::Ctrl)));
+        STD_INSIST(systemClipboardReads == 1);
+        STD_INSIST(field.Value() == u8"system");
+        STD_INSIST(cx::clipboard().text() == u8"system");
+
+        resetClipboard();
+    }
+
+    STD_TEST(SelectionPaintsOneOverlayRectBehindTheText) {
+        cx::setBricksTextBackend(nullptr);
+
+        cx::String field;
+        cx::ViewRoot root;
+        cx::DrawList list;
+
+        root.setRoot(&field);
+        field.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 32.0f});
+        field.setValue(u8"abcd");
+        STD_INSIST(field.focus());
+
+        // No selection: no highlight command at all.
+        list.clear();
+        STD_INSIST(root.paint(list));
+        STD_INSIST(selectionCommand(list) == nullptr);
+
+        const cx::Theme& theme = cx::bricksTheme();
+        const cx::f32 innerX = theme.focusRingWidth;
+        const cx::f32 originX = innerX + theme.insetX;
+        const cx::f32 advance = cx::stubTextMetrics.advance;
+
+        field.selectAll();
+        list.clear();
+        STD_INSIST(root.paint(list));
+
+        const cx::DrawCommand* selection = selectionCommand(list);
+        STD_INSIST(selection != nullptr);
+        STD_INSIST(near(selection->rect.x, originX));
+        STD_INSIST(near(selection->rect.w, 4.0f * advance));
+        STD_INSIST(near(selection->rect.h, cx::stubTextMetrics.ascent + cx::stubTextMetrics.descent));
+
+        // The highlight is painted behind the text, so the value stays readable.
+        bool seenHighlight = false;
+        bool highlightBeforeText = false;
+
+        for (const cx::DrawCommand& command : list.commands()) {
+            if (&command == selection) {
+                seenHighlight = true;
+            }
+            if (command.kind == cx::DrawCommandKind::Text && command.text == u8"abcd") {
+                highlightBeforeText = seenHighlight;
+            }
+        }
+        STD_INSIST(highlightBeforeText);
+
+        root.setRoot(nullptr);
     }
 
     STD_TEST(DeleteInRtlTextRemovesTheLogicalNextCluster) {

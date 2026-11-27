@@ -1,4 +1,5 @@
 #include <mol/host/win32.h>
+#include <mol/host/clipboard.h>
 #include <mol/host/win32_gl.h>
 #include <mol/host/win32_uia.h>
 
@@ -101,6 +102,93 @@ namespace cx {
     }
 
     namespace {
+        // Clipboard backend over CF_UNICODETEXT: the seam holds UTF-8, the OS
+        // copy is UTF-16, so Hebrew/Arabic values round-trip through another
+        // application. `user` is the host's HWND. A failure (no clipboard owner
+        // in the session, an allocation error) returns false and the seam keeps
+        // its in-process copy.
+        bool clipboardWrite(void* user, stl::StringView text) noexcept {
+            HWND hwnd = static_cast<HWND>(user);
+
+            if (!OpenClipboard(hwnd)) {
+                return false;
+            }
+            if (!EmptyClipboard()) {
+                CloseClipboard();
+                return false;
+            }
+
+            const auto source = reinterpret_cast<const char*>(text.data());
+            const int wideLength = MultiByteToWideChar(CP_UTF8, 0, source, static_cast<int>(text.length()), nullptr, 0);
+            HGLOBAL handle = wideLength > 0 ? GlobalAlloc(GMEM_MOVEABLE, (static_cast<size_t>(wideLength) + 1u) * sizeof(wchar_t)) : nullptr;
+            bool written = false;
+
+            if (handle != nullptr) {
+                auto* wide = static_cast<wchar_t*>(GlobalLock(handle));
+
+                if (wide != nullptr) {
+                    const int converted = MultiByteToWideChar(CP_UTF8, 0, source, static_cast<int>(text.length()), wide, wideLength);
+
+                    wide[wideLength] = L'\0';
+                    GlobalUnlock(handle);
+
+                    if (converted == wideLength) {
+                        // Ownership transfers to the clipboard only on success.
+                        written = SetClipboardData(CF_UNICODETEXT, handle) != nullptr;
+                    }
+                }
+
+                if (!written) {
+                    GlobalFree(handle);
+                }
+            }
+
+            CloseClipboard();
+
+            return written;
+        }
+
+        bool clipboardRead(void* user, stl::Buffer& out) noexcept {
+            HWND hwnd = static_cast<HWND>(user);
+
+            if (!OpenClipboard(hwnd)) {
+                return false;
+            }
+
+            HANDLE handle = GetClipboardData(CF_UNICODETEXT);
+            bool read = false;
+
+            if (handle != nullptr) {
+                const auto* wide = static_cast<const wchar_t*>(GlobalLock(handle));
+
+                if (wide != nullptr) {
+                    size_t wideLength = 0;
+
+                    while (wide[wideLength] != L'\0') {
+                        ++wideLength;
+                    }
+
+                    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(wideLength), nullptr, 0, nullptr, nullptr);
+
+                    if (bytes > 0) {
+                        stl::Buffer utf8(static_cast<size_t>(bytes));
+                        const int converted = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(wideLength), static_cast<char*>(utf8.mutData()), bytes, nullptr, nullptr);
+
+                        if (converted == bytes) {
+                            out.append(utf8.data(), static_cast<size_t>(bytes));
+                            read = true;
+                        }
+                    }
+
+                    GlobalUnlock(handle);
+                }
+            }
+
+            CloseClipboard();
+
+            return read;
+        }
+
     u32 utf8Encode(u32 codepoint, u8* out) noexcept {
         if (codepoint < 0x80u) {
             out[0] = static_cast<u8>(codepoint);
@@ -1152,12 +1240,17 @@ namespace cx {
         impl_->resizeToLogical(requested);
         impl_->refreshClient();
         impl_->frameNeeded = true;
+        // A real system clipboard is available now: Ctrl+C/X/V cross
+        // applications instead of staying in-process.
+        clipboard().install(&clipboardRead, &clipboardWrite, hwnd);
     }
 
     Win32Host::~Win32Host() {
         if (!impl_) {
             return;
         }
+
+        clipboard().uninstall(impl_->hwnd);
 
         if (impl_->uia != nullptr) {
             win32UiaDestroy(impl_->uia);
