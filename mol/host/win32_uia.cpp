@@ -571,6 +571,10 @@ namespace cx {
 
             const u32 length = utf16LengthOf(text);
 
+            if (count == 0) {
+                return S_OK;
+            }
+
             if (unit == TextUnit_Document) {
                 const u32 target = count < 0 ? 0u : length;
 
@@ -630,6 +634,11 @@ namespace cx {
             const stl::StringView text(copy.bytes, copy.length);
 
             const u32 length = utf16LengthOf(text);
+
+            if (count == 0) {
+                return S_OK;
+            }
+
             const u32 before = endpoint == TextPatternRangeEndpoint_Start ? start_ : end_;
             u32 target = before;
 
