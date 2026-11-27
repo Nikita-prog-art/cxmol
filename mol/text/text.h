@@ -60,15 +60,36 @@ namespace cx {
     // before it, so the caller can never cut a code point in half.
     u32 prevClusterBoundary(stl::StringView text, u32 offset) noexcept;
 
+    // "No shaped glyph id": the value a backend without a shaper leaves in
+    // Glyph::glyph, and the value rasterize() reads as "use the code point".
+    // Pango uses the same bit pattern for PANGO_GLYPH_INVALID_INPUT, which means
+    // the same thing for ink: there is no glyph for this entry.
+    inline constexpr u32 noGlyphId = 0xFFFFFFFFu;
+
     // One shaped glyph. The stub has one glyph per decoded code point, hence one
     // cluster per glyph and `cluster == index`. Byte offsets are u32, so a single
     // run must stay below 4 GiB.
+    //
+    // `glyph` is the shaped identity: the font's own glyph index, which is what a
+    // shaping engine produces for a joined form, a ligature or a composed mark.
+    // `codepoint` is the source code point of the cluster and cannot express any
+    // of those, so ink drawn from it is the isolated form (B4). The id is
+    // face-relative: only the backend and face that shaped the run may rasterize
+    // it. A backend without a shaper leaves `noGlyphId` and rasterize() falls
+    // back to the code point, which keeps the stub and sdl_ttf behaviour exactly
+    // as it was.
+    //
+    // The field is last and defaulted so a pre-B4 five-field aggregate
+    // initializer (`Glyph{codepoint, byteOffset, cluster, x, advance}`) keeps its
+    // meaning and gets `noGlyphId` for free; a shaper must stamp the id
+    // explicitly.
     struct Glyph {
-        u32 codepoint;  // decoded code point; a malformed byte maps to itself
-        u32 byteOffset; // offset of the glyph's first byte in the shaped text
-        u32 cluster;    // cluster index; equal indices belong to one cluster
-        f32 x;          // glyph origin relative to the run origin, px
-        f32 advance;    // pen advance, px (8 in the stub)
+        u32 codepoint;         // decoded code point; a malformed byte maps to itself
+        u32 byteOffset;        // offset of the glyph's first byte in the shaped text
+        u32 cluster;           // cluster index; equal indices belong to one cluster
+        f32 x;                 // glyph origin relative to the run origin, px
+        f32 advance;           // pen advance, px (8 in the stub)
+        u32 glyph = noGlyphId; // shaped glyph id, or noGlyphId (see above)
     };
 
     // A shaped run. Non-owning: `glyphs` points into the caller's storage passed
@@ -134,6 +155,13 @@ namespace cx {
         // whether the buffer was too small. Calling shape(text, style) without a
         // glyph buffer is the measure-only form: the caller reads width and the
         // vertical metrics and ignores `truncated`.
+        //
+        // A backend with a shaper stamps Glyph::glyph with the font's glyph id;
+        // glyphs stay in visual order and `byteOffset`/`cluster` stay logical, so
+        // an RTL run and a ligature keep their source offsets. A ligature, a
+        // joined lam-alef pair or a composed mark yields fewer glyphs than code
+        // points at the same width; `clusters` remains the whole-run glyph slot
+        // count a caller may need.
         virtual ShapedText shape(stl::StringView text, TextStyle style, Glyph* glyphs = nullptr, size_t capacity = 0) const noexcept = 0;
 
         // Writes an A8 coverage mask for `shaped` at `origin`: one byte per
@@ -142,6 +170,13 @@ namespace cx {
         // full ink. The backend fills every pixel of the mask, so the caller does
         // not have to clear it first, and it never reads the previous contents.
         // The mask is caller-owned; nothing is allocated or retained.
+        //
+        // Ink comes from `shaped.glyphs[i].glyph` when that id is set, and from
+        // `codepoint` only when it is `noGlyphId` (or when the backend cannot
+        // load the id). Joined forms and ligatures therefore paint their shaped
+        // outlines; the fallback keeps runs shaped by a backend without a shaper
+        // exactly as they were. A run is only meaningful to the backend that
+        // shaped it: glyph ids belong to that face.
         //
         // Returns false and writes nothing when the mask is null, the extent is
         // non-positive, stride < width, or the run has no glyphs.

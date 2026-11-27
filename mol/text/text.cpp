@@ -611,12 +611,15 @@ ShapedText StubTextBackend::shape(stl::StringView text, TextStyle, Glyph* glyphs
         const size_t bytes = decodeUtf8(text.data() + offset, length - offset, codepoint);
 
         if (glyphs != nullptr && index < capacity) {
+            // No shaper here: one box per code point, and the id stays unset so
+            // rasterize() keeps drawing the box from the code point.
             glyphs[index] = Glyph{
                 codepoint,
                 static_cast<u32>(offset),
                 static_cast<u32>(index),
                 x,
                 stubTextMetrics.advance,
+                noGlyphId,
             };
         }
 
