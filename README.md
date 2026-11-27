@@ -15,8 +15,9 @@ Debian 13 packages only, no nix for the native build:
 - `clang-22`, `llvm-ar-22`, `python3`
 - `libsdl3-dev`, `libsdl3-ttf-dev`, `libfreetype-dev` (window host and real text)
 - optional: `libpango1.0-dev` (native Linux text), `libdbus-1-dev` +
-  `libatspi2.0-dev` (AT-SPI provider and `dev/atspi.sh`), Qt6 Widgets and GTK4
-  development packages (embedding adapters compile out when absent)
+  `libatspi2.0-dev` (AT-SPI provider and `dev/atspi.sh`), Qt5, Qt6 Widgets and
+  GTK4 development packages (embedding adapters compile out when absent; Qt5
+  gets its own test binary because it cannot share a process with Qt6)
 - optional, for the Vulkan renderer (`mol/vk`): `libvulkan-dev` (headers — the
   module compiles out without them), `glslang-tools` (the GLSL→SPIR-V step at
   build time; without it the renderer reports "no SPIR-V") and a runtime ICD such
@@ -36,6 +37,7 @@ be mixed at runtime).
 ./build                 # libmol.a, .build/tst/test, app binaries + root symlinks
 ./dev/build.sh          # build + the whole suite
 ./.build/tst/test       # suite directly (filter: -f MolMem, -f AppTodo, ...)
+./.build/tst/test-qt5   # Qt5 adapter suite (built and run by dev/build.sh when Qt5Widgets exists)
 ./dev/accept.sh         # M0 + M1 acceptance gates (build, tests, todo, bench, pango, AT-SPI)
 ./dev/win.sh            # Windows cross build: suite + headless, dwrite, win32-idle/shot (CPU and --gl), compare, bench4k
 ./dev/atspi.sh          # AT-SPI2 live gate: private bus, registry, todo provider, libatspi client and event listener
@@ -113,7 +115,7 @@ retries a loaded run.
 | `mol/vk` | Vulkan renderer behind the same seam: one pipeline (SDF fills/rounds, R8-glyph text, whole-pixel fills), classic render pass, offscreen `VkImage` target with a host-visible readback, damage-as-scissor; loader and headers are optional, no link dependency, honest SKIP reason |
 | `mol/a11y` | typed mirror (`dumpA11yTree`), snapshot, platform-free event diff and AT-SPI cache items, live AT-SPI2 provider (`atspi`, libdbus) with value/focus/action writes, cache (`Cache.GetItems`, Add/Remove) and events |
 | `mol/host/embed` | `EmbedHost` for Qt/GTK-style embedding: caller canvas, thread-safe event queue, damage present |
-| `mol/host/qt6`, `mol/host/gtk4` | QWidget / GtkDrawingArea adapters on `EmbedHost`; compiled only when the toolkit is found |
+| `mol/host/qt6`, `mol/host/qt5`, `mol/host/gtk4` | QWidget / GtkDrawingArea adapters on `EmbedHost`; compiled only when the toolkit is found, Qt5 into its own test binary |
 | `mol/text/pango` | native shaping: Pango itemize/reorder/shape over a FreeType font map, A8 rasterization with a fixed-capacity glyph raster cache, 512-byte-key LRU shape/metrics cache |
 | `mol/view` inspector | `dumpViewTree`/`viewKind`/`dumpProps` runtime mirror of the arranged tree |
 | `mol/paint/damage` | bounded dirty-rect list, pixel snapping, partial present and raster scissoring |

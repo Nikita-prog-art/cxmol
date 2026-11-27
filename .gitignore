@@ -8,6 +8,7 @@
 # build runner publishes convenience symlinks at the repo root
 /libmol
 /test
+/test-qt5
 /hello
 /counter
 /todo
