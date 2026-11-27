@@ -1,5 +1,7 @@
 #include <mol/host/qt6.h>
 
+#include <mol/bricks/scroll.h>
+#include <mol/bricks/string.h>
 #include <mol/host/embed.h>
 #include <mol/paint/draw_list.h>
 #include <mol/raster/raster.h>
@@ -13,6 +15,7 @@
     #include <QtCore/QString>
     #include <QtGui/QFocusEvent>
     #include <QtGui/QImage>
+    #include <QtGui/QInputMethodEvent>
     #include <QtGui/QKeyEvent>
     #include <QtGui/QMouseEvent>
     #include <QtGui/QWheelEvent>
@@ -116,6 +119,54 @@ STD_TEST_SUITE(HostQt6Map) {
         STD_INSIST(cx::qt6::wheelNotches(0) == 0.0f);
     }
 
+    // Qt counts QString indices (UTF-16 code units), cx carries UTF-8 bytes: the
+    // adapter converts, and an astral code point is two units.
+    STD_TEST(Utf16PositionCountsQStringUnits) {
+        const StringView ascii(u8"abc");
+        STD_INSIST(cx::qt6::utf16Position(ascii, 0) == 0);
+        STD_INSIST(cx::qt6::utf16Position(ascii, 2) == 2);
+        STD_INSIST(cx::qt6::utf16Position(ascii, 3) == 3);
+        // Out of range clamps to the text length.
+        STD_INSIST(cx::qt6::utf16Position(ascii, 99) == 3);
+
+        const StringView cjk(u8"かき");
+        STD_INSIST(cx::qt6::utf16Position(cjk, 3) == 1);
+        STD_INSIST(cx::qt6::utf16Position(cjk, 6) == 2);
+        // A byte offset inside a sequence rounds down to the sequence start.
+        STD_INSIST(cx::qt6::utf16Position(cjk, 4) == 1);
+
+        const StringView astral(u8"😀");
+        STD_INSIST(cx::qt6::utf16Position(astral, 4) == 2);
+        STD_INSIST(cx::qt6::utf16Position(astral, 2) == 0);
+
+        STD_INSIST(cx::qt6::utf16Position(StringView{}, 0) == 0);
+    }
+
+    // The inverse conversion, for the preedit cursor: QInputMethodEvent's Cursor
+    // attribute start is a QString index and the queue carries UTF-8 bytes.
+    STD_TEST(Utf8OffsetIsTheInverseOfUtf16Position) {
+        const StringView ascii(u8"abc");
+        STD_INSIST(cx::qt6::utf8Offset(ascii, 0) == 0);
+        STD_INSIST(cx::qt6::utf8Offset(ascii, 2) == 2);
+        // Out of range clamps to the text length.
+        STD_INSIST(cx::qt6::utf8Offset(ascii, 99) == 3);
+
+        const StringView cjk(u8"かき");
+        STD_INSIST(cx::qt6::utf8Offset(cjk, 1) == 3);
+        STD_INSIST(cx::qt6::utf8Offset(cjk, 2) == 6);
+
+        // An astral code point is one code point but two UTF-16 units; an index
+        // inside the surrogate pair rounds down to the code point start.
+        const StringView astral(u8"😀");
+        STD_INSIST(cx::qt6::utf8Offset(astral, 1) == 0);
+        STD_INSIST(cx::qt6::utf8Offset(astral, 2) == 4);
+
+        STD_INSIST(cx::qt6::utf8Offset(StringView{}, 1) == 0);
+
+        // Round trip: every boundary maps back to itself.
+        STD_INSIST(cx::qt6::utf8Offset(cjk, static_cast<u32>(cx::qt6::utf16Position(cjk, 3))) == 3);
+    }
+
     STD_TEST(CanvasSizeRoundsLogicalToPhysical) {
         const cx::Size one = cx::qt6::canvasSize(cx::Size{320.0f, 200.0f}, 1.0f);
         STD_INSIST(one.w == 320.0f && one.h == 200.0f);
@@ -196,6 +247,35 @@ namespace {
             pixels.grow(static_cast<size_t>(stride) * static_cast<size_t>(height));
             std::memset(pixels.mutData(), 0, static_cast<size_t>(stride) * static_cast<size_t>(height));
             canvas = cx::Canvas{width, height, stride, static_cast<u8*>(pixels.mutData())};
+        }
+    };
+
+    // One field in a root, painted once so frame counting starts from a clean
+    // tree. Everything the IME tests assert runs through the real ViewRoot.
+    struct FieldScene {
+        cx::String field;
+        cx::ViewRoot root;
+        cx::DrawList list;
+
+        void init(cx::Rect bounds) {
+            root.setRoot(&field);
+            field.arrange(bounds);
+            STD_INSIST(root.paint(list));
+        }
+
+        ~FieldScene() {
+            root.setRoot(nullptr);
+        }
+
+        // Routes one polled event and settles the frame it asked for.
+        bool handle(cx::Event const& event) {
+            const bool handled = root.handle(event);
+
+            if (handled) {
+                STD_INSIST(root.paint(list));
+            }
+
+            return handled;
         }
     };
 }
@@ -481,6 +561,420 @@ STD_TEST_SUITE(HostQt6) {
         STD_INSIST(embed.embedHost().presentedPixels() == 128u * 96u);
 
         viewRoot.setRoot(nullptr);
+    }
+
+    // B25: the wheel sign and step used to be pinned only by a unit test of
+    // wheelNotches(). A real QWheelEvent through the widget, the queue and
+    // ViewRoot now proves the whole chain: one notch down is one wheelScrollStep
+    // of content offset, up returns to the top.
+    STD_TEST(RealWheelEventScrollsTheNearestScrollableByOneNotch) {
+        STD_INSIST(testApplication() != nullptr);
+
+        cx::Qt6Embed embed;
+        STD_INSIST(embed.available());
+
+        auto& surface = embed.surface();
+        surface.resize(cx::Size{64.0f, 48.0f});
+
+        cx::Scroll scroll;
+        cx::ViewRoot viewRoot;
+        viewRoot.setRoot(&scroll);
+        scroll.setContentHeight(400.0f);
+        scroll.arrange(cx::Rect{0.0f, 0.0f, 64.0f, 48.0f});
+        STD_INSIST(scroll.scrollable());
+        STD_INSIST(scroll.scrollOffset().y == 0.0f);
+
+        cx::DrawList list;
+        STD_INSIST(viewRoot.paint(list));
+
+        QWidget* widget = surface.widget();
+        STD_INSIST(widget != nullptr);
+
+        const QPointF pos(32.0, 24.0);
+
+        // angleDelta -120 = one notch toward the user = scroll down.
+        QWheelEvent down(pos, pos, QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(widget, &down);
+
+        cx::Event event{};
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::Wheel);
+        STD_INSIST(event.wheel.x == 0.0f && event.wheel.y == -1.0f);
+        STD_INSIST(viewRoot.handle(event));
+        STD_INSIST(scroll.scrollOffset().y == cx::wheelScrollStep);
+
+        // The other sign scrolls back to the top (one notch up).
+        QWheelEvent up(pos, pos, QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(widget, &up);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.wheel.y == 1.0f);
+        STD_INSIST(viewRoot.handle(event));
+        STD_INSIST(scroll.scrollOffset().y == 0.0f);
+
+        // Real hardware often reports pixel and angle deltas together;
+        // angleDelta is the source and the step stays one notch.
+        QWheelEvent both(pos, pos, QPoint(0, -40), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(widget, &both);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.wheel.y == -1.0f);
+        STD_INSIST(viewRoot.handle(event));
+        STD_INSIST(scroll.scrollOffset().y == cx::wheelScrollStep);
+
+        STD_INSIST(!embed.poll(event));
+        viewRoot.setRoot(nullptr);
+    }
+
+    // B25: a mouse event is not just translated, it drives hit testing, hover and
+    // focus in a real tree — the adapter fields read from QMouseEvent (position,
+    // button, modifiers) are exercised by the toolkit's own constructor.
+    STD_TEST(RealMouseEventsHoverAndFocusTheField) {
+        STD_INSIST(testApplication() != nullptr);
+
+        cx::Qt6Embed embed;
+        STD_INSIST(embed.available());
+
+        auto& surface = embed.surface();
+        surface.resize(cx::Size{64.0f, 48.0f});
+
+        FieldScene scene;
+        scene.init(cx::Rect{0.0f, 0.0f, 120.0f, 32.0f});
+
+        QWidget* widget = surface.widget();
+        STD_INSIST(widget != nullptr);
+        STD_INSIST(scene.root.hovered() == nullptr);
+
+        QMouseEvent move(QEvent::MouseMove, QPointF(10.0, 10.0), QPointF(10.0, 10.0), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(widget, &move);
+
+        cx::Event event{};
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::MouseMove);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.root.hovered() == &scene.field);
+        STD_INSIST(scene.root.cursor() == cx::Cursor::Text);
+
+        const u64 frames = scene.root.frame().frames();
+
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(10.0, 10.0), QPointF(10.0, 10.0), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(widget, &press);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::MouseDown);
+        STD_INSIST(event.button == cx::MouseButton::Left);
+        STD_INSIST(event.pos.x == 10.0f && event.pos.y == 10.0f);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.focused());
+        STD_INSIST(scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+
+        STD_INSIST(!embed.poll(event));
+    }
+
+    // B25: key field reads (key code, modifiers, UTF-8 text) through the toolkit
+    // constructor and into String's editing path, with the one-frame invariant.
+    STD_TEST(RealKeyEventsTypeIntoTheFocusedField) {
+        STD_INSIST(testApplication() != nullptr);
+
+        cx::Qt6Embed embed;
+        STD_INSIST(embed.available());
+
+        auto& surface = embed.surface();
+        surface.resize(cx::Size{64.0f, 48.0f});
+
+        FieldScene scene;
+        scene.init(cx::Rect{0.0f, 0.0f, 120.0f, 32.0f});
+        STD_INSIST(scene.field.focus());
+        STD_INSIST(scene.root.paint(scene.list));
+
+        QWidget* widget = surface.widget();
+        STD_INSIST(widget != nullptr);
+
+        u64 frames = scene.root.frame().frames();
+
+        // Shift+A types an uppercase letter: the Key and Mods fields, not
+        // QKeyEvent::text, are what String edits from.
+        QKeyEvent shiftA(QEvent::KeyPress, Qt::Key_A, Qt::ShiftModifier, QStringLiteral("A"));
+        QApplication::sendEvent(widget, &shiftA);
+
+        cx::Event event{};
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::KeyDown);
+        STD_INSIST(event.key == cx::Key::A);
+        STD_INSIST(cx::hasMod(event.mods, cx::Mods::Shift));
+        STD_INSIST(event.text == StringView(u8"A"));
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.Value() == StringView(u8"A"));
+        STD_INSIST(scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+        STD_INSIST(!scene.root.paint(scene.list));
+
+        frames = scene.root.frame().frames();
+
+        QKeyEvent backspace(QEvent::KeyPress, Qt::Key_Backspace, Qt::NoModifier);
+        QApplication::sendEvent(widget, &backspace);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::KeyDown);
+        STD_INSIST(event.key == cx::Key::Backspace);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.Value().empty());
+        STD_INSIST(scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+
+        STD_INSIST(!embed.poll(event));
+    }
+}
+
+// B16: the IME bridge. Every assertion goes through a real QInputMethodEvent sent
+// to the widget with QApplication::sendEvent (its constructor is public), the
+// adapter's queue and a real ViewRoot with a focused String.
+STD_TEST_SUITE(EmbedIme) {
+    STD_TEST(QtPreeditReachesTheFieldAndCommitInsertsInOneFrame) {
+        STD_INSIST(testApplication() != nullptr);
+
+        cx::Qt6Embed embed;
+        STD_INSIST(embed.available());
+        embed.surface().resize(cx::Size{200.0f, 48.0f});
+
+        FieldScene scene;
+        scene.init(cx::Rect{0.0f, 0.0f, 200.0f, 32.0f});
+        STD_INSIST(scene.field.focus());
+        STD_INSIST(scene.root.paint(scene.list));
+
+        QWidget* widget = embed.surface().widget();
+        STD_INSIST(widget != nullptr);
+
+        // The first preview starts a composition: the field shows the preview and
+        // the value is untouched.
+        QInputMethodEvent start(QStringLiteral("k"), {});
+        QApplication::sendEvent(widget, &start);
+
+        cx::Event event{};
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionStart);
+        STD_INSIST(event.text == StringView(u8"k"));
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.composing());
+        STD_INSIST(scene.field.composition() == StringView(u8"k"));
+        STD_INSIST(scene.field.Value().empty());
+
+        QInputMethodEvent update(QStringLiteral("か"), {});
+        QApplication::sendEvent(widget, &update);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionUpdate);
+        STD_INSIST(event.text == StringView(u8"か"));
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.composition() == StringView(u8"か"));
+        STD_INSIST(scene.field.Value().empty());
+
+        // Settle the preview's frames, then count what the commit costs.
+        const u64 frames = scene.root.frame().frames();
+
+        QInputMethodEvent commit(QString(), {});
+        commit.setCommitString(QStringLiteral("か"));
+        QApplication::sendEvent(widget, &commit);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionCommit);
+        STD_INSIST(event.text == StringView(u8"か"));
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(!scene.field.composing());
+        STD_INSIST(scene.field.Value() == StringView(u8"か"));
+
+        // Exactly one frame for the commit, and a second paint is a no-op frame.
+        STD_INSIST(scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+        STD_INSIST(!scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+
+        STD_INSIST(!embed.poll(event));
+    }
+
+    // B16: QInputMethodEvent carries the preedit cursor in a Cursor attribute
+    // whose start is a QString index. The bridge converts it to the byte offset
+    // the queue and String use, so the composition caret sits where the IME says
+    // rather than at the preview end.
+    STD_TEST(QtPreeditCursorPlacesTheCompositionCaret) {
+        STD_INSIST(testApplication() != nullptr);
+
+        cx::Qt6Embed embed;
+        STD_INSIST(embed.available());
+        embed.surface().resize(cx::Size{200.0f, 48.0f});
+
+        FieldScene scene;
+        scene.init(cx::Rect{10.0f, 20.0f, 180.0f, 32.0f});
+        STD_INSIST(scene.field.focus());
+        STD_INSIST(scene.root.paint(scene.list));
+
+        QWidget* widget = embed.surface().widget();
+        STD_INSIST(widget != nullptr);
+
+        // "かき" with the cursor after the first character: QChar index 1 is
+        // three UTF-8 bytes.
+        QInputMethodEvent start(QStringLiteral("かき"), {QInputMethodEvent::Attribute(QInputMethodEvent::Cursor, 1, 0)});
+        QApplication::sendEvent(widget, &start);
+
+        cx::Event event{};
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionStart);
+        STD_INSIST(event.text == StringView(u8"かき"));
+        STD_INSIST(event.textCaret == 3);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.composing());
+        STD_INSIST(scene.field.compositionCaret() == 3);
+
+        const cx::Rect middle = scene.field.caretRect();
+        STD_INSIST(middle.w == 1.0f);
+        STD_INSIST(scene.root.paint(scene.list));
+
+        // The cursor at the end of the preedit is QChar index 2 = six bytes.
+        QInputMethodEvent end(QStringLiteral("かき"), {QInputMethodEvent::Attribute(QInputMethodEvent::Cursor, 2, 0)});
+        QApplication::sendEvent(widget, &end);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionUpdate);
+        STD_INSIST(event.textCaret == 6);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.compositionCaret() == 6);
+        STD_INSIST(scene.field.caretRect().x > middle.x);
+
+        // No Cursor attribute: the adapter reports no cursor and the field falls
+        // back to the preview end, never to a stale offset.
+        QInputMethodEvent plain(QStringLiteral("かき"), {});
+        QApplication::sendEvent(widget, &plain);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionUpdate);
+        STD_INSIST(event.textCaret == cx::noTextCaret);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.compositionCaret() == 6);
+
+        // The commit still inserts the whole preview, and costs one frame.
+        const u64 frames = scene.root.frame().frames();
+
+        QInputMethodEvent commit(QString(), {});
+        commit.setCommitString(QStringLiteral("かき"));
+        QApplication::sendEvent(widget, &commit);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionCommit);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(!scene.field.composing());
+        STD_INSIST(scene.field.Value() == StringView(u8"かき"));
+        STD_INSIST(scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+
+        STD_INSIST(!embed.poll(event));
+    }
+
+    STD_TEST(QtEmptyPreeditCancelsAndLeavesTheValue) {
+        STD_INSIST(testApplication() != nullptr);
+
+        cx::Qt6Embed embed;
+        STD_INSIST(embed.available());
+        embed.surface().resize(cx::Size{200.0f, 48.0f});
+
+        FieldScene scene;
+        scene.init(cx::Rect{0.0f, 0.0f, 200.0f, 32.0f});
+        STD_INSIST(scene.field.focus());
+        STD_INSIST(scene.root.paint(scene.list));
+
+        QWidget* widget = embed.surface().widget();
+        STD_INSIST(widget != nullptr);
+
+        QInputMethodEvent start(QStringLiteral("xy"), {});
+        QApplication::sendEvent(widget, &start);
+
+        cx::Event event{};
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionStart);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.composition() == StringView(u8"xy"));
+
+        const u64 frames = scene.root.frame().frames();
+
+        // An empty preedit with no commit string is how Qt reports a cancelled
+        // composition.
+        QInputMethodEvent cancel(QString(), {});
+        QApplication::sendEvent(widget, &cancel);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionCancel);
+        STD_INSIST(event.text.empty());
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(!scene.field.composing());
+        STD_INSIST(scene.field.Value().empty());
+
+        STD_INSIST(scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+        STD_INSIST(!scene.root.paint(scene.list));
+
+        // A second empty preedit is not an event at all.
+        QInputMethodEvent quiet(QString(), {});
+        QApplication::sendEvent(widget, &quiet);
+        STD_INSIST(!embed.poll(event));
+    }
+
+    STD_TEST(QtInputMethodQueryAnswersFromThePublishedCaret) {
+        STD_INSIST(testApplication() != nullptr);
+
+        cx::Qt6Embed embed;
+        STD_INSIST(embed.available());
+        embed.surface().resize(cx::Size{200.0f, 48.0f});
+
+        FieldScene scene;
+        scene.init(cx::Rect{10.0f, 20.0f, 180.0f, 32.0f});
+
+        // An unfocused field publishes no caret.
+        STD_INSIST(scene.field.caretRect().w == 0.0f);
+
+        scene.field.setValue(StringView(u8"ab"));
+        STD_INSIST(scene.field.focus());
+
+        const cx::Rect caret = scene.field.caretRect();
+        STD_INSIST(caret.w == 1.0f && caret.h > 0.0f);
+        STD_INSIST(caret.x >= 10.0f && caret.x <= 190.0f);
+        STD_INSIST(caret.y >= 20.0f && caret.y + caret.h <= 52.0f);
+
+        embed.surface().setImeState(cx::ImeState{caret, scene.field.Value(), scene.field.caret()});
+
+        QWidget* widget = embed.surface().widget();
+        STD_INSIST(widget != nullptr);
+
+        const QRectF queried = widget->inputMethodQuery(Qt::ImCursorRectangle).toRectF();
+        STD_INSIST(queried.x() == caret.x && queried.y() == caret.y);
+        STD_INSIST(queried.width() == caret.w && queried.height() == caret.h);
+
+        STD_INSIST(widget->inputMethodQuery(Qt::ImSurroundingText).toString() == QStringLiteral("ab"));
+        STD_INSIST(widget->inputMethodQuery(Qt::ImCursorPosition).toInt() == 2);
+        STD_INSIST(widget->inputMethodQuery(Qt::ImAnchorPosition).toInt() == 2);
+        STD_INSIST(widget->inputMethodQuery(Qt::ImEnabled).toBool());
+
+        // A UTF-8 byte caret becomes a QString index: an astral code point is two
+        // UTF-16 units, and the surrounding text round-trips through QString.
+        embed.surface().setImeState(cx::ImeState{cx::Rect{}, StringView(u8"a😀"), 5u});
+        STD_INSIST(widget->inputMethodQuery(Qt::ImSurroundingText).toString() == QStringLiteral("a😀"));
+        STD_INSIST(widget->inputMethodQuery(Qt::ImCursorPosition).toInt() == 3);
+
+        // The caret moves with the value: Right then Left return the rectangle.
+        scene.field.setValue(StringView(u8"abc"));
+        const cx::Rect end = scene.field.caretRect();
+
+        cx::Event left{};
+        left.type = cx::EventType::KeyDown;
+        left.key = cx::Key::Left;
+        STD_INSIST(scene.field.onKeyDown(left));
+        const cx::Rect before = scene.field.caretRect();
+        STD_INSIST(before.x < end.x);
+
+        cx::Event right{};
+        right.type = cx::EventType::KeyDown;
+        right.key = cx::Key::Right;
+        STD_INSIST(scene.field.onKeyDown(right));
+        STD_INSIST(scene.field.caretRect().x == end.x);
     }
 }
 #endif

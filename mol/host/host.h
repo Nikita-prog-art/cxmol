@@ -164,6 +164,12 @@ namespace cx {
         CompositionCancel,
     };
 
+    // Event::textCaret value for "the toolkit did not say where its IME cursor
+    // is". String then draws and publishes the composition caret at the end of
+    // the preview, which is the pre-B16 behaviour and what a toolkit without a
+    // preedit cursor reports.
+    inline constexpr u32 noTextCaret = 0xffffffffu;
+
     // One input event. `pos` is in logical pixels (window points, not physical
     // pixels) with the origin at the window's top-left corner and y growing
     // down, matching the frozen geometry. `size` is only meaningful for Resize
@@ -182,6 +188,13 @@ namespace cx {
         // IME preview / committed bytes for the Composition* events. Borrowed:
         // valid until the next host call, like every other event field.
         stl::StringView text{};
+        // Where the IME cursor sits inside `text` on a CompositionStart/Update:
+        // a UTF-8 byte offset, and `noTextCaret` when the toolkit did not report
+        // one. It is a byte offset like String::caret(), not a character or
+        // UTF-16 index; the adapter converts from its toolkit's unit. String
+        // rounds it down to an editing-cluster boundary and clamps it to the
+        // preview, so a hostile or stale offset can never split a glyph.
+        u32 textCaret = noTextCaret;
 
         constexpr bool isMouse() const noexcept {
             return type == EventType::MouseMove || type == EventType::MouseDown || type == EventType::MouseUp || type == EventType::Wheel;

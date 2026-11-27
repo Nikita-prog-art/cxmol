@@ -1,5 +1,6 @@
 #include <mol/host/gtk4.h>
 
+#include <mol/bricks/string.h>
 #include <mol/host/embed.h>
 #include <mol/paint/draw_list.h>
 #include <mol/raster/raster.h>
@@ -121,6 +122,26 @@ STD_TEST_SUITE(HostGtk4Map) {
         STD_INSIST(right.x == 1.0f && right.y == 0.0f);
     }
 
+    // GTK's preedit cursor is "in characters" (code points), a third unit next
+    // to Qt's UTF-16 index and cx's UTF-8 byte offset. The bridge converts it
+    // here, and an astral code point counts once although it is four bytes.
+    STD_TEST(PreeditCursorConvertsCharactersToUtf8Bytes) {
+        const StringView ascii(u8"abc");
+        STD_INSIST(cx::gtk4::utf8OffsetFromChars(ascii, 0) == 0);
+        STD_INSIST(cx::gtk4::utf8OffsetFromChars(ascii, 2) == 2);
+        // Out of range clamps to the text length.
+        STD_INSIST(cx::gtk4::utf8OffsetFromChars(ascii, 99) == 3);
+
+        const StringView cjk(u8"かき");
+        STD_INSIST(cx::gtk4::utf8OffsetFromChars(cjk, 1) == 3);
+        STD_INSIST(cx::gtk4::utf8OffsetFromChars(cjk, 2) == 6);
+
+        const StringView astral(u8"😀");
+        STD_INSIST(cx::gtk4::utf8OffsetFromChars(astral, 1) == 4);
+
+        STD_INSIST(cx::gtk4::utf8OffsetFromChars(StringView{}, 1) == 0);
+    }
+
     STD_TEST(CanvasSizeRoundsLogicalToPhysical) {
         const cx::Size one = cx::gtk4::canvasSize(cx::Size{320.0f, 200.0f}, 1.0f);
         STD_INSIST(one.w == 320.0f && one.h == 200.0f);
@@ -172,6 +193,33 @@ namespace {
             pixels.grow(static_cast<size_t>(stride) * static_cast<size_t>(height));
             std::memset(pixels.mutData(), 0, static_cast<size_t>(stride) * static_cast<size_t>(height));
             canvas = cx::Canvas{width, height, stride, static_cast<u8*>(pixels.mutData())};
+        }
+    };
+
+    // One field in a root, painted once so frame counting starts clean.
+    struct FieldScene {
+        cx::String field;
+        cx::ViewRoot root;
+        cx::DrawList list;
+
+        void init(cx::Rect bounds) {
+            root.setRoot(&field);
+            field.arrange(bounds);
+            STD_INSIST(root.paint(list));
+        }
+
+        ~FieldScene() {
+            root.setRoot(nullptr);
+        }
+
+        bool handle(cx::Event const& event) {
+            const bool handled = root.handle(event);
+
+            if (handled) {
+                STD_INSIST(root.paint(list));
+            }
+
+            return handled;
         }
     };
 }
@@ -456,6 +504,164 @@ STD_TEST_SUITE(HostGtk4) {
         embed.present(frame.canvas);
 
         STD_INSIST(embed.embedHost().presentedPixels() == 128u * 96u);
+    }
+}
+
+// B16: the GTK IME bridge. A real GtkIMContext cannot be created without a
+// display (GTK4 has no offscreen backend), so the suite drives the exact entry
+// points the "preedit-changed"/"commit" signal handlers call. They are
+// platform-free: the surface queues Composition* events for the app loop, and
+// the field, the root and the frame counter are the same ones a live embedder
+// would use. The GtkIMContext signal glue itself is compile-checked only.
+STD_TEST_SUITE(EmbedIme) {
+    STD_TEST(GtkPreeditReachesTheFieldAndCommitInsertsInOneFrame) {
+        STD_INSIST(cx::Gtk4Embed::hasGtk4());
+
+        cx::Gtk4Embed embed;
+        auto& surface = embed.surface();
+
+        FieldScene scene;
+        scene.init(cx::Rect{0.0f, 0.0f, 200.0f, 32.0f});
+        STD_INSIST(scene.field.focus());
+        STD_INSIST(scene.root.paint(scene.list));
+
+        surface.dispatchImePreedit(StringView(u8"k"));
+
+        cx::Event event{};
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionStart);
+        STD_INSIST(event.text == StringView(u8"k"));
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.composing());
+        STD_INSIST(scene.field.composition() == StringView(u8"k"));
+        STD_INSIST(scene.field.Value().empty());
+
+        surface.dispatchImePreedit(StringView(u8"か"));
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionUpdate);
+        STD_INSIST(event.text == StringView(u8"か"));
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.composition() == StringView(u8"か"));
+
+        // The caret publish is on the same path; without an IM context (no
+        // display) it is a no-op that must not queue anything or crash.
+        surface.setImeState(cx::ImeState{scene.field.caretRect(), scene.field.Value(), scene.field.caret()});
+        STD_INSIST(!embed.poll(event));
+
+        const u64 frames = scene.root.frame().frames();
+
+        surface.dispatchImeCommit(StringView(u8"か"));
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionCommit);
+        STD_INSIST(event.text == StringView(u8"か"));
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(!scene.field.composing());
+        STD_INSIST(scene.field.Value() == StringView(u8"か"));
+
+        // One commit is exactly one frame; a clean second paint adds none.
+        STD_INSIST(scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+        STD_INSIST(!scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+
+        STD_INSIST(!embed.poll(event));
+    }
+
+    STD_TEST(GtkEmptyPreeditCancelsTheComposition) {
+        STD_INSIST(cx::Gtk4Embed::hasGtk4());
+
+        cx::Gtk4Embed embed;
+        auto& surface = embed.surface();
+
+        FieldScene scene;
+        scene.init(cx::Rect{0.0f, 0.0f, 200.0f, 32.0f});
+        STD_INSIST(scene.field.focus());
+        STD_INSIST(scene.root.paint(scene.list));
+
+        surface.dispatchImePreedit(StringView(u8"xy"));
+
+        cx::Event event{};
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionStart);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.composition() == StringView(u8"xy"));
+
+        const u64 frames = scene.root.frame().frames();
+
+        // GTK reports a cancelled composition as a preedit-changed with an empty
+        // preedit; the bridge maps that to CompositionCancel.
+        surface.dispatchImePreedit(StringView{});
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionCancel);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(!scene.field.composing());
+        STD_INSIST(scene.field.Value().empty());
+        STD_INSIST(scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+        STD_INSIST(!scene.root.paint(scene.list));
+
+        // Nothing left to cancel: no event, no frame.
+        surface.dispatchImePreedit(StringView{});
+        STD_INSIST(!embed.poll(event));
+    }
+
+    // B16: the preedit changed handler converts GTK's character cursor to a
+    // UTF-8 byte offset and passes it to this exact entry point; the composition
+    // caret belongs where the IME says, not at the preview end.
+    STD_TEST(GtkPreeditCursorReachesTheField) {
+        STD_INSIST(cx::Gtk4Embed::hasGtk4());
+
+        cx::Gtk4Embed embed;
+        auto& surface = embed.surface();
+
+        FieldScene scene;
+        scene.init(cx::Rect{10.0f, 20.0f, 180.0f, 32.0f});
+        STD_INSIST(scene.field.focus());
+        STD_INSIST(scene.root.paint(scene.list));
+
+        // "かき" with the cursor after the first character: one character is
+        // three UTF-8 bytes. This is what the handler derives.
+        surface.dispatchImePreedit(StringView(u8"かき"), cx::gtk4::utf8OffsetFromChars(StringView(u8"かき"), 1));
+
+        cx::Event event{};
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionStart);
+        STD_INSIST(event.text == StringView(u8"かき"));
+        STD_INSIST(event.textCaret == 3);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.compositionCaret() == 3);
+
+        const cx::Rect middle = scene.field.caretRect();
+        STD_INSIST(middle.w == 1.0f);
+        STD_INSIST(scene.root.paint(scene.list));
+
+        // A context that reports no cursor leaves the caret at the preview end.
+        surface.dispatchImePreedit(StringView(u8"かき"));
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionUpdate);
+        STD_INSIST(event.textCaret == cx::noTextCaret);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.compositionCaret() == 6);
+        STD_INSIST(scene.field.caretRect().x > middle.x);
+
+        // The commit inserts the whole preview in one frame.
+        const u64 frames = scene.root.frame().frames();
+
+        surface.dispatchImeCommit(StringView(u8"かき"));
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionCommit);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(!scene.field.composing());
+        STD_INSIST(scene.field.Value() == StringView(u8"かき"));
+        STD_INSIST(scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+
+        STD_INSIST(!embed.poll(event));
     }
 }
 #endif

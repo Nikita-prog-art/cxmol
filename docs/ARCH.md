@@ -167,6 +167,18 @@ and empty lists are no-ops.
   installs (`SDL3Host` → `SDL_SetClipboardText`, `Win32Host` →
   `CF_UNICODETEXT`). `set()` writes through, `refresh()` pulls the system copy in
   before a paste; a failure keeps the in-process copy.
+- The `Composition*` events are always queued by the host, never raised by the
+  tree: the Win32 `WM_IME_*` handler, SDL3's IME events and the Qt
+  `QInputMethodEvent`/GTK `GtkIMContext` bridges translate to one vocabulary,
+  and only the app loop routes them to the focused field. `String::caretRect()`
+  is the published caret (in `windowBounds()` space) that puts a candidate
+  window at the caret: Qt answers `ImCursorRectangle`/`ImSurroundingText`/
+  `ImCursorPosition` from it, GTK moves its IM context's cursor location.
+- `Event::textCaret` is the IME cursor *inside* the preview: a UTF-8 byte offset
+  (`noTextCaret` when the toolkit reports none). `String` snaps it down to an
+  editing cluster, paints the composition caret there and publishes that
+  rectangle through `caretRect()`, so the candidate window follows the
+  composition cursor; a commit still inserts the whole preview in one frame.
 - Introspection: `viewKind()` and `dumpProps()` feed `cx::dumpViewTree`, a
   deterministic pre-order dump with bounds and flags, used by `todo --inspector`.
 
@@ -299,12 +311,15 @@ Rules that hold across backends:
 | `HeadlessHost` | scriptable events, in-memory presents, counters; drives every UI test without a display |
 | `SDL3Host` | SDL3 window + `Sdl3GlSurface`; `SDL_VIDEODRIVER=offscreen` for headless GL; `HostConfig::gl` creates an `SDL_WINDOW_OPENGL` window (a real display refuses a GL context on a plain window); `pixelSize`/`videoDriver`/`readGlPixels`/`glSwapCount` for the live gate; compiles out under `__has_include`; installs the SDL clipboard backend; native builds only — on Windows it is the inert stub (see the UIA rule below) |
 | `Win32Host` | `WM_SIZE`/`WM_DPICHANGED`/`WM_PAINT`/`WM_IME_*`, DPI from `GetDpiForWindow`, idle via `MsgWaitForMultipleObjectsEx`, DIB `BitBlt` present, WGL 3.3 core, GDI `captureClientArea`/`writeBmp`, UIA provider hooks (the only Windows host that answers `WM_GETOBJECT`), `CF_UNICODETEXT` clipboard backend |
-| `EmbedHost` | platform-free: caller canvas, thread-safe event queue, damage present; the shape Qt/GTK adapters sit on |
-| `Qt6Embed` | `QWidget` without `Q_OBJECT`/signals; `QImage::Format_RGBA8888` matches `Canvas`, so present is a copy |
-| `Gtk4Embed` | `GtkDrawingArea` + five event controllers; cairo `ARGB32` needs a premultiply + channel swap per damaged pixel |
+| `EmbedHost` | platform-free: caller canvas, thread-safe event queue (queued text is copied per slot), composition helpers for toolkit IME bridges, damage present; the shape Qt/GTK adapters sit on |
+| `Qt6Embed` | `QWidget` without `Q_OBJECT`/signals; `QImage::Format_RGBA8888` matches `Canvas`, so present is a copy; `QInputMethodEvent` → `Composition*` (Cursor attribute → `textCaret`, a QString index converted to bytes), `inputMethodQuery` from `setImeState()` |
+| `Gtk4Embed` | `GtkDrawingArea` + five event controllers + one `GtkIMContext` (preedit/commit → `Composition*`, a character cursor converted to bytes, keys filtered through it); cairo `ARGB32` needs a premultiply + channel swap per damaged pixel |
 
 Rule for embedding and a11y: a provider thread **queues**, the app loop
 validates and **applies**. Nothing touches the live tree from a foreign thread.
+The IME bridges obey the same rule: a toolkit thread queues preedit/commit bytes,
+the `String` changes only when the app loop polls and routes them, and one
+committed composition costs one frame.
 
 **Rule — the UIA provider is Win32-host-only on Windows (B3).** SDL3 is not
 part of the Windows target: `build.py` consults pkg-config only for the native
@@ -441,6 +456,7 @@ stdwin) and fails on the first red test.
 | uia-xproc | `./dev/uia.sh` | two Windows processes: `todo --uia-provider` (pid/HWND printed) and the external `uia_client.exe`; the client walks the tree (10 nodes) and must receive focus/name/value/enabled/structure/text events, with `provider_pid != client_pid` and a value write the provider applied |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
 | matrix | `./dev/matrix.sh` | the build/accept/win/atspi/codegen gates in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2. The live gate stays separate: it needs a real display and a quiet CPU sample. |
+| embed IME | `./.build/tst/test EmbedIme` | Qt `QInputMethodEvent` and the GTK IM bridge → `Composition*` → focused `String` (preview, preedit cursor, commit, cancel), exactly **1** frame per commit, `inputMethodQuery` from the published caret; the wheel/mouse/key fields B25 left ungated run in `HostQt6` |
 
 Budgets: CPU 1440p scroll p95 ≤ 4500 µs (p50 ≈ 2.5 ms); 4K p95 ≤ 16 600 µs
 per renderer, 25 000 µs for the software rasterizer (llvmpipe); CPU-vs-GL
@@ -556,6 +572,19 @@ Environment facts and failure modes worth knowing before touching this code:
 - **Windows virtual keys overlap ASCII**: `VK_DELETE` is `0x2E` (`'.'`) and
   `VK_RIGHT` is `0x27` (`'\''`), so `Win32Host::keyFromVirtualKey` resolves the
   named keys first and only then falls back to the printable table.
+  `QApplication` per process. A `GtkIMContext` needs a display too, so the IME
+  bridge runs through `dispatchImePreedit`/`dispatchImeCommit` (the exact calls
+  the `preedit-changed`/`commit` handlers make) and the `GtkIMContext` signal
+  glue is compile-checked only; preedit attributes (underline segments) are not
+  bridged because `cx::Event` carries plain UTF-8. On the Qt side
+  `WA_InputMethodEnabled` + `ImEnabled` are what make Qt deliver
+  `inputMethodEvent`, and `ImCursorPosition` is a `QString` (UTF-16) index while
+  cx carries UTF-8 bytes (`qt6::utf16Position` converts); the preedit `Cursor`
+  attribute is the same QString index (`qt6::utf8Offset` converts back). GTK
+  counts its preedit cursor in *characters* — a third unit next to Qt's UTF-16
+  and cx's bytes (`gtk4::utf8OffsetFromChars`). SDL3 and Win32 report no preedit
+  cursor, so their preview caret stays at the end (`noTextCaret`). The
+  `GdkEvent` field reads in the GTK controllers remain unexercised (B25).
 - **`stl::Buffer::grow()` keeps `used()`, not `length()`** — raw storage must be
   bounded by `capacity()`, or presents silently do nothing.
 - **`u8` is `char8_t`**: casts to `BYTE*`/`char*` are explicit.
