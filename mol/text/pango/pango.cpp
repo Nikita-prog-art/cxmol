@@ -3,10 +3,12 @@
 #include <stdlib.h>
 
 #if CX_PANGO_COMPILED_IN
+#include <pango/pangofc-font.h>
 #include <pango/pangoft2.h>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_TRUETYPE_TABLES_H
 
 #include <cstring>
 #include <new>
@@ -131,6 +133,58 @@ namespace cx {
             std::memcpy(&bits, &value, sizeof(bits));
             return bits;
         }
+
+        // Identity of a font program as FreeType sees it: the 'head' table's
+        // checkSumAdjustment, which is derived from the whole file. Two faces
+        // opened over the same bytes agree; another build or version of the same
+        // family does not. 0 means "unknown".
+        u32 faceIdentity(FT_Face face) noexcept {
+            if (face == nullptr) {
+                return 0;
+            }
+
+            // FT_Byte is unsigned char; cx::u8 is char8_t (ARCH §15).
+            FT_Byte head[54] = {};
+            FT_ULong length = sizeof(head);
+
+            if (FT_Load_Sfnt_Table(face, FT_SFNT_HEAD, 0, head, &length) != 0 || length < 12) {
+                return 0;
+            }
+
+            return (static_cast<u32>(head[8]) << 24) | (static_cast<u32>(head[9]) << 16) | (static_cast<u32>(head[10]) << 8) | static_cast<u32>(head[11]);
+        }
+
+        // True when the shaper's item font is the very font program rasterize()
+        // loads glyph ids from. Pango resolves the family through fontconfig, so
+        // "DejaVu Sans" is only assumed to be our committed face after this
+        // check: a substituted or newer file numbers its glyphs differently, and
+        // stamping those ids would paint the wrong outlines.
+        bool sameFace(PangoFont* font, u32 ourIdentity) noexcept {
+            if (font == nullptr || ourIdentity == 0 || !PANGO_IS_FC_FONT(font)) {
+                return false;
+            }
+
+            // pango_fc_font_lock_face() is deprecated in favour of the HarfBuzz
+            // font handle, which is not what rasterize() loads from, so the face
+            // itself is the only answer to the question asked here.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+            FT_Face face = pango_fc_font_lock_face(PANGO_FC_FONT(font));
+#pragma GCC diagnostic pop
+
+            if (face == nullptr) {
+                return false;
+            }
+
+            const u32 identity = faceIdentity(face);
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+            pango_fc_font_unlock_face(PANGO_FC_FONT(font));
+#pragma GCC diagnostic pop
+
+            return identity != 0 && identity == ourIdentity;
+        }
     }
 
     struct PangoTextBackend::Impl {
@@ -164,6 +218,9 @@ namespace cx {
         PangoContext* context = nullptr;
         FT_Library library = nullptr;
         FT_Face face = nullptr;
+        // Identity of `face` (see faceIdentity): shaped glyph ids are stamped
+        // only for items whose font resolves to this very program.
+        u32 faceId = 0;
         mutable i32 pixelSize = 0;
 
         ShapeEntry shapeCache[shapeCacheCapacity];
@@ -179,6 +236,9 @@ namespace cx {
         u64 metricsMisses = 0;
         u64 metricsEvictions = 0;
         u64 allocations = 0;
+        u64 inkGlyphLoads = 0;
+        u64 inkCodepointLoads = 0;
+        u64 inkFailedLoads = 0;
 
         ~Impl() noexcept {
             if (face != nullptr) {
@@ -317,6 +377,10 @@ namespace cx {
         if (path.length() == 0 || FT_New_Face(impl_->library, reinterpret_cast<const char*>(path.data()), 0, &impl_->face) != 0) {
             impl_->face = nullptr;
         }
+
+        // The identity rasterize() loads glyph ids from; shape() stamps an id
+        // only for a shaper item that resolves to this program.
+        impl_->faceId = faceIdentity(impl_->face);
     }
 
     PangoTextBackend::~PangoTextBackend() noexcept {
@@ -471,6 +535,12 @@ namespace cx {
 
             pango_shape(reinterpret_cast<const char*>(text.data()) + item->offset, item->length, &item->analysis, glyphsRun);
 
+            // The shaped glyph ids are only meaningful for the face that produced
+            // them: stamp them when this item resolves to the very font program
+            // rasterize() loads from, and leave noGlyphId otherwise so a joined
+            // form is drawn isolated instead of wrong.
+            const bool ownFace = sameFace(item->analysis.font, impl_->faceId);
+
             for (int i = 0; i < glyphsRun->num_glyphs; ++i) {
                 const PangoGlyphInfo& info = glyphsRun->glyphs[i];
                 const f32 advance = static_cast<f32>(info.geometry.width) / PANGO_SCALE;
@@ -485,6 +555,10 @@ namespace cx {
                     glyph.cluster = static_cast<u32>(cluster);
                     glyph.x = penX;
                     glyph.advance = advance;
+                    // PANGO_GLYPH_INVALID_INPUT is the noGlyphId bit pattern, so
+                    // an entry Pango could not map falls back to the code point
+                    // exactly like a run from a backend without a shaper.
+                    glyph.glyph = ownFace ? static_cast<u32>(info.glyph) : noGlyphId;
                     ++stored;
                 }
 
@@ -568,7 +642,22 @@ namespace cx {
         for (size_t i = 0; i < shaped.count; ++i) {
             const Glyph& glyph = shaped.glyphs[i];
 
-            if (FT_Load_Char(impl_->face, glyph.codepoint, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0) {
+            // Ink comes from the shaped glyph id when the shaper stamped one, and
+            // from the code point only when it did not (a run shaped by a backend
+            // without a shaper, a foreign-face item, or Pango's invalid-input
+            // marker). Loading the code point for a joined form was B4: the
+            // advance was right and the outline was the isolated one.
+            const bool byId = glyph.glyph != noGlyphId;
+            const FT_UInt index = byId ? static_cast<FT_UInt>(glyph.glyph) : FT_Get_Char_Index(impl_->face, glyph.codepoint);
+
+            if (byId) {
+                ++impl_->inkGlyphLoads;
+            } else {
+                ++impl_->inkCodepointLoads;
+            }
+
+            if (FT_Load_Glyph(impl_->face, index, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0) {
+                ++impl_->inkFailedLoads;
                 continue;
             }
 
@@ -688,6 +777,30 @@ namespace cx {
         stats.metricsEntries = impl_->metricsEntries;
 
         return stats;
+    }
+
+    PangoTextBackend::InkStats PangoTextBackend::inkStats() const noexcept {
+        InkStats stats{};
+
+        if (impl_ == nullptr) {
+            return stats;
+        }
+
+        stats.glyphLoads = impl_->inkGlyphLoads;
+        stats.codepointLoads = impl_->inkCodepointLoads;
+        stats.failedLoads = impl_->inkFailedLoads;
+
+        return stats;
+    }
+
+    void PangoTextBackend::resetInkStats() noexcept {
+        if (impl_ == nullptr) {
+            return;
+        }
+
+        impl_->inkGlyphLoads = 0;
+        impl_->inkCodepointLoads = 0;
+        impl_->inkFailedLoads = 0;
     }
 
     void PangoTextBackend::clearCache() noexcept {

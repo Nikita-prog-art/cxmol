@@ -186,6 +186,91 @@ namespace {
         cx::f32 descent_;
         bool refuse_;
     };
+
+    // Stamps one shaped id per glyph and records the ids it is handed back in
+    // rasterize(), so the text command can be checked for forwarding
+    // Glyph::glyph unchanged (B4: the id must survive shaping, the scratch
+    // buffer and the mask-extent path).
+    class GlyphIdRecorder final: public cx::TextBackend {
+    public:
+        static constexpr size_t maxRecorded = 32;
+
+        bool match(stl::StringView) const noexcept override {
+            return true;
+        }
+
+        cx::ShapedText shape(stl::StringView text, cx::TextStyle, cx::Glyph* glyphs, size_t capacity) const noexcept override {
+            cx::ShapedText shaped{};
+
+            shaped.glyphs = glyphs;
+            shaped.width = static_cast<cx::f32>(text.length()) * 8.0f;
+            shaped.ascent = 10.0f;
+            shaped.descent = 4.0f;
+            shaped.clusters = text.length();
+
+            if (glyphs == nullptr) {
+                shaped.count = 0;
+                shaped.truncated = text.length() != 0;
+                return shaped;
+            }
+
+            const size_t count = text.length() < capacity ? text.length() : capacity;
+
+            for (size_t i = 0; i < count; ++i) {
+                glyphs[i] = cx::Glyph{
+                    text[i],
+                    static_cast<u32>(i),
+                    static_cast<u32>(i),
+                    static_cast<cx::f32>(i) * 8.0f,
+                    8.0f,
+                    firstId + static_cast<u32>(i),
+                };
+            }
+
+            shaped.count = count;
+            shaped.truncated = count < text.length();
+
+            return shaped;
+        }
+
+        bool rasterize(const cx::ShapedText& shaped, cx::Point, u8* mask, i32 width, i32 height, i32 stride) const noexcept override {
+            recorded_ = shaped.count < maxRecorded ? shaped.count : maxRecorded;
+
+            for (size_t i = 0; i < recorded_; ++i) {
+                ids_[i] = shaped.glyphs[i].glyph;
+            }
+
+            if (mask == nullptr || width <= 0 || height <= 0 || stride < width) {
+                return false;
+            }
+
+            for (i32 y = 0; y < height; ++y) {
+                for (i32 x = 0; x < width; ++x) {
+                    mask[static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x)] = static_cast<u8>(64);
+                }
+            }
+
+            return true;
+        }
+
+        cx::TextMetrics metrics(cx::TextStyle) const noexcept override {
+            return cx::TextMetrics{8.0f, 10.0f, 4.0f, 16.0f};
+        }
+
+        static constexpr u32 firstId = 1000u;
+
+        size_t recorded() const noexcept {
+            return recorded_;
+        }
+
+        u32 id(size_t index) const noexcept {
+            return ids_[index];
+        }
+
+    private:
+        mutable u32 ids_[maxRecorded] = {};
+        mutable size_t recorded_ = 0;
+    };
 }
 
 STD_TEST_SUITE(PaintRaster) {
@@ -948,5 +1033,29 @@ STD_TEST_SUITE(PaintRaster) {
         cx::rasterize(list, second);
 
         STD_INSIST(sameBytes(firstPixels, secondPixels));
+    }
+
+    // B4 recording gate at the paint layer: whatever shape() stamps in
+    // Glyph::glyph reaches rasterize() untouched, so the backend can load the
+    // shaped outline instead of the code point.
+    STD_TEST(TextCommandForwardsShapedGlyphIds) {
+        GlyphIdRecorder recorder;
+        stl::Buffer pixels;
+        cx::Canvas canvas;
+
+        initPixels(pixels, canvas, 32, 16, 128);
+        fillCanvas(canvas, white);
+
+        cx::DrawList list;
+
+        list.text(cx::Point{0, 12}, u8"AB", red);
+        cx::rasterize(list, canvas, &recorder);
+
+        STD_INSIST(recorder.recorded() == 2);
+        STD_INSIST(recorder.id(0) == GlyphIdRecorder::firstId);
+        STD_INSIST(recorder.id(1) == GlyphIdRecorder::firstId + 1);
+
+        // The run inked the canvas, so the record is not from a degenerate pass.
+        STD_INSIST(!allPixelsAre(canvas, white));
     }
 }
