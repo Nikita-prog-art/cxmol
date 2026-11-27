@@ -42,6 +42,18 @@ what the gate proves — the historical detail lives in the commit.
   texture-change flush (the GL path has one shader/atlas), text in the pixel
   model, AA edges.
 
+- **B7 — UAX#14 line breaking and cluster-aware splits**
+  `breakLines` is one greedy pass over clusters with a last-opportunity record:
+  an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
+  clusters, forced splits keep base + marks + ZWJ sequences together and absorb a
+  trailing hyphen/closer. O(n), no heap, deterministic. Gate: 12 new tests
+  (TextBreak + a Pango Arabic case) that fail on the old implementation
+  (ERR 10); a 400k-case scratch fuzz (not committed) found 0 invariant
+  violations. Not covered: LB25 numbers, dictionary rules (Thai/Indic), the CJK
+  ID class, mandatory BK/CR/LF breaks, a hyphen glyph at a soft break, LB19
+  quotes, only ASCII SP is a delimiter; proportional backends still measure
+  advance per code point.
+
 ## Backlog
 
 ### Platform coverage
