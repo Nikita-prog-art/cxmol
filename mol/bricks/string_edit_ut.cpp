@@ -329,4 +329,128 @@ STD_TEST_SUITE(BricksStringEdit) {
         STD_INSIST(field.onKeyDown(event));
         STD_INSIST(field.Value() == u8"abb");
     }
+
+    STD_TEST(HomeAndEndMoveToTheLogicalEdges) {
+        static const cx::StringView hebrewShalom = u8"\u05E9\u05DC\u05D5\u05DD";
+
+        cx::ViewRoot root;
+        cx::String field;
+        cx::DrawList list;
+
+        root.setRoot(&field);
+        field.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 32.0f});
+        field.setValue(u8"caf\u00E9");
+        STD_INSIST(field.focus());
+        list.clear();
+        root.paint(list);
+
+        STD_INSIST(field.caret() == 5);
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home)));
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(root.frameNeeded());
+
+        list.clear();
+        root.paint(list);
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::End)));
+        STD_INSIST(field.caret() == 5);
+
+        // Home and End are logical: in RTL text Home is the logical first
+        // cluster (the visual right edge), End the logical last one.
+        field.setValue(hebrewShalom);
+        STD_INSIST(field.caret() == 8);
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home)));
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::End)));
+        STD_INSIST(field.caret() == 8);
+        STD_INSIST(field.Value() == hebrewShalom);
+
+        // Already at the edge: consumed, no frame.
+        list.clear();
+        root.paint(list);
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::End)));
+        STD_INSIST(field.caret() == 8);
+        STD_INSIST(!root.frameNeeded());
+
+        root.setRoot(nullptr);
+    }
+
+    STD_TEST(DeleteRemovesTheClusterAfterTheCaret) {
+        cx::ViewRoot root;
+        cx::String field;
+        cx::DrawList list;
+
+        root.setRoot(&field);
+        field.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 32.0f});
+        field.setValue(u8"caf\u00E9");
+        STD_INSIST(field.focus());
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home)));
+
+        // 'c' is one cluster; Delete removes it from the caret, not from the
+        // end like Backspace.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Delete)));
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(field.Value() == u8"af\u00E9");
+        STD_INSIST(validUtf8(field.Value()));
+
+        // Move to the two-byte cluster and delete it as a whole.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::End)));
+        STD_INSIST(field.caret() == 4);
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Left)));
+        STD_INSIST(field.caret() == 2);
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Delete)));
+        STD_INSIST(field.Value() == u8"af");
+        STD_INSIST(validUtf8(field.Value()));
+
+        // At the end: consumed, nothing changes, no frame.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::End)));
+        list.clear();
+        root.paint(list);
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Delete)));
+        STD_INSIST(field.Value() == u8"af");
+        STD_INSIST(!root.frameNeeded());
+
+        root.setRoot(nullptr);
+    }
+
+    STD_TEST(DeleteKeepsABaseWithItsCombiningMarks) {
+        // 'e' + U+0301 COMBINING ACUTE ACCENT is one editing cluster; Delete
+        // must take the mark with the base, never leave a bare mark behind.
+        static const u8 text[] = {u8'e', static_cast<u8>(0xCC), static_cast<u8>(0x81), u8'x'};
+
+        cx::String field;
+        field.setValue(cx::StringView(text, sizeof(text)));
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home)));
+        STD_INSIST(field.caret() == 0);
+
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Delete)));
+        STD_INSIST(field.Value() == u8"x");
+        STD_INSIST(validUtf8(field.Value()));
+
+        // The same cluster deleted with Backspace from the other side.
+        field.setValue(cx::StringView(text, sizeof(text)));
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home)));
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Right)));
+        STD_INSIST(field.caret() == 3);
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Backspace)));
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(field.Value() == u8"x");
+        STD_INSIST(validUtf8(field.Value()));
+    }
+
+    STD_TEST(DeleteInRtlTextRemovesTheLogicalNextCluster) {
+        static const u8 mixed[] = {
+            static_cast<u8>(0xD7), static_cast<u8>(0xA9), static_cast<u8>(0xD7), static_cast<u8>(0x9C), static_cast<u8>(0xD7), static_cast<u8>(0x95), static_cast<u8>(0xD7), static_cast<u8>(0x9D),
+        };
+
+        cx::String field;
+        field.setValue(cx::StringView(mixed, sizeof(mixed)));
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home)));
+        STD_INSIST(field.caret() == 0);
+
+        // Delete removes the first logical cluster, whichever way it is drawn.
+        STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Delete)));
+        STD_INSIST(field.caret() == 0);
+        STD_INSIST(field.Value() == cx::StringView(mixed + 2, sizeof(mixed) - 2));
+        STD_INSIST(validUtf8(field.Value()));
+    }
 }

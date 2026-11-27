@@ -272,6 +272,35 @@ namespace cx {
                 }
                 return true;
             }
+            case Key::Delete: {
+                // Deletes the cluster after the caret, mirroring Backspace. A
+                // Delete at the logical end is consumed and changes nothing.
+                const u32 end = cx::nextClusterBoundary(Value(), caret_);
+
+                if (end > caret_) {
+                    for (u32 i = end; i < valueLength_; ++i) {
+                        value_[caret_ + (i - end)] = value_[i];
+                    }
+
+                    valueLength_ -= end - caret_;
+                    invalidate();
+                }
+                return true;
+            }
+            case Key::Home:
+            case Key::End: {
+                // Logical edges of the single line: Home is the first cluster
+                // and End the last, whichever direction the value reads. In RTL
+                // text Home therefore sits at the visual right edge, exactly
+                // where the caret starts after typing.
+                const u32 next = event.key == Key::Home ? 0u : valueLength_;
+
+                if (next != caret_) {
+                    caret_ = next;
+                    invalidate();
+                }
+                return true;
+            }
             default:
                 break;
         }

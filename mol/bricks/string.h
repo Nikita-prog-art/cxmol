@@ -33,10 +33,11 @@ namespace cx {
     // a US layout, with their Shift variants) insert at the caret — from the
     // character a host attaches to the event when it has one (Qt6/GTK4), else
     // from cx::keyAscii(); Left/Right move by cluster in visual order,
-    // Backspace deletes the cluster before the caret, Enter invokes Submit,
-    // Escape blurs. Ctrl/Alt chords are shortcuts, not text. Key codes still
-    // produce ASCII; arbitrary UTF-8 arrives through setValue() or the IME
-    // composition events (which commit at the caret).
+    // Home/End jump to the logical edges of the line, Backspace and Delete
+    // remove the cluster before/after the caret, Enter invokes Submit, Escape
+    // blurs. Ctrl/Alt chords are shortcuts, not text. Key codes still produce
+    // ASCII; arbitrary UTF-8 arrives through setValue() or the IME composition
+    // events (which commit at the caret).
     class String: public View {
     public:
         static constexpr u32 valueCapacity = 64;
