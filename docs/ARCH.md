@@ -458,9 +458,30 @@ View tree ──dumpA11yTree──────────► deterministic text
   every later path: the diff compares object identity per path and, for a path
   whose occupant changed, emits a remove followed by an add, which is what a
   path-keyed cache needs. The first publish is the baseline, like the events.
+- **Granular accessible edits.** `EditableText.InsertText(offset, text, length)`,
+  `EditableText.DeleteText(start, end)`, `Text.SetCaretOffset` and the five
+  selection methods answer true now: the provider validates the view, converts
+  AT-SPI character offsets (code points) to UTF-8 byte offsets at the queue
+  boundary and queues one typed `A11yTextEdit`; the app loop applies it through
+  `View::a11y*` and publishes. Edits clamp to editing clusters (insert and caret
+  round down, delete/selection grow to whole clusters), refuse when the node is
+  disabled — B21's single `a11yEnabled()` source — and cost one frame.
+  `TextChanged` carries the minimal changed span (common prefix/suffix, the
+  atk-adaptor `(start, length)` shape) plus the edited text, and `TextCaretMoved`
+  and `TextSelectionChanged` are new event kinds; the snapshot carries `caret`,
+  `selectionStart` and `selectionEnd` in bytes, which the cache items read too.
 - Registration (AT-SPI): `org.a11y.Bus.GetAddress`, private connection,
   `Socket.Embed` against the registry root; registryd calls back into the new
   object before the reply, so the embed wait loop keeps dispatching.
+- **UIA text.** The text field implements `ITextProvider`/`ITextRangeProvider`:
+  `DocumentRange`, `GetSelection` (the caret is an empty range), `GetText`,
+  `GetBoundingRectangles`, `CompareEndpoints`, `Move`/`MoveEndpointByUnit`
+  (`Character`, `Document`), `ExpandToEnclosingUnit`, and selection writes that
+  queue through `Win32Host::takeUiaSelection`. UIA has no InsertText/DeleteText
+  (only `IValueProvider.SetValue`), so granular edits stay AT-SPI-only, and it has
+  no caret event, so `TextCaretMoved` maps onto
+  `UIA_Text_TextSelectionChangedEventId` — a client cannot tell caret from
+  selection.
 - The snapshot is taken on the app thread; provider calls never walk the live
   tree. Bounds are already scroll-translated, exactly like `paintTree`.
 - Cross-process verification is a gate of its own (`./dev/uia.sh`):
@@ -499,9 +520,9 @@ stdwin) and fails on the first red test.
 
 | Gate | Command | Proves |
 | --- | --- | --- |
-| native | `JOBS=8 ./dev/build.sh` | build + full suite, **523** tests, 0 ERR, plus `.build/tst/test-qt5` with the **21** Qt5 adapter tests when pkg-config finds Qt5Widgets (otherwise an honest SKIP line) |
+| native | `JOBS=8 ./dev/build.sh` | build + full suite, **535** tests, 0 ERR, plus `.build/tst/test-qt5` with the **21** Qt5 adapter tests when pkg-config finds Qt5Widgets (otherwise an honest SKIP line) |
 | acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob and SPIR-V generators produce the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--text=pango --compare --script-scene [--scale]`, `--compare --vk` (and `--scale=1.5`) — same tolerances, honest SKIP line when no ICD is visible in-process, `--bench4k` (with the budget lines), `--gl-idle`; `dev/shot.sh --selftest`; AT-SPI line |
-| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **463** tests run natively in WSL (the Vulkan backend compiles to its headerless SKIP path there, so only the six GPU-free `VkModel` tests run), dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL; fails unless `sdl3: windows compiled=0 uia=win32-only` is still the honest B3 line |
+| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **475** tests run natively in WSL (the Vulkan backend compiles to its headerless SKIP path there, so only the six GPU-free `VkModel` tests run), dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL; fails unless `sdl3: windows compiled=0 uia=win32-only` is still the honest B3 line |
 | visual | `./dev/shot.sh <bmp> [x,y,w,h ...]` | the human visual check (B17): BMP → PNG plus one PNG per crop under `.tmp/`, with python3 `zlib`/`struct` only (no ImageMagick CLI, no netpbm, no PIL/ffmpeg — none of them is a project requirement); one `shot:` line per image with `pixels`, `differing`, `nonblank_share` and `colors`. Exits non-zero on a missing, unreadable, truncated, empty or flat BMP, and `--selftest` (run by `accept.sh`) asserts exactly those failures |
 | live | `./dev/live.sh` | one interactive session per platform on a real display: a visible Wayland SDL3 window through `GlRenderer` (frames, swaps, non-blank GL back buffer, BMP→PNG under `.tmp/`) plus idle CPU sampled from `/proc/<pid>/stat` (1 s settle, then 3 s; 0.00 % on WSLg/llvmpipe), and Win32+GL through WSL interop in the Console session (`--win32-idle --gl` counters, back-buffer `--win32-shot --gl` BMP→PNG); honestly SKIPs without a Wayland socket or interop |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener, plus a raw libdbus `Cache.GetItems`/`AddAccessible`/`RemoveAccessible` probe before/after a todo row add and delete |
