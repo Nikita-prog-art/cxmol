@@ -59,6 +59,7 @@
 
 #include <app/todo/todo_bench.h>
 #include <app/todo/todo_gl.h>
+#include <app/todo/todo_vk.h>
 #include <mol/a11y/a11y.h>
 
 #include <app/todo/todo_harness.h>
@@ -2884,7 +2885,7 @@ namespace {
 
     // B13: a shaped-run comparison scene. Two code points collapse into one
     // ligature glyph, Arabic joins inside a word and Arabic/Hebrew are RTL, so
-    // the CPU paints the shaped outlines and the GL atlas has to follow the
+    // the CPU paints the shaped outlines and the GPU atlas has to follow the
     // same glyph ids instead of the code points. Coordinates are logical
     // points: the scaled CPU list and the renderer's content scale both work
     // from here. The panel is a plain white background with dark text so the
@@ -2930,10 +2931,13 @@ namespace {
         }
     }
 
-    int runCompare(cx::f32 scale, bool scriptScene) {
-#if CX_TODO_GL
-        // Offscreen video: headless pixel comparison must not touch a desktop.
-        cx::sdl3glPreferOffscreen();
+    // CPU vs GPU pixel comparison of one deterministic scene. Templated over the
+    // target so the GL and the Vulkan halves share the scene, the tolerance and
+    // the definition of "differing pixel": only the backend that produced the
+    // pixels changes between `--compare` and `--compare --vk`. The scene is the
+    // todo UI by default and the B13 shaped-run panel under `--script-scene`.
+    template <typename Target>
+    int runCompareWith(cx::f32 scale, bool scriptScene, Target& target) {
         constexpr i32 width = 800;
         constexpr i32 height = 600;
         const i32 pixelWidth = static_cast<i32>(static_cast<cx::f32>(width) * scale + 0.5f);
@@ -2988,9 +2992,9 @@ namespace {
         ScaledTextBackend scaledBackend{&backend, scale};
         cx::rasterize(scaledList, canvas, &scaledBackend);
 
-        todo_gl::GlTarget target;
         if (!target.init(pixelWidth, pixelHeight)) {
-            fprintf(stderr, "todo: --compare could not create the GL target\n");
+            fprintf(stderr, "todo: --compare could not create the %s target: %s\n", target.renderer.backendName(), target.reason());
+
             return 1;
         }
         target.renderer.setTextBackend(&backend);
@@ -3002,7 +3006,8 @@ namespace {
         target.draw(list);
         target.finish();
         if (!target.read()) {
-            fprintf(stderr, "todo: --compare could not read the GL framebuffer\n");
+            fprintf(stderr, "todo: --compare could not read the %s framebuffer\n", target.renderer.backendName());
+
             return 1;
         }
 
@@ -3015,11 +3020,11 @@ namespace {
 
             for (i32 x = 0; x < pixelWidth; ++x) {
                 const u8* cpu = row + static_cast<size_t>(x) * 4u;
-                const cx::Color gl = target.pixel(x, y);
-                const int dr = static_cast<int>(cpu[0]) - static_cast<int>(gl.r);
-                const int dg = static_cast<int>(cpu[1]) - static_cast<int>(gl.g);
-                const int db = static_cast<int>(cpu[2]) - static_cast<int>(gl.b);
-                const int da = static_cast<int>(cpu[3]) - static_cast<int>(gl.a);
+                const cx::Color gpu = target.pixel(x, y);
+                const int dr = static_cast<int>(cpu[0]) - static_cast<int>(gpu.r);
+                const int dg = static_cast<int>(cpu[1]) - static_cast<int>(gpu.g);
+                const int db = static_cast<int>(cpu[2]) - static_cast<int>(gpu.b);
+                const int da = static_cast<int>(cpu[3]) - static_cast<int>(gpu.a);
                 const int adr = dr < 0 ? -dr : dr;
                 const int adg = dg < 0 ? -dg : dg;
                 const int adb = db < 0 ? -db : db;
@@ -3034,16 +3039,18 @@ namespace {
 
         const double mean = sum / (static_cast<double>(pixelsCount) * 4.0);
         const double fraction = static_cast<double>(differing) / static_cast<double>(pixelsCount);
+        const char* backendName = target.renderer.backendName();
         printf(
-            "todo compare ok renderer=cpu,%s canvas=%dx%d scale=%.2f pixels=%zu mean_abs_diff=%.3f diff_fraction=%.4f gl=%s atlas_glyphs=%u atlas_size=%u scene=%s\n",
-            todo_gl::rendererName(),
+            "todo compare ok renderer=cpu,%s canvas=%dx%d scale=%.2f pixels=%zu mean_abs_diff=%.3f diff_fraction=%.4f %s=%s atlas_glyphs=%u atlas_size=%u scene=%s\n",
+            target.rendererName(),
             pixelWidth,
             pixelHeight,
             static_cast<double>(scale),
             pixelsCount,
             mean,
             fraction,
-            target.surface.versionString(),
+            backendName,
+            target.versionString(),
             target.renderer.atlasGlyphs(),
             target.renderer.atlasSize(),
             scriptScene ? "script" : "ui"
@@ -3054,13 +3061,49 @@ namespace {
         // the bulk: near-zero mean error and at most 3% edge pixels beyond 32.
         if (mean > 4.0 || fraction > 0.03) {
             fprintf(stderr, "todo: --compare outside tolerance: scale=%.2f mean=%.3f (max 4) fraction=%.4f (max 0.03)\n", static_cast<double>(scale), mean, fraction);
+
             return 1;
         }
 
         return 0;
+    }
+
+    int runCompare(cx::f32 scale, bool scriptScene) {
+#if CX_TODO_GL
+        // Offscreen video: headless pixel comparison must not touch a desktop.
+        cx::sdl3glPreferOffscreen();
+        todo_gl::GlTarget target;
+
+        return runCompareWith(scale, scriptScene, target);
 #else
         fprintf(stderr, "todo: --compare needs a GL build (EGL headers not compiled in)\n");
         return 2;
+#endif
+    }
+
+    // B11: the same scene through the Vulkan renderer, including the B13 shaped
+    // run under `--script-scene`. An in-process environment without a usable ICD
+    // is an honest SKIP, not a failure — the line names the reason (no loader,
+    // no ICD, no graphics queue) and the exit code stays 0, so the acceptance
+    // gate records "skip: ..." instead of going red on a host that simply has no
+    // Vulkan. Windowed present is out of scope: this is the offscreen target plus
+    // its readback.
+    int runCompareVk(cx::f32 scale, bool scriptScene) {
+#if CX_TODO_VK
+        if (!cx::vk::available()) {
+            printf("todo compare skip renderer=cpu,vk reason=%s\n", cx::vk::unavailableReason());
+
+            return 0;
+        }
+        todo_vk::VkTarget target;
+
+        return runCompareWith(scale, scriptScene, target);
+#else
+        (void)scale;
+        (void)scriptScene;
+        printf("todo compare skip renderer=cpu,vk reason=this build has no Vulkan headers\n");
+
+        return 0;
 #endif
     }
 
@@ -4341,6 +4384,8 @@ int main(int argc, char** argv) {
     bool bench = false;
     bool bench4k = false;
     bool compare = false;
+    // B11: compare against the Vulkan renderer instead of the GL one.
+    bool compareVk = false;
     cx::f32 compareScale = 1.0f;
     // B13: the comparison scene is the shaped-run sample panel instead of the
     // todo tree; it implies --compare.
@@ -4396,6 +4441,11 @@ int main(int argc, char** argv) {
         }
         if (arg == u8"--compare") {
             compare = true;
+            continue;
+        }
+        if (arg == u8"--vk") {
+            // Modifier of --compare: the same scene through mol/vk.
+            compareVk = true;
             continue;
         }
         if (arg.startsWith(u8"--scale=")) {
@@ -4469,7 +4519,7 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --script-scene, --scale=<1..4>, --gl-idle, --gl, --live-idle, --live-shot=<path>, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --script-scene, --vk, --scale=<1..4>, --gl-idle, --gl, --live-idle, --live-shot=<path>, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>)\n");
         return 2;
     }
 
@@ -4595,6 +4645,14 @@ int main(int argc, char** argv) {
 
     if (glIdle) {
         return runGlIdle();
+    }
+
+    if (compareVk) {
+        if (!compare) {
+            fprintf(stderr, "todo: --vk only applies to --compare\n");
+            return 2;
+        }
+        return runCompareVk(compareScale, scriptScene);
     }
 
     if (compare) {

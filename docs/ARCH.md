@@ -41,7 +41,7 @@ reach into a host or renderer implementation.
         (CPU RGBA8)                 (GL 3.3 / GLES3)
              └────────────┬────────────┘
                      mol/host   (Host iface, headless, SDL3, Win32, Embed,
-                          │      Qt6, GTK4; UIA lives here too)
+                          │      Qt5, Qt6, GTK4; UIA lives here too)
              ┌────────────┴─────────────┐
         mol/mem, mol/action, mol/frame, mol/text, mol/time
 ```
@@ -64,7 +64,7 @@ everything else may depend on them, they depend on nothing in-tree.
 | `mol/text/dwrite` | Windows shaping | `DirectWriteTextBackend`: `IDWriteTextAnalyzer`, grayscale-AA A8 masks, in-memory font file |
 | `mol/host` | window/event/present seam | `Host` (`poll`, `wait`, `present`, `present(Canvas, Damage)`, size, dpi, GL hooks), `HeadlessHost`, `SDL3Host`, `Win32Host` (+`Win32UiaProvider`, `Win32WindowGlSurface`, GDI capture) |
 | `mol/host/embed` | platform-free embedding | `EmbedHost`: caller-owned canvas, thread-safe event queue, damage present |
-| `mol/host/qt6`, `mol/host/gtk4` | widget adapters | `Qt6Surface`/`Qt6Embed`, `Gtk4Surface`/`Gtk4Embed`; compiled only when pkg-config finds the toolkit |
+| `mol/host/qt6`, `mol/host/qt5`, `mol/host/gtk4` | widget adapters | `Qt6Surface`/`Qt6Embed`, `Qt5Surface`/`Qt5Embed`, `Gtk4Surface`/`Gtk4Embed`; compiled only when pkg-config finds the toolkit (Qt5 has its own test binary) |
 | `mol/gl` | GPU renderer | self-contained loader (`gl::Api`), `GlSurface` seam, one-shader SDF + R8 text atlas, batches, scissor damage, `setContentScale` |
 | `mol/layout` | flexbox subset | `FlexStyle`/`FlexItem`, `flexMeasure`/`flexArrange`, `MeasureCache` keyed by (width, version) |
 | `mol/view` | the tree | `View` (children, bounds, `measure`/`arrange`/`paintTree`, `bind`, `invalidate`, focus/scroll/clip), `ViewRoot` (`handle`, `make<T>`, `frameNeeded`, `paint`, `takeDamage`, `drawnNodes`/`skippedNodes`, `focused`/`hovered`/`cursor`, `dumpViewTree`), a11y virtuals |
@@ -295,9 +295,36 @@ Rules that hold across backends:
   `GlRenderer::atlasGlyphs()`, `atlasGlyphWidth/Height()` (code point) and
   `atlasShapedGlyphWidth/Height()` (shaped id) expose the cache for the key
   tests.
-- `GlSurface` is what a host lends the renderer: `makeCurrent`, `width/height`,
-  `framebuffer()` (0 = window), `present(Rect)`, `swap()`. Implementations:
-  EGL surfaceless + FBO (tests), SDL3 window, Win32 windowed WGL.
+- **`mol/render`** is the explicit seam and the backend-neutral half. A
+  renderer is `cx::render::Renderer` (`valid`, `resize`, `setContentScale`,
+  `draw(DrawList, damage, count)`, `setTextBackend`, dimensions, batch/atlas
+  diagnostics, `backendName`) and a host lends it a `cx::render::Surface`
+  (`begin`, `width/height`, `present(Rect)`, `swap`). Creation stays out of the
+  seam: `init()` needs a backend-specific surface, so each renderer keeps its own
+  overload. `cx::render::SceneBuilder` turns a `DrawList` into the shared
+  batching (one index group per clip change, the vertex layout both pipelines
+  declare, the R8 glyph atlas keyed by backend epoch × style size × content
+  scale × (shaped glyph id | code point), the B13 shaped-cell/overhang rule, the
+  em-scale rule for size-invariant backends) and hands masks to a `GlyphSink`
+  the backend implements. `GlRenderer` and `VkRenderer` are thin API layers over
+  that builder, so the two renderers cannot drift apart.
+- **Vulkan** (`mol/vk`, B11): `VkRenderer` behind the same seam, one graphics
+  pipeline (the same three modes: SDF fills/rounds, R8-glyph text, whole-pixel
+  fill), the same damage-as-scissor contract, straight-alpha blending in the
+  UNORM space GL uses (not sRGB, not premultiplied). `OffscreenTarget` — a
+  `VkImage` render pass + framebuffer + host-visible readback buffer — is the
+  target: `draw()` returns after the fence, so `pixel(x, y)` is a pointer read
+  with a top-left origin. Headless only: no swapchain, no window, no present.
+  The loader is opened at run time (`dlopen`/`LoadLibrary`), the headers are
+  optional (`__has_include`), and every failure names itself, so
+  `todo --compare --vk` prints an honest SKIP instead of a fabricated pass.
+  Shaders live in `mol/vk/shaders/*.{vert,frag}` and are compiled to an embedded
+  SPIR-V blob at build time (`tools/embed_spv.py`); nothing generated is
+  committed.
+- `GlSurface` is what a host lends the GL renderer: `makeCurrent` (`begin()`
+  through the seam), `width/height`, `framebuffer()` (0 = window),
+  `present(Rect)`, `swap()`. Implementations: EGL surfaceless + FBO (tests),
+  SDL3 window, Win32 windowed WGL.
 - **Windowed GL capture: read the back buffer before the swap.** A surface with
   `framebuffer() == 0` draws into the window's default framebuffer. The capture
   calls `glReadPixels` while those pixels are still the *back* buffer and swaps
@@ -336,6 +363,7 @@ Rules that hold across backends:
 | `Win32Host` | `WM_SIZE`/`WM_DPICHANGED`/`WM_PAINT`/`WM_IME_*`, DPI from `GetDpiForWindow`, idle via `MsgWaitForMultipleObjectsEx`, DIB `BitBlt` present, WGL 3.3 core, GDI `captureClientArea`/`writeBmp`, UIA provider hooks (the only Windows host that answers `WM_GETOBJECT`), `CF_UNICODETEXT` clipboard backend |
 | `EmbedHost` | platform-free: caller canvas, thread-safe event queue (queued text is copied per slot), composition helpers for toolkit IME bridges, damage present; the shape Qt/GTK adapters sit on |
 | `Qt6Embed` | `QWidget` without `Q_OBJECT`/signals; `QImage::Format_RGBA8888` matches `Canvas`, so present is a copy; `QInputMethodEvent` → `Composition*` (Cursor attribute → `textCaret`, a QString index converted to bytes), `inputMethodQuery` from `setImeState()` |
+| `Qt5Embed` | same shape as `Qt6Embed` for Qt 5.15: `QWidget` without `Q_OBJECT`/signals, `QImage::Format_RGBA8888` (byte-ordered, **not** premultiplied) present by copy, `QMouseEvent::localPos()`/`QWheelEvent::position()`/`QFlags` differences hidden in `qt5.cpp`; `QInputMethodEvent` → `Composition*` and `inputMethodQuery` from `setImeState()`; compiled and linked only into `.build/tst/test-qt5` |
 | `Gtk4Embed` | `GtkDrawingArea` + five event controllers + one `GtkIMContext` (preedit/commit → `Composition*`, a character cursor converted to bytes, keys filtered through it); cairo `ARGB32` needs a premultiply + channel swap per damaged pixel |
 
 Rule for embedding and a11y: a provider thread **queues**, the app loop
@@ -471,16 +499,16 @@ stdwin) and fails on the first red test.
 
 | Gate | Command | Proves |
 | --- | --- | --- |
-| native | `JOBS=8 ./dev/build.sh` | build + full suite, **483** tests, 0 ERR |
-| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--text=pango --compare --script-scene [--scale]`, `--bench4k` (with the budget lines), `--gl-idle`; `dev/shot.sh --selftest`; AT-SPI line |
-| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **435** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL; fails unless `sdl3: windows compiled=0 uia=win32-only` is still the honest B3 line |
+| native | `JOBS=8 ./dev/build.sh` | build + full suite, **523** tests, 0 ERR, plus `.build/tst/test-qt5` with the **21** Qt5 adapter tests when pkg-config finds Qt5Widgets (otherwise an honest SKIP line) |
+| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob and SPIR-V generators produce the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--text=pango --compare --script-scene [--scale]`, `--compare --vk` (and `--scale=1.5`) — same tolerances, honest SKIP line when no ICD is visible in-process, `--bench4k` (with the budget lines), `--gl-idle`; `dev/shot.sh --selftest`; AT-SPI line |
+| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **463** tests run natively in WSL (the Vulkan backend compiles to its headerless SKIP path there, so only the six GPU-free `VkModel` tests run), dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL; fails unless `sdl3: windows compiled=0 uia=win32-only` is still the honest B3 line |
 | visual | `./dev/shot.sh <bmp> [x,y,w,h ...]` | the human visual check (B17): BMP → PNG plus one PNG per crop under `.tmp/`, with python3 `zlib`/`struct` only (no ImageMagick CLI, no netpbm, no PIL/ffmpeg — none of them is a project requirement); one `shot:` line per image with `pixels`, `differing`, `nonblank_share` and `colors`. Exits non-zero on a missing, unreadable, truncated, empty or flat BMP, and `--selftest` (run by `accept.sh`) asserts exactly those failures |
 | live | `./dev/live.sh` | one interactive session per platform on a real display: a visible Wayland SDL3 window through `GlRenderer` (frames, swaps, non-blank GL back buffer, BMP→PNG under `.tmp/`) plus idle CPU sampled from `/proc/<pid>/stat` (1 s settle, then 3 s; 0.00 % on WSLg/llvmpipe), and Win32+GL through WSL interop in the Console session (`--win32-idle --gl` counters, back-buffer `--win32-shot --gl` BMP→PNG); honestly SKIPs without a Wayland socket or interop |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener, plus a raw libdbus `Cache.GetItems`/`AddAccessible`/`RemoveAccessible` probe before/after a todo row add and delete |
 | uia-xproc | `./dev/uia.sh` | two Windows processes: `todo --uia-provider` (pid/HWND printed) and the external `uia_client.exe`; the client walks the tree (10 nodes) and must receive focus/name/value/enabled/structure/text events, with `provider_pid != client_pid` and a value write the provider applied |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
 | matrix | `./dev/matrix.sh` | the build/accept/win/atspi/codegen gates in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--prune` (runs are kept by default); warns when the 1-minute load is above nproc/2. The live gate stays separate: it needs a real display and a quiet CPU sample. |
-| embed IME | `./.build/tst/test EmbedIme` | Qt `QInputMethodEvent` and the GTK IM bridge → `Composition*` → focused `String` (preview, preedit cursor, commit, cancel), exactly **1** frame per commit, `inputMethodQuery` from the published caret; the wheel/mouse/key fields B25 left ungated run in `HostQt6` |
+| embed IME | `./.build/tst/test EmbedIme` and `./.build/tst/test-qt5 EmbedIme` | Qt6/Qt5 `QInputMethodEvent` and the GTK IM bridge → `Composition*` → focused `String` (preview, preedit cursor, commit, cancel), exactly **1** frame per commit, `inputMethodQuery` from the published caret; the wheel/mouse/key fields B25 left ungated run in `HostQt6`/`HostQt5` |
 
 Budgets live in one place — `mol/gl/budget.h` (`p95Budget60fpsUs`,
 `p95BudgetSoftwareGlUs`, `p95BudgetUs(renderer, vendor)`). `todo --bench4k`
@@ -495,6 +523,7 @@ shell has no hard-coded 16 600 and no llvmpipe special case.
 | 4K, hardware GL | 16 600 µs | `GL_RENDERER`/`GL_VENDOR` names no software rasterizer |
 | 4K, software GL | 25 000 µs | `GL_RENDERER`/`GL_VENDOR` contains `llvmpipe`, `softpipe` or `software` (ASCII case-insensitive) |
 | CPU vs GL pixels | `mean_abs_diff ≤ 4/255`, `diff_fraction(>32) ≤ 3 %` | at unit scale and at `--compare --scale=1.25/1.5/2.0` |
+| CPU vs Vulkan pixels | the same tolerance | the comparison body is shared: at 800×600 on lavapipe `mean_abs_diff=0.717`, `diff_fraction=0.0200` (GL: 0.723 / 0.0200), and `0.620 / 0.0187` at scale 1.5 (GL: 0.552 / 0.0167) |
 
 The limit follows the renderer that actually answered, not the platform: the same
 `todo --bench4k` picks 25 000 µs under llvmpipe on WSLg and under a software
@@ -605,6 +634,18 @@ Environment facts and failure modes worth knowing before touching this code:
   `dev/uia.sh` is the gate for that, and it ignores events whose sender pid is
   not the provider (the focus handler is desktop-wide: a human moving the mouse
   during a run is otherwise a false positive).
+- **Qt5 and Qt6 cannot share a process.** They export the same C++ symbol names
+  (differing only in ELF symbol versions, `Qt_5` vs `Qt_6`) and install the same
+  `<QtCore/...>` header names, so one binary with both binds half the undefined
+  references to the wrong ABI — a probe linking a Qt5 `QString` and a Qt6
+  `QString` segfaults in `QString::arg` (Qt6 inline called into libQt5Core).
+  `mol/host/qt5` and its `_ut` are therefore the only sources of the separate
+  `.build/tst/test-qt5` program, built with Qt5 flags only and run by
+  `dev/build.sh` after the main suite; the main suite compiles `qt5_ut.cpp`
+  against the stubs (map tests + the honest skip line). Qt5's `QFlags` has no
+  `toInt()` (Qt6 added it) and `QMouseEvent` spells the local position
+  `localPos()`; `QImage::Format_RGBA8888` is already the non-premultiplied
+  Canvas layout in both.
 - **GTK4** has no offscreen backend and no public `GdkEvent` constructors, so the
   adapters expose `dispatch*` entry points and `paintToCairo` for testing;
   `CAIRO_FORMAT_ARGB32` is premultiplied BGRA, not RGBA. Qt allows one
@@ -638,7 +679,13 @@ Environment facts and failure modes worth knowing before touching this code:
 - **Vulkan on WSL:** the dozen driver only activates when the app is launched via
   `wsl.exe … \path\app.exe` from Windows, not directly from a Linux shell. The
   GPU is `/dev/dxg` (there is no `/dev/dri`), and `dzn` is present in
-  `vulkaninfo` only for a process started through `wsl.exe`.
+  `vulkaninfo` only for a process started through `wsl.exe`. In this image
+  `/dev/dxg` does not even exist for a plain shell while `wsl.exe -e ls -l
+  /dev/dxg` shows it — so a Linux binary *can* be gated on the real GPU:
+  `wsl.exe -e sh -c 'cd <worktree> && VK_ICD_FILENAMES=<dzn.json>
+  ./.build/tst/test'` runs the same binary in the same WSL instance with the
+  device visible. What it does **not** do is make the GPU appear in-process for
+  the ordinary shell.
 - **The GPU does not reach OpenGL on WSL.** In a process launched through
   `wsl.exe`, `/dev/dxg` exists and Vulkan enumerates the real card
   (`Microsoft Direct3D12 (Intel(R) Iris(R) Xe Graphics)`,
@@ -651,6 +698,26 @@ Environment facts and failure modes worth knowing before touching this code:
   (§13); the hardware 16 600 µs branch is proven by `win32+gl` on the same GPU
   (`gl_renderer="Intel(R) Iris(R) Xe Graphics"`, B14) and by
   `mol/gl/budget_ut.cpp`, not by a Linux GL run.
+- **`VK_ICD_FILENAMES` wants the JSON, not the `.so`.** Pointing it at
+  `libvulkan_dzn.so` makes `vkCreateInstance` fail with
+  `VK_ERROR_INCOMPATIBLE_DRIVER` (-9) and the loader prints the DXCore error —
+  the same -9 as "no driver at all", so the line is easy to misread. A
+  hand-written `{"ICD": {"api_version": …, "library_path": …}}` JSON works.
+- **dzn is Vulkan 1.2, not 1.3.** Core `vkCmdBeginRendering` (dynamic rendering)
+  therefore does not exist on the GPU WSL interop exposes, even though lavapipe
+  reports 1.4 and its presence makes the 1.3 path look safe. The backend uses a
+  classic render pass + framebuffer, which is 1.0-era and runs on both; the
+  render pass also does the layout transition into `TRANSFER_SRC_OPTIMAL`, so the
+  readback copy needs no barrier of its own.
+- **lavapipe works in-process with no display.** `VK_ICD_FILENAMES=<lvp_icd.json>`
+  (or the default ICD list) gives "llvmpipe (LLVM 19.1.7, 256 bits)" headless, so
+  the Vulkan half of the gate is runnable everywhere; the default list also loads
+  the dzn ICD, whose failure prints `MESA: error: Failed to create DXCore adapter
+  factory` on stderr — harmless, but it shows up in the accept log.
+- **`vulkaninfo` is not a probe here.** It blocks (it enumerates surfaces, and
+  WSLg advertises `DISPLAY=:0` with no `/tmp/.X11-unix`). A ~40-line program that
+  creates an instance and enumerates physical devices answers the question in
+  under a second; that is what the `MolVk` tests' device report is for.
 - **WSLg has no X11.** `DISPLAY=:0` is advertised without `/tmp/.X11-unix` and no
   Xwayland runs, so every X11 client (SDL's x11 driver, `xdpyinfo`, Vulkan X11
   surfaces) blocks in connect. Pin `SDL_VIDEODRIVER=wayland`,
