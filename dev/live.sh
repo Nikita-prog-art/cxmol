@@ -95,77 +95,15 @@ is_uint() {
     return 0
 }
 
-# A BMP from --live-idle / --win32-shot --gl, decoded without any image library:
-# 24-bit BI_RGB, bottom-up (or top-down when the height is negative). Prints
-# `pixels=<n> differing=<n> colors=<n> png=<path>` and writes the PNG. The
-# differing count is against the top-left pixel; `colors` is sampled every
-# fourth pixel and capped by the pixel count, so it only proves "not a flat
-# frame", never "this is the expected image".
+# A BMP from --live-idle / --win32-shot --gl, decoded by dev/shot.sh (B17): one
+# encoder for the gates and for the release-checklist visual recipe. It prints
+# `size=WxH pixels=<n> differing=<n> nonblank_share=<f> colors=<n> png=<path>`,
+# writes the PNG under .tmp/ and fails on an empty, unreadable or flat capture.
+# The differing count is against the top-left pixel and `colors` is the exact
+# number of distinct RGB triples, so it only proves "not a flat frame", never
+# "this is the expected image".
 bmp_to_png() {
-    python3 - "$1" "$2" <<'PY'
-import struct
-import sys
-import zlib
-
-src, dst = sys.argv[1], sys.argv[2]
-data = open(src, "rb").read()
-if data[:2] != b"BM":
-    sys.exit("not a BMP (missing BM header)")
-
-offset = struct.unpack_from("<I", data, 10)[0]
-header = struct.unpack_from("<I", data, 14)[0]
-if header < 40:
-    sys.exit("unsupported BMP header size")
-width, height = struct.unpack_from("<ii", data, 18)
-bpp = struct.unpack_from("<H", data, 28)[0]
-compression = struct.unpack_from("<I", data, 30)[0]
-if bpp != 24 or compression != 0:
-    sys.exit("unsupported BMP: %d bpp, compression %d" % (bpp, compression))
-if width <= 0 or height == 0:
-    sys.exit("empty BMP")
-
-bottom_up = height > 0
-rows_count = abs(height)
-stride = (width * 3 + 3) // 4 * 4
-rows = []
-for y in range(rows_count):
-    source = rows_count - 1 - y if bottom_up else y
-    start = offset + source * stride
-    line = data[start:start + width * 3]
-    if len(line) != width * 3:
-        sys.exit("truncated BMP scanline")
-    # BMP stores BGR; the PNG is RGB. Slice assignment keeps this linear.
-    out = bytearray(width * 3)
-    out[0::3] = line[2::3]
-    out[1::3] = line[1::3]
-    out[2::3] = line[0::3]
-    rows.append(bytes(out))
-
-first = rows[0][:3]
-differing = 0
-colors = set()
-for line in rows:
-    for x in range(0, width * 3, 3):
-        if line[x:x + 3] != first:
-            differing += 1
-    for x in range(0, width * 3, 12):
-        colors.add(line[x:x + 3])
-
-raw = b"".join(b"\x00" + line for line in rows)
-
-
-def chunk(kind, payload):
-    body = kind + payload
-    return struct.pack(">I", len(payload)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
-
-
-png = b"\x89PNG\r\n\x1a\n"
-png += chunk(b"IHDR", struct.pack(">IIBBBBB", width, rows_count, 8, 2, 0, 0, 0))
-png += chunk(b"IDAT", zlib.compress(raw, 6))
-png += chunk(b"IEND", b"")
-open(dst, "wb").write(png)
-print("pixels=%d differing=%d colors=%d png=%s" % (width * rows_count, differing, len(colors), dst))
-PY
+    ./dev/shot.sh "$1"
 }
 
 # utime+stime of /proc/<pid>/stat. Comm may contain spaces and parentheses, so
@@ -318,7 +256,8 @@ linux_live() {
     bmp_bytes=$(wc -c <"$bmp")
     [ "$bmp_bytes" -gt 1000 ] || fail "wayland: $bmp is implausibly small ($bmp_bytes bytes)"
 
-    converted=$(bmp_to_png "$bmp" "$png") || fail "wayland: BMP -> PNG conversion failed"
+    converted=$(bmp_to_png "$bmp") || fail "wayland: BMP -> PNG conversion failed"
+    png=$(printf '%s\n' "$converted" | sed -n 's/.* png=\([^ ]*\).*/\1/p')
     differing=$(printf '%s\n' "$converted" | sed -n 's/.* differing=\([0-9]*\).*/\1/p')
     colors=$(printf '%s\n' "$converted" | sed -n 's/.* colors=\([0-9]*\).*/\1/p')
     is_uint "$differing" && [ "$differing" -gt 0 ] || fail "wayland: the captured frame has no differing pixels"
@@ -433,7 +372,8 @@ win_live() {
     bmp_bytes=$(wc -c <"$bmp")
     [ "$bmp_bytes" -gt 1000 ] || fail "win32: $bmp is implausibly small ($bmp_bytes bytes)"
 
-    converted=$(bmp_to_png "$bmp" "$png") || fail "win32: BMP -> PNG conversion failed"
+    converted=$(bmp_to_png "$bmp") || fail "win32: BMP -> PNG conversion failed"
+    png=$(printf '%s\n' "$converted" | sed -n 's/.* png=\([^ ]*\).*/\1/p')
     differing=$(printf '%s\n' "$converted" | sed -n 's/.* differing=\([0-9]*\).*/\1/p')
     colors=$(printf '%s\n' "$converted" | sed -n 's/.* colors=\([0-9]*\).*/\1/p')
     is_uint "$differing" && [ "$differing" -gt 0 ] || fail "win32: the captured frame has no differing pixels"

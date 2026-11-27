@@ -96,8 +96,10 @@ namespace cx {
         void show() noexcept;
 
         // Shows the window without activating it (SW_SHOWNOACTIVATE): visible
-        // to the compositor and to GDI screenshots, but no focus steal. Used by
-        // `todo --win32-shot`; the idle gate keeps the window hidden.
+        // to the compositor and to GDI screenshots, but no focus steal. Only the
+        // CPU (GDI) `todo --win32-shot` needs it: the GL shot reads the back
+        // buffer of a hidden window and the idle gate keeps it hidden too
+        // (hidden is what makes a capture deterministic, B17).
         void showNoActivate() noexcept;
 
         // A GDI readback of the client area. `rgba` receives a top-down RGBA8

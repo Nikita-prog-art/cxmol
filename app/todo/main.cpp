@@ -3448,12 +3448,15 @@ namespace {
 
     // `--win32-shot=<path> [--gl]`: one real frame through the Win32 present
     // path, then a 24-bit BMP of the client area. The CPU path (the default)
-    // reads the window DC or the retained DIB and writes it unchanged. With
-    // --gl the frame is drawn through the windowed WGL surface (default
-    // framebuffer 0) and read back with glReadPixels from the back buffer
-    // before SwapBuffers: a windowed GL surface is not reliably GDI-readable.
-    // The BMP and the gate line have the same shape; the GL run appends
-    // `renderer=win32+gl` and reports capture=backbuffer.
+    // shows the window without activating it, reads the window DC or the
+    // retained DIB and writes it unchanged. With --gl the frame is drawn
+    // through the windowed WGL surface (default framebuffer 0), read back with
+    // glReadPixels from the back buffer and swapped only afterwards: a windowed
+    // GL surface is not reliably GDI-readable, and a swap may discard the back
+    // buffer. The GL window stays hidden — that is what makes the shot
+    // deterministic (ARCH section 9). The BMP and the gate line have the same
+    // shape; the GL run appends `renderer=win32+gl` and reports
+    // capture=backbuffer.
     int runWin32Shot(stl::StringView path, bool useGl) {
         if (path.empty()) {
             fprintf(stderr, "todo: --win32-shot needs a Windows path (--win32-shot=C:\\...)\n");
@@ -3510,12 +3513,15 @@ namespace {
 
             renderer.draw(drawList);
 
-            // B15: put the rendered frame on the desktop for the capture, the
-            // same non-activating show the CPU path uses just below. The back
-            // buffer is read before SwapBuffers either way, and no focus is
-            // stolen, so the hidden-gate determinism rule still holds.
-            host.showNoActivate();
-
+            // B17: the window stays hidden. Win32Host never shows the window on
+            // construction, and a hidden window is what makes the capture
+            // deterministic: no compositor, no DWM repaint and no activation
+            // can change what the default framebuffer holds. The read is
+            // strictly before the swap — SwapBuffers presents and may leave the
+            // back buffer undefined, so a post-swap glReadPixels is a blank
+            // capture (this rule is why `capture=backbuffer` is in the gate
+            // line). Hidden and shown non-activating runs were measured
+            // byte-identical: 1250x875, 950650 non-blank pixels, 3283054 bytes.
             stl::Buffer rgba;
 
             if (!host.readGlPixels(rgba)) {

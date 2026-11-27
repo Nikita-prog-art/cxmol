@@ -427,7 +427,34 @@ cp "$gl_src" "$gl_copy" || die "could not copy $gl_src into $gl_copy"
 [ "$(dd if="$gl_copy" bs=1 count=2 2>/dev/null)" = "BM" ] || die "$gl_copy is not a BMP (missing BM header)"
 gl_size=$(wc -c <"$gl_copy")
 [ "$gl_size" -gt 1000 ] || die "$gl_copy is implausibly small ($gl_size bytes)"
-say "win32-shot (gl): $gl_copy (${gl_size} bytes, ${1}x${2} nonblank=${3})"
+# B17: the shot must come from the back buffer, and the swap that follows it is
+# counted — `capture=backbuffer` is only printed on the read-before-swap path,
+# so the pair pins the order instead of trusting a comment.
+printf '%s\n' "$gl_shot" | grep -q 'capture=backbuffer' || die "todo.exe --gl --win32-shot did not report a back-buffer capture"
+gl_swaps=$(printf '%s\n' "$gl_shot" | sed -n 's/.* swaps=\([0-9][0-9]*\).*/\1/p')
+[ -n "$gl_swaps" ] && [ "$gl_swaps" -ge 1 ] || die "todo.exe --gl --win32-shot never swapped (swaps=${gl_swaps:-?})"
+say "win32-shot (gl): $gl_copy (${gl_size} bytes, ${1}x${2} nonblank=${3}, capture=backbuffer, swaps=$gl_swaps)"
+
+# The same hidden window, a second time: a back-buffer read of an unchanged
+# scene is deterministic, so the two BMPs must be byte-identical. A capture that
+# fell back to a screen/DWM read, or that read after the swap, would drift here.
+gl_shot_win2="$gl_shot_dir\\todo-shot-gl2.bmp"
+gl_shot_log2=.tmp/win32-gl-shot2.log
+if ! gl_shot2=$("./$build_dir/app/todo.exe" --gl --win32-shot="$gl_shot_win2" 2>"$gl_shot_log2"); then
+    cat "$gl_shot_log2" >&2
+    die "todo.exe --gl --win32-shot (second run) failed"
+fi
+gl_shot_path2=$(printf '%s\n' "$gl_shot2" | tr -d '\r' | sed -n 's/.* path=\([^ ]*\) width=.*/\1/p')
+gl_drive2=$(printf '%s' "$gl_shot_path2" | cut -c1 | tr 'A-Z' 'a-z')
+gl_tail2=$(printf '%s' "$gl_shot_path2" | cut -c3- | tr '\\' '/')
+gl_src2="/mnt/$gl_drive2$gl_tail2"
+[ -f "$gl_src2" ] || die "the second GL BMP is not visible from WSL: $gl_src2"
+gl_copy2=.tmp/win32-shot-gl2.bmp
+cp "$gl_src2" "$gl_copy2" || die "could not copy $gl_src2 into $gl_copy2"
+if ! cmp -s "$gl_copy" "$gl_copy2"; then
+    die "two --gl --win32-shot runs on the hidden window differ ($gl_copy vs $gl_copy2): the capture is not deterministic"
+fi
+say "win32-shot (gl): $gl_copy2 is byte-identical to the first run (${gl_size} bytes)"
 win_cmd /c rmdir /s /q "$gl_shot_dir" >/dev/null 2>&1 || true
 
 if [ -x "./$build_dir/app/hello.exe" ]; then
