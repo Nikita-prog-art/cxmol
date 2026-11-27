@@ -890,6 +890,23 @@ namespace {
             return 1;
         }
 
+        // The Action interface stays visible (the role has one), but the
+        // disabled node must refuse the invocation instead of queueing work.
+        AtspiAction* disabledAction = atspi_accessible_get_action(button);
+        gboolean disabledInvoked = TRUE;
+
+        if (disabledAction != nullptr) {
+            disabledInvoked = atspi_action_do_action(disabledAction, 0, nullptr);
+            g_object_unref(disabledAction);
+        }
+
+        if (disabledInvoked) {
+            fprintf(stderr, "todo: --atspi: the disabled button accepted Action.DoAction\n");
+            g_object_unref(button);
+
+            return 1;
+        }
+
         app.Add()->setDisabled(false);
         provider.publish(app);
 
@@ -906,6 +923,77 @@ namespace {
 
             return 1;
         }
+
+        // The entry is the second enabled source: disabling the String must
+        // drop AT-SPI ENABLED on the entry, keep it in the tree with its value,
+        // and refuse the editable action (EditableText.SetTextContents). The
+        // Add action above already cleared the draft, so the value is whatever
+        // the tree holds now; the refused write must not change it.
+        const int disabledBeforeEntry = events.disabled;
+        stl::Buffer valueBeforeRefusal;
+
+        valueBeforeRefusal = app.Input()->Value();
+
+        app.Input()->setDisabled(true);
+        provider.publish(app);
+
+        if (!waitForAtspi([&events, disabledBeforeEntry] { return events.disabled > disabledBeforeEntry; })) {
+            fprintf(stderr, "todo: --atspi: no StateChanged/enabled=0 after disabling the entry\n");
+            g_object_unref(button);
+
+            return 1;
+        }
+
+        if (!atspiStateIs(refs.entry, ATSPI_STATE_ENABLED, false)) {
+            fprintf(stderr, "todo: --atspi: the disabled entry still reports ATSPI_STATE_ENABLED\n");
+            g_object_unref(button);
+
+            return 1;
+        }
+
+        AtspiEditableText* disabledEditable = atspi_accessible_get_editable_text(refs.entry);
+
+        if (disabledEditable == nullptr) {
+            fprintf(stderr, "todo: --atspi: the disabled entry fell out of the EditableText interface\n");
+            g_object_unref(button);
+
+            return 1;
+        }
+
+        const gboolean refused = atspi_editable_text_set_text_contents(disabledEditable, "nope", nullptr);
+
+        g_object_unref(disabledEditable);
+
+        if (refused) {
+            fprintf(stderr, "todo: --atspi: EditableText.SetTextContents was accepted on a disabled entry\n");
+            g_object_unref(button);
+
+            return 1;
+        }
+
+        if (cx::StringView(app.Input()->Value()) != stl::StringView(valueBeforeRefusal)) {
+            fprintf(
+                stderr,
+                "todo: --atspi: the refused write changed the entry value to \"%.*s\"\n",
+                (int)app.Input()->Value().length(),
+                reinterpret_cast<char const*>(app.Input()->Value().data())
+            );
+            g_object_unref(button);
+
+            return 1;
+        }
+
+        // Re-enabling restores ENABLED and leaves the value in place.
+        app.Input()->setDisabled(false);
+        provider.publish(app);
+
+        if (!atspiStateIs(refs.entry, ATSPI_STATE_ENABLED, true)) {
+            fprintf(stderr, "todo: --atspi: the re-enabled entry does not report ATSPI_STATE_ENABLED\n");
+            g_object_unref(button);
+
+            return 1;
+        }
+
         // A name change on an existing node is the PropertyChange proof that
         // does not depend on a whole subtree appearing (the added row was new,
         // so its label's name was never a change of an existing node).
