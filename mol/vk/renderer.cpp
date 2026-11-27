@@ -499,6 +499,10 @@ namespace cx::vk {
         // atlas through a descriptor, so the copies have to land before it starts.
         if (impl_->uploads.length() > 0u) {
             if (!impl_->staging.ensure(*shared, static_cast<VkDeviceSize>(impl_->stagingBytes.length()), VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
+                // Close the frame: an open command buffer would make every later
+                // draw() a no-op.
+                target.endPass();
+
                 return;
             }
             std::memcpy(impl_->staging.mapped, impl_->stagingBytes.data(), impl_->stagingBytes.length());

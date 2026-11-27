@@ -119,7 +119,13 @@ namespace cx::vk {
             // No layers, no extensions: an offscreen target needs neither a
             // surface nor a debug messenger, which is what keeps the gate headless.
             VkInstance instance = VK_NULL_HANDLE;
-            if (!succeed(reinterpret_cast<PFN_vkCreateInstance>(getInstanceProcAddr(VK_NULL_HANDLE, "vkCreateInstance"))(&instanceInfo, nullptr, &instance), "vkCreateInstance")) {
+            const VkResult created = reinterpret_cast<PFN_vkCreateInstance>(getInstanceProcAddr(VK_NULL_HANDLE, "vkCreateInstance"))(&instanceInfo, nullptr, &instance);
+            if (created == VK_ERROR_INCOMPATIBLE_DRIVER) {
+                explainText("vulkan: no usable ICD (VK_ERROR_INCOMPATIBLE_DRIVER): check VK_ICD_FILENAMES / mesa-vulkan-drivers: SKIP");
+
+                return false;
+            }
+            if (!succeed(created, "vkCreateInstance")) {
                 return false;
             }
 

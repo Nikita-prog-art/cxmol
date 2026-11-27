@@ -274,9 +274,35 @@ Rules that hold across backends:
   stub, by contract) keeps its logical mask and is magnified — re-shaping it
   would not produce a larger glyph. `GlRenderer::atlasGlyphs()` and
   `atlasGlyphWidth/Height()` expose the cache for the key tests.
-- `GlSurface` is what a host lends the renderer: `makeCurrent`, `width/height`,
-  `framebuffer()` (0 = window), `present(Rect)`, `swap()`. Implementations:
-  EGL surfaceless + FBO (tests), SDL3 window, Win32 windowed WGL.
+- **`mol/render`** is the explicit seam and the backend-neutral half. A
+  renderer is `cx::render::Renderer` (`valid`, `resize`, `setContentScale`,
+  `draw(DrawList, damage, count)`, `setTextBackend`, dimensions, batch/atlas
+  diagnostics, `backendName`) and a host lends it a `cx::render::Surface`
+  (`begin`, `width/height`, `present(Rect)`, `swap`). Creation stays out of the
+  seam: `init()` needs a backend-specific surface, so each renderer keeps its own
+  overload. `cx::render::SceneBuilder` turns a `DrawList` into the shared
+  batching (one index group per clip change, the vertex layout both pipelines
+  declare, the R8 glyph atlas keyed by backend epoch × code point × style size ×
+  content scale, the em-scale rule for size-invariant backends) and hands masks
+  to a `GlyphSink` the backend implements. `GlRenderer` and `VkRenderer` are
+  thin API layers over that builder, so the two renderers cannot drift apart.
+- **Vulkan** (`mol/vk`, B11): `VkRenderer` behind the same seam, one graphics
+  pipeline (the same three modes: SDF fills/rounds, R8-glyph text, whole-pixel
+  fill), the same damage-as-scissor contract, straight-alpha blending in the
+  UNORM space GL uses (not sRGB, not premultiplied). `OffscreenTarget` — a
+  `VkImage` render pass + framebuffer + host-visible readback buffer — is the
+  target: `draw()` returns after the fence, so `pixel(x, y)` is a pointer read
+  with a top-left origin. Headless only: no swapchain, no window, no present.
+  The loader is opened at run time (`dlopen`/`LoadLibrary`), the headers are
+  optional (`__has_include`), and every failure names itself, so
+  `todo --compare --vk` prints an honest SKIP instead of a fabricated pass.
+  Shaders live in `mol/vk/shaders/*.{vert,frag}` and are compiled to an embedded
+  SPIR-V blob at build time (`tools/embed_spv.py`); nothing generated is
+  committed.
+- `GlSurface` is what a host lends the GL renderer: `makeCurrent` (`begin()`
+  through the seam), `width/height`, `framebuffer()` (0 = window),
+  `present(Rect)`, `swap()`. Implementations: EGL surfaceless + FBO (tests), SDL3
+  window, Win32 windowed WGL.
 - **Damage** (`mol/paint/damage.h`): up to 8 disjoint rects, touching or
   overlapping rects unite. A rect that does not fit merges the stored pair whose
   bounding union adds the least area and bumps `overflow()`, so a deep edit storm
@@ -379,8 +405,8 @@ stdwin) and fails on the first red test.
 
 | Gate | Command | Proves |
 | --- | --- | --- |
-| native | `JOBS=8 ./dev/build.sh` | build + full suite, **435** tests, 0 ERR |
-| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--bench4k`, `--gl-idle`; AT-SPI line |
+| native | `JOBS=8 ./dev/build.sh` | build + full suite, **466** tests, 0 ERR |
+| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--compare --vk` (and `--scale=1.5`) — same tolerances, honest SKIP line when no ICD is visible in-process, `--bench4k`, `--gl-idle`; AT-SPI line |
 | windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **406** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
 | live | `./dev/live.sh` | one interactive session per platform on a real display: a visible Wayland SDL3 window through `GlRenderer` (frames, swaps, non-blank GL back buffer, BMP→PNG under `.tmp/`) plus idle CPU sampled from `/proc/<pid>/stat` (1 s settle, then 3 s; 0.00 % on WSLg/llvmpipe), and Win32+GL through WSL interop in the Console session (`--win32-idle --gl` counters, back-buffer `--win32-shot --gl` BMP→PNG); honestly SKIPs without a Wayland socket or interop |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener |
@@ -392,6 +418,9 @@ Budgets: CPU 1440p scroll p95 ≤ 4500 µs (p50 ≈ 2.5 ms); 4K p95 ≤ 16 600 �
 per renderer, 25 000 µs for the software rasterizer (llvmpipe); CPU-vs-GL
 `mean_abs_diff ≤ 4/255` and `diff_fraction(>32) ≤ 3 %` — at unit scale and at
 the display densities the acceptance gate runs (`--compare --scale=1.25|1.5|2.0`).
+CPU-vs-Vulkan is the same measurement and the same tolerance (the comparison body
+is shared): at 800×600 on lavapipe `mean_abs_diff=0.717`, `diff_fraction=0.0200`
+(GL: 0.723 / 0.0200), and `0.620 / 0.0187` at scale 1.5 (GL: 0.552 / 0.0167).
 
 ## 14. Invariants and how they are enforced
 
@@ -487,10 +516,34 @@ Environment facts and failure modes worth knowing before touching this code:
 - **`u8` is `char8_t`**: casts to `BYTE*`/`char*` are explicit.
 - **The 1440p gate is load-sensitive.** Run `--bench` on an unloaded machine;
   under parallel builds p95 drifts to 4.6–5.0 ms against a 4.5 ms gate.
-- **Vulkan on WSL:** the dozen driver only activates when the app is launched via
-  `wsl.exe … \path\app.exe` from Windows, not directly from a Linux shell. The
-  GPU is `/dev/dxg` (there is no `/dev/dri`), and `dzn` is present in
-  `vulkaninfo` only for a process started through `wsl.exe`.
+- **Vulkan on WSL:** the dozen driver only activates when the process is started
+  through `wsl.exe`, not directly from a Linux shell. The GPU is `/dev/dxg`
+  (there is no `/dev/dri`), and in this image `/dev/dxg` does not even exist for
+  a plain shell while `wsl.exe -e ls -l /dev/dxg` shows it — so a Linux binary
+  *can* be gated on the real GPU: `wsl.exe -e sh -c 'cd <worktree> &&
+  VK_ICD_FILENAMES=<dzn.json> ./.build/tst/test'` runs the same binary in the
+  same WSL instance with the device visible. What it does **not** do is make the
+  GPU appear in-process for the ordinary shell.
+- **`VK_ICD_FILENAMES` wants the JSON, not the `.so`.** Pointing it at
+  `libvulkan_dzn.so` makes `vkCreateInstance` fail with
+  `VK_ERROR_INCOMPATIBLE_DRIVER` (-9) and the loader prints the DXCore error —
+  the same -9 as "no driver at all", so the line is easy to misread. A
+  hand-written `{"ICD": {"api_version": …, "library_path": …}}` JSON works.
+- **dzn is Vulkan 1.2, not 1.3.** Core `vkCmdBeginRendering` (dynamic rendering)
+  therefore does not exist on the GPU WSL interop exposes, even though lavapipe
+  reports 1.4 and its presence makes the 1.3 path look safe. The backend uses a
+  classic render pass + framebuffer, which is 1.0-era and runs on both; the
+  render pass also does the layout transition into `TRANSFER_SRC_OPTIMAL`, so the
+  readback copy needs no barrier of its own.
+- **lavapipe works in-process with no display.** `VK_ICD_FILENAMES=<lvp_icd.json>`
+  (or the default ICD list) gives "llvmpipe (LLVM 19.1.7, 256 bits)" headless, so
+  the Vulkan half of the gate is runnable everywhere; the default list also loads
+  the dzn ICD, whose failure prints `MESA: error: Failed to create DXCore adapter
+  factory` on stderr — harmless, but it shows up in the accept log.
+- **`vulkaninfo` is not a probe here.** It blocks (it enumerates surfaces, and
+  WSLg advertises `DISPLAY=:0` with no `/tmp/.X11-unix`). A ~40-line program that
+  creates an instance and enumerates physical devices answers the question in
+  under a second; that is what the `MolVk` tests' device report is for.
 - **WSLg has no X11.** `DISPLAY=:0` is advertised without `/tmp/.X11-unix` and no
   Xwayland runs, so every X11 client (SDL's x11 driver, `xdpyinfo`, Vulkan X11
   surfaces) blocks in connect. Pin `SDL_VIDEODRIVER=wayland`,

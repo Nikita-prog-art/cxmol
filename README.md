@@ -17,6 +17,11 @@ Debian 13 packages only, no nix for the native build:
 - optional: `libpango1.0-dev` (native Linux text), `libdbus-1-dev` +
   `libatspi2.0-dev` (AT-SPI provider and `dev/atspi.sh`), Qt6 Widgets and GTK4
   development packages (embedding adapters compile out when absent)
+- optional, for the Vulkan renderer (`mol/vk`): `libvulkan-dev` (headers — the
+  module compiles out without them), `glslang-tools` (the GLSL→SPIR-V step at
+  build time; without it the renderer reports "no SPIR-V") and a runtime ICD such
+  as `mesa-vulkan-drivers`' lavapipe (without one, `--compare --vk` prints an
+  honest SKIP)
 - optional, for the Windows gate: the nix mingw-clang 23 toolchain
   (`dev/win.sh` enters it; no apt mingw, the compiler must be clang)
 
@@ -45,6 +50,8 @@ be mixed at runtime).
 ./todo --bench          # 10k rows, 2560x1440, prints p50/p95 and verifies p95 <= 4.5 ms
 ./todo --bench4k        # 3840x2160, per renderer (cpu, gl): p95 <= 16.6 ms
 ./todo --compare        # same scene through CPU and GL, pixel comparison (cpu vs gl)
+./todo --compare --vk   # the same scene through CPU and Vulkan (offscreen VkImage + readback,
+                        # same tolerances); prints a SKIP line when no ICD is visible in-process
 ./todo --compare --scale=1.25   # the same comparison at a display density (1.25, 1.5, 2.0):
                                 # both renderers rasterize at the physical size, so a
                                 # magnified instead of re-rasterized GL glyph atlas shows up
@@ -99,6 +106,8 @@ retries a loaded run.
 | `mol/text/dwrite` | Windows DirectWrite backend: analyzer shaping, line metrics, grayscale-AA A8 masks, committed TTF through a custom `IDWriteFontFileLoader` |
 | `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`, windowed WGL `GlSurface`, UIA provider, GDI `captureClientArea`, `readGlPixels`), WGL offscreen surface |
 | `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer, R8 glyph atlas keyed by (backend, code point, style size × content scale), scissor-based damage, `setContentScale` |
+| `mol/render` | the renderer seam (`Renderer`/`Surface`) and the backend-neutral `SceneBuilder`: shared vertex batching, clip groups, R8 glyph atlas keyed by (backend, code point, style size × content scale), `GlyphSink` for the texture write |
+| `mol/vk` | Vulkan renderer behind the same seam: one pipeline (SDF fills/rounds, R8-glyph text, whole-pixel fills), classic render pass, offscreen `VkImage` target with a host-visible readback, damage-as-scissor; loader and headers are optional, no link dependency, honest SKIP reason |
 | `mol/a11y` | typed mirror (`dumpA11yTree`), snapshot, platform-free event diff, live AT-SPI2 provider (`atspi`, libdbus) with value/focus/action writes and events |
 | `mol/host/embed` | `EmbedHost` for Qt/GTK-style embedding: caller canvas, thread-safe event queue, damage present |
 | `mol/host/qt6`, `mol/host/gtk4` | QWidget / GtkDrawingArea adapters on `EmbedHost`; compiled only when the toolkit is found |
