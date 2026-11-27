@@ -6,6 +6,69 @@
 
 namespace cx {
     namespace {
+        // Largest editing-cluster boundary at or before `limit`: the truncation
+        // rule for the fixed value buffer. A base character and its combining
+        // marks stay together and a multi-byte sequence is never cut in half.
+        u32 clusterFloor(cx::StringView text, u32 limit) noexcept {
+            if (limit >= text.length()) {
+                return static_cast<u32>(text.length());
+            }
+
+            u32 boundary = 0;
+
+            for (u32 next = cx::nextClusterBoundary(text, 0); next != 0 && next <= limit; next = cx::nextClusterBoundary(text, next)) {
+                boundary = next;
+
+                if (next == limit) {
+                    break;
+                }
+            }
+
+            return boundary;
+        }
+
+        // Drops a trailing UTF-8 sequence the source itself cut short, so a
+        // stored value never ends with a lead byte or a partial continuation.
+        // Malformed bytes inside the text stay untouched: they are one-byte
+        // clusters, like every decoder in mol/text.
+        u32 withoutIncompleteTail(cx::StringView text, u32 length) noexcept {
+            if (length == 0 || length > text.length()) {
+                return length;
+            }
+
+            const u8 last = text[length - 1];
+
+            if ((last & 0xC0u) != 0x80u) {
+                // ASCII, or a lead byte with no continuation bytes after it.
+                return last < 0x80u ? length : length - 1;
+            }
+
+            u32 start = length - 1;
+
+            while (start > 0 && (text[start] & 0xC0u) == 0x80u && length - start < 4u) {
+                --start;
+            }
+
+            const u8 lead = text[start];
+            u32 expected = 0;
+
+            if ((lead & 0xE0u) == 0xC0u) {
+                expected = 2;
+            } else if ((lead & 0xF0u) == 0xE0u) {
+                expected = 3;
+            } else if ((lead & 0xF8u) == 0xF0u) {
+                expected = 4;
+            }
+
+            return expected == 0 || start + expected <= length ? length : start;
+        }
+
+        // Bytes of `text` a fixed capacity can store: at most `limit`, on a
+        // cluster boundary, without an incomplete trailing sequence.
+        u32 storableLength(cx::StringView text, u32 limit) noexcept {
+            return withoutIncompleteTail(text, clusterFloor(text, limit));
+        }
+
         // ASCII for a key event, or false when the key is not a printable M1
         // character. There is no char field on Event and no IME: letters are
         // lowercase unless Shift is held.
@@ -43,17 +106,20 @@ namespace cx {
     String::~String() = default;
 
     void String::setValue(cx::StringView value) {
-        const size_t stored = value.length() < valueCapacity ? value.length() : valueCapacity;
+        // Truncation is cluster safe: the stored prefix never ends inside a
+        // UTF-8 sequence, so Value() is valid UTF-8 whenever the input prefix
+        // is (malformed interior bytes are one-byte clusters, as in mol/text).
+        const u32 stored = storableLength(value, valueCapacity);
 
         if (stored == valueLength_ && cx::StringView(value_, valueLength_) == value.prefix(stored)) {
             return;
         }
 
-        for (size_t i = 0; i < stored; ++i) {
+        for (u32 i = 0; i < stored; ++i) {
             value_[i] = value[i];
         }
 
-        valueLength_ = static_cast<u32>(stored);
+        valueLength_ = stored;
         // New text is edited from its end, whichever direction it reads.
         caret_ = valueLength_;
         invalidate();
@@ -75,11 +141,10 @@ namespace cx {
         u32 room = valueCapacity - valueLength_;
         u32 count = text.length() < room ? static_cast<u32>(text.length()) : room;
 
-        // Never cut a UTF-8 sequence at the capacity edge: drop the partial
-        // trailing cluster instead of storing continuation bytes.
-        if (count < text.length()) {
-            count = cx::prevClusterBoundary(text, count);
-        }
+        // Never cut a UTF-8 sequence at the capacity edge: stop on the last
+        // cluster boundary at or before the room left, and drop a trailing
+        // sequence the source itself cut short.
+        count = storableLength(text, count);
         if (count == 0) {
             return false;
         }
@@ -113,7 +178,10 @@ namespace cx {
     }
 
     void String::updateComposition(cx::StringView preview) {
-        const u32 length = preview.length() > valueCapacity ? valueCapacity : static_cast<u32>(preview.length());
+        // The preview lives in the same fixed buffer as the value, so it is
+        // truncated by the same cluster-safe rule: a preview never ends with
+        // half a code point, and committing it can never store one.
+        const u32 length = storableLength(preview, valueCapacity);
 
         for (u32 i = 0; i < length; ++i) {
             composition_[i] = static_cast<u8>(preview[i]);

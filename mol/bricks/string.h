@@ -16,7 +16,10 @@ namespace cx {
     // truncates longer text to the capacity and a typed character beyond it is
     // consumed without changing anything (and without a frame); `Value()` always
     // returns at most valueCapacity bytes. That is the documented truncation
-    // rule — there is no overflow allocation.
+    // rule — there is no overflow allocation. Truncation is cluster safe: the
+    // stored prefix ends on an editing-cluster boundary and an incomplete
+    // trailing sequence is dropped, so `Value()` never ends with half a code
+    // point.
     //
     // Editing is byte-offset based but cluster aware: the caret always sits on
     // an editing-cluster boundary (a code point plus any combining marks), so
@@ -68,7 +71,7 @@ namespace cx {
 
         // IME composition: a preview shown instead of the value; commit folds it
         // into the value, cancel drops it. Both are one frame and clamp to
-        // valueCapacity like typed text.
+        // valueCapacity on a cluster boundary, like typed text.
         void startComposition(cx::StringView preview);
         void updateComposition(cx::StringView preview);
         void commitComposition();
