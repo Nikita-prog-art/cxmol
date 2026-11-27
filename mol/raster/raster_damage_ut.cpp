@@ -227,4 +227,103 @@ STD_TEST_SUITE(PaintRasterDamage) {
         // A fully covered mask pixel (1,1) = (3,1) is solid red.
         STD_INSIST(pixelAt(damaged, 3, 1) == red);
     }
+
+    // B12 acceptance gate: thirteen simultaneous edits on a 96x64 window keep
+    // the damage list bounded and strictly smaller than the window (the old
+    // overflow collapsed to bounds(), i.e. the whole canvas here), while the
+    // damage-limited raster stays byte-identical to the full raster.
+    STD_TEST(ThirteenEditsRepaintLessThanTheWindowAndMatchTheFullRender) {
+        constexpr i32 width = 96;
+        constexpr i32 height = 64;
+
+        stl::Buffer fullPixels;
+        stl::Buffer damagedPixels;
+        cx::Canvas full;
+        cx::Canvas damaged;
+
+        initPixels(fullPixels, full, width, height, width * 4);
+        initPixels(damagedPixels, damaged, width, height, width * 4);
+
+        // The edits already span both corners, so bounds() is exactly the whole
+        // canvas: "less than the window" cannot be satisfied by the collapse.
+        const cx::Rect edits[] = {
+            cx::Rect{0.0f, 0.0f, 8.0f, 8.0f},
+            cx::Rect{88.0f, 0.0f, 8.0f, 8.0f},
+            cx::Rect{0.0f, 56.0f, 8.0f, 8.0f},
+            cx::Rect{88.0f, 56.0f, 8.0f, 8.0f},
+            cx::Rect{20.0f, 10.0f, 8.0f, 8.0f},
+            cx::Rect{40.0f, 24.0f, 8.0f, 8.0f},
+            cx::Rect{60.0f, 10.0f, 8.0f, 8.0f},
+            cx::Rect{20.0f, 40.0f, 8.0f, 8.0f},
+            cx::Rect{40.0f, 48.0f, 8.0f, 8.0f},
+            cx::Rect{60.0f, 40.0f, 8.0f, 8.0f},
+            cx::Rect{30.0f, 30.0f, 8.0f, 8.0f},
+            cx::Rect{36.0f, 28.0f, 8.0f, 8.0f},
+        };
+        const cx::Rect rounded{40.0f, 8.0f, 16.0f, 16.0f};
+
+        cx::DrawList list;
+
+        for (u32 i = 0; i < 12; ++i) {
+            // Alternating translucency: a rect drawn twice would show up as a
+            // darker pixel, so this also catches overlapping scissors.
+            list.rect(edits[i], cx::rgba(200, 40, 40, i % 2 == 0 ? 128 : 255));
+        }
+        list.round(rounded, 8.0f, blue);
+
+        cx::Damage damage;
+
+        for (const cx::Rect& edit : edits) {
+            damage.add(edit);
+        }
+        damage.add(rounded);
+
+        // Acceptance criterion first: the repainted area is strictly smaller
+        // than both the window and the old bounds() collapse (which was exactly
+        // the window here).
+        cx::Rect pixels[cx::Damage::maxRects];
+        const u32 pixelCount = cx::pixelDamage(damage, width, height, pixels);
+        cx::f32 pixelArea = 0.0f;
+
+        STD_INSIST(pixelCount <= cx::Damage::maxRects);
+
+        for (u32 i = 0; i < pixelCount; ++i) {
+            pixelArea += pixels[i].w * pixels[i].h;
+
+            for (u32 j = i + 1; j < pixelCount; ++j) {
+                STD_INSIST(pixels[i].x >= pixels[j].right() || pixels[j].x >= pixels[i].right() || pixels[i].y >= pixels[j].bottom() || pixels[j].y >= pixels[i].bottom());
+            }
+        }
+
+        STD_INSIST(pixelArea < static_cast<cx::f32>(width * height));
+        STD_INSIST(pixelArea < damage.bounds().w * damage.bounds().h);
+
+        // The contract seen by raster/GL/present is unchanged: bounds() still
+        // spans every edit and overflow() stays observable.
+        STD_INSIST(damage.count() <= cx::Damage::maxRects);
+        STD_INSIST(damage.overflow() > 0);
+        STD_INSIST(damage.bounds().x == 0.0f);
+        STD_INSIST(damage.bounds().y == 0.0f);
+        STD_INSIST(damage.bounds().right() == static_cast<cx::f32>(width));
+        STD_INSIST(damage.bounds().bottom() == static_cast<cx::f32>(height));
+
+        cx::rasterize(list, full);
+        cx::rasterize(list, damaged, damage);
+
+        bool drewSomething = false;
+
+        for (i32 y = 0; y < height; ++y) {
+            const u8* fullRow = full.row(y);
+            const u8* damagedRow = damaged.row(y);
+
+            for (i32 byte = 0; byte < width * 4; ++byte) {
+                // Every byte, padding included: the partial pass must land on
+                // exactly the same pixels as the full pass.
+                STD_INSIST(fullRow[byte] == damagedRow[byte]);
+                drewSomething = drewSomething || damagedRow[byte] != 0xaa;
+            }
+        }
+
+        STD_INSIST(drewSomething);
+    }
 }
