@@ -83,7 +83,7 @@ p50/p95, per-renderer 4K p95, compare mean/fraction, Win32 idle counters,
 AT-SPI line) plus a PASS/FAIL verdict in `report.md`, and the same summary on
 stdout with a non-zero exit on the first failed step. Flags: `--quick`
 (build + accept + codegen), `--no-win`, `--no-atspi`, `--jobs N`,
-`--keep-logs` (default: prune earlier `matrix-*` runs). It samples
+`--prune` (earlier `matrix-*` runs are kept by default). It samples
 `/proc/loadavg` before the benches and prints `WARN` when the 1-minute load is
 above nproc/2 — the 1440p gate is load-sensitive (§15), and the matrix never
 retries a loaded run.
