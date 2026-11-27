@@ -350,12 +350,17 @@ what the gate proves — the historical detail lives in the commit.
   spelling must be nulled or the call jumps to address 0;
   `vkEnumerateDeviceExtensionProperties` returns `VK_INCOMPLETE` and treating only
   `VK_SUCCESS` as success hides every extension; and the instance `apiVersion`
-  bounds what may legally be used. Counts: 565 native, 514 windows. Not covered:
-  no real Vulkan 1.2 device was available (the 1.2 -> classic branch is unit
-  tested with fake caps and force-tested as classic on 1.4 hardware), the
-  1.4-core push-descriptor spelling is implemented but not exercised because both
-  drivers advertise the KHR extension, and windowed Vulkan present/swapchain stays
-  out of scope.
+  bounds what may legally be used. A real **Vulkan 1.2** device is covered too:
+  Mesa's dzn (ICD in `/usr/local/share/vulkan/icd.d`, `/dev/dxg` reachable only
+  through `wsl.exe`) reports 1.2.359 and advertises `VK_KHR_dynamic_rendering` +
+  `VK_KHR_synchronization2`, so `auto` takes the modern path (`0.717/0.0200`),
+  `CX_VK_PATH=classic` records the render-pass path on the same hardware, and
+  `--vk-identity` reports `diff=0`; `dev/accept.sh` runs all three and skips
+  honestly without dzn. Counts: 565 native, 514 windows. Not covered: a 1.2
+  device *without* those two KHR extensions (that fallback is fake-caps
+  unit-tested only), the 1.4-core push-descriptor spelling (implemented, not
+  exercised — both drivers advertise the KHR extension), and windowed Vulkan
+  present/swapchain stays out of scope.
 
 - **B2 — Qt5 embedding adapter**
   `mol/host/qt5.{h,cpp}` mirrors the Qt6 adapter on `EmbedHost`: a `QWidget`
