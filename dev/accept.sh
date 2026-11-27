@@ -122,6 +122,9 @@ python3 tools/embed_font.py check \
     --scratch .tmp \
     >/dev/null || fail "font blob generation is not deterministic"
 
+say "Vulkan shader blob generator (GLSL -> SPIR-V C++, two generations identical)"
+python3 tools/embed_spv.py check --root . >/dev/null 2>&1 || fail "Vulkan shader blob generation is not deterministic"
+
 say "todo deterministic stub text backend (--text=stub)"
 ./todo --text=stub --headless >/dev/null 2>&1 || fail "todo --text=stub --headless failed"
 
@@ -225,6 +228,20 @@ if ./dev/shot.sh --selftest > .tmp/shot-selftest.log 2>&1; then
 else
     cat .tmp/shot-selftest.log >&2
     fail "dev/shot.sh --selftest failed"
+fi
+
+if [ -x ./todo ]; then
+    say "todo compare vs Vulkan (CPU vs VK pixels, mean <= 4/255, edge pixels <= 3%)"
+    # B11: the same scene through mol/vk's offscreen target. The tolerances are the
+    # GL ones by construction (the comparison body is shared), so a tolerance
+    # failure is a renderer bug, not a policy choice. A host without a usable
+    # in-process ICD prints `todo compare skip renderer=cpu,vk reason=...` and stays
+    # green: an honest SKIP beats a fabricated pass, and the gate line says which
+    # one happened.
+    vk_compare=$(./todo --compare --vk) || fail "todo --compare --vk failed (renderer mismatch or tolerance)"
+    say "compare vk: $(printf '%s\n' "$vk_compare" | tail -n 1)"
+    vk_scaled=$(./todo --compare --vk --scale=1.5) || fail "todo --compare --vk --scale=1.5 failed (density mismatch or tolerance)"
+    say "compare vk scale=1.5: $(printf '%s\n' "$vk_scaled" | tail -n 1)"
 fi
 
 say "todo GL idle (SDL offscreen window + GlRenderer: no idle frames/actions/allocs)"

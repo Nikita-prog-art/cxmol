@@ -97,6 +97,22 @@ namespace todo_gl {
             return surface.readPixels(static_cast<u8*>(rgba.mutData()));
         }
 
+        // Renderer identity for the comparison line, with the host part the GL
+        // backend itself does not know ("sdl+gl", "win32+gl").
+        char const* rendererName() const noexcept {
+            return todo_gl::rendererName();
+        }
+
+        // Backend report for the shared comparison line: the GL version string,
+        // and (no GL failure reason: init either has a context or fails outright).
+        char const* versionString() const noexcept {
+            return surface.versionString();
+        }
+
+        char const* reason() const noexcept {
+            return "no GL context";
+        }
+
         // Top-left window coordinates; the FBO is read bottom-up.
         cx::Color pixel(i32 x, i32 y) const noexcept {
             const u8* row = static_cast<const u8*>(rgba.data()) + static_cast<size_t>(height - 1 - y) * static_cast<size_t>(width) * 4u;
