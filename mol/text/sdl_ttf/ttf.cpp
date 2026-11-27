@@ -776,11 +776,24 @@ namespace cx {
         f32 pen = 0.0f;
         FT_UInt previous = 0;
         bool havePrevious = false;
+        u32 clusterStart = 0;
+        u32 previousOffset = 0;
+        bool clusterOpen = false;
 
         while (offset < length) {
             u32 codepoint = 0;
             const size_t bytes = decodeUtf8(text.data() + offset, length - offset, codepoint);
             const FT_UInt index = FT_Get_Char_Index(impl.face, codepoint);
+
+            // A base and its marks are one editing cluster, so bidiGlyphs can
+            // keep them together while reordering the line. nextClusterBoundary
+            // is the public cluster seam; previousOffset is always a code point
+            // start, so equality means this code point starts a new cluster.
+            if (!clusterOpen || nextClusterBoundary(text, previousOffset) <= offset) {
+                clusterStart = static_cast<u32>(offset);
+                clusterOpen = true;
+            }
+            previousOffset = static_cast<u32>(offset);
 
             if (havePrevious) {
                 FT_Vector kerning{};
@@ -800,7 +813,7 @@ namespace cx {
                 // No shaper: advances come from FreeType per code point (plus
                 // kerning), so the shaped glyph id stays noGlyphId and the ink
                 // is the isolated form. This backend keeps its pre-B4 result.
-                glyphs[total] = Glyph{codepoint, static_cast<u32>(offset), static_cast<u32>(total), pen, advance};
+                glyphs[total] = Glyph{codepoint, static_cast<u32>(offset), clusterStart, pen, advance};
             }
 
             pen += advance;
@@ -818,6 +831,15 @@ namespace cx {
         }
 
         shaped.truncated = shaped.count < total;
+
+        // No shaper and no bidi in FreeType: run the mol/text line algorithm so
+        // mixed runs are visual, odd-level punctuation is mirrored (the ink is
+        // loaded from the mirrored codepoint) and every glyph carries its level.
+        // A truncated buffer is reordered as far as it was filled.
+        if (shaped.count > 0) {
+            bidiGlyphs(glyphs, shaped.count, bidiParagraphLevel(text));
+        }
+
         return shaped;
     }
 
