@@ -7,6 +7,9 @@
 
 #include <std/sys/types.h>
 
+#include <cstdio>
+#include <cstring>
+
 #include <mol/vk/offscreen.h>
 #include <mol/vk/renderer.h>
 
@@ -36,9 +39,15 @@ namespace todo_vk {
         i32 height = 0;
 
         bool init(i32 w, i32 h) noexcept {
+            return init(w, h, cx::vk::route::Request::Auto);
+        }
+
+        // The forced variant is what `--vk-identity` drives: the same scene down
+        // the classic and the modern recorder of one process-wide device.
+        bool init(i32 w, i32 h, cx::vk::route::Request request) noexcept {
             width = w;
             height = h;
-            if (!target.init(w, h)) {
+            if (!target.init(w, h, request)) {
                 return false;
             }
 
@@ -87,6 +96,45 @@ namespace todo_vk {
         // Why init() failed: the honest SKIP line of the gate.
         char const* reason() const noexcept {
             return target.reason()[0] != '\0' ? target.reason() : renderer.reason();
+        }
+
+        // What this target adds to the shared comparison line: which Vulkan
+        // path actually ran, the device's API version, and the features that
+        // path uses. Appended after the existing fields on purpose, so every
+        // parser in dev/accept.sh keeps working.
+        char const* extraSummary() noexcept {
+            std::snprintf(
+                extra,
+                sizeof(extra),
+                " vk_path=%s vk_api=%s vk_features=%s",
+                cx::vk::route::pathName(renderer.path()),
+                cx::vk::apiVersionText(),
+                cx::vk::featureText(renderer.path())
+            );
+
+            return extra;
+        }
+
+        char extra[192] = {};
+
+        // Raw RGBA of the readback, for a shell gate that byte-compares the two
+        // paths without decoding a BMP: the bytes are the claim.
+        bool writePixels(stl::StringView path) noexcept {
+            char fileName[512];
+            if (target.pixels() == nullptr || path.length() + 1u >= sizeof(fileName)) {
+                return false;
+            }
+            std::memcpy(fileName, path.data(), path.length());
+            fileName[path.length()] = '\0';
+
+            FILE* file = std::fopen(fileName, "wb");
+            if (file == nullptr) {
+                return false;
+            }
+            const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+            const bool written = std::fwrite(target.pixels(), 1, bytes, file) == bytes;
+
+            return std::fclose(file) == 0 && written;
         }
     };
 #endif
