@@ -47,7 +47,7 @@ be mixed at runtime).
 ./todo --theme=dark     # typed theme tokens, same layout
 ./todo --text=ttf|pango|dwrite|stub   # text backend (dwrite is Windows-only)
 ./todo --a11y           # runtime accessibility mirror (roles, names, bounds)
-./todo --atspi          # publish the mirror on the accessibility bus, then verify names/values/actions/events with libatspi
+./todo --atspi          # publish the mirror on the accessibility bus, then verify names/values/actions/cache/events with libatspi
 ./todo --win32-idle     # Windows: scripted input through a real hidden window, idle proof
 ./todo --win32-shot=C:\Temp\shot.bmp  # Windows: real present + GDI capture to a BMP
 ./todo --win32-idle --gl / --win32-shot=... --gl  # the same through the windowed WGL surface (back-buffer capture)
@@ -83,7 +83,7 @@ retries a loaded run.
 | `mol/text/dwrite` | Windows DirectWrite backend: analyzer shaping, line metrics, grayscale-AA A8 masks, committed TTF through a custom `IDWriteFontFileLoader` |
 | `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`, windowed WGL `GlSurface`, UIA provider, GDI `captureClientArea`, `readGlPixels`), WGL offscreen surface |
 | `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer, R8 glyph atlas, scissor-based damage, `setContentScale` |
-| `mol/a11y` | typed mirror (`dumpA11yTree`), snapshot, platform-free event diff, live AT-SPI2 provider (`atspi`, libdbus) with value/focus/action writes and events |
+| `mol/a11y` | typed mirror (`dumpA11yTree`), snapshot, platform-free event diff and AT-SPI cache items, live AT-SPI2 provider (`atspi`, libdbus) with value/focus/action writes, cache (`Cache.GetItems`, Add/Remove) and events |
 | `mol/host/embed` | `EmbedHost` for Qt/GTK-style embedding: caller canvas, thread-safe event queue, damage present |
 | `mol/host/qt6`, `mol/host/gtk4` | QWidget / GtkDrawingArea adapters on `EmbedHost`; compiled only when the toolkit is found |
 | `mol/text/pango` | native shaping: Pango itemize/reorder/shape over a FreeType font map, A8 rasterization, 512-byte-key LRU shape/metrics cache |

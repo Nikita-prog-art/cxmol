@@ -70,7 +70,7 @@ everything else may depend on them, they depend on nothing in-tree.
 | `mol/view` | the tree | `View` (children, bounds, `measure`/`arrange`/`paintTree`, `bind`, `invalidate`, focus/scroll/clip), `ViewRoot` (`handle`, `make<T>`, `frameNeeded`, `paint`, `takeDamage`, `drawnNodes`/`skippedNodes`, `focused`/`hovered`/`cursor`, `dumpViewTree`), a11y virtuals |
 | `mol/bricks` | components | page, row/flex box, button, string, label, scroll, virtualized list, `theme` (typed light/dark tokens), `viewKind`/`dumpProps` |
 | `mol/prop` | property macros | `CX_PROP`, `CX_PROP_TEXT`, `CX_PROP_MEM`, `CX_PROP_ACTION` |
-| `mol/a11y` | accessibility mirror | `A11yRole`, `dumpA11yTree`, `buildA11ySnapshot`, `diffA11ySnapshots`, `AtspiProvider` |
+| `mol/a11y` | accessibility mirror | `A11yRole`, `dumpA11yTree`, `buildA11ySnapshot`, `diffA11ySnapshots`, `buildAtspiCache`/`diffAtspiCaches`, `AtspiProvider` |
 | `tools/molc` | tree compiler | `.view.tree` → `.build/gen/<Class>.view.h` + `loc.h`/`loc.json`; `selftest.sh` proves determinism and compile-failure gates |
 | `app/hello`, `app/counter`, `app/todo` | smoke, M0 slice, M1+ slice | see `--help`/README flags |
 
@@ -278,10 +278,27 @@ View tree ──dumpA11yTree──────────► deterministic text
 ```
 
 - Channels: `a11yName` (stable: button label, page title, label, hint),
-  `a11yValue` (mutable: an entry's text), `a11yEnabled`, `a11ySetValue`.
+  `a11yValue` (mutable: an entry's text), `a11yEnabled`, `a11yIgnored`,
+  `a11ySetValue`.
 - Both providers publish a snapshot, diff it and emit events after swapping, so a
   client resolving an event path sees the new tree. The first publish is a
   baseline and emits nothing.
+- `a11yIgnored()` keeps a subtree out of the mirror. A virtualized list parks its
+  spare row slots outside the viewport (outside the clip, not hit-testable, not
+  bound to a model row); those are not rendered objects, so `ListRow` ignores a
+  `noRow` slot and a deleted row leaves the accessible tree (and the AT-SPI
+  cache) instead of lingering with its last text. The dump and the snapshot use
+  the same rule.
+- **AT-SPI cache.** `publish()` builds the `org.a11y.atspi.Cache` item list from
+  the same snapshot, on the app thread and in the same pass
+  (`mol/a11y/atspi_cache`): item 0 is the synthetic application root, item i+1 is
+  snapshot node i. `Cache.GetItems` then serializes that fixed list under the
+  snapshot mutex — no tree walk, no snapshot rebuild, no allocation — and
+  `Cache.AddAccessible`/`RemoveAccessible` are emitted after the swap, from
+  `diffAtspiCaches`. Paths are pre-order indices, so an insertion/removal shifts
+  every later path: the diff compares object identity per path and, for a path
+  whose occupant changed, emits a remove followed by an add, which is what a
+  path-keyed cache needs. The first publish is the baseline, like the events.
 - Registration (AT-SPI): `org.a11y.Bus.GetAddress`, private connection,
   `Socket.Embed` against the registry root; registryd calls back into the new
   object before the reply, so the embed wait loop keeps dispatching.
@@ -298,10 +315,10 @@ by building stdwin) and fails on the first red test.
 
 | Gate | Command | Proves |
 | --- | --- | --- |
-| native | `JOBS=8 ./dev/build.sh` | build + full suite, **354** tests, 0 ERR |
+| native | `JOBS=8 ./dev/build.sh` | build + full suite, **362** tests, 0 ERR |
 | acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--bench4k`, `--gl-idle`; AT-SPI line |
 | windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **333** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
-| a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener |
+| a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener, plus a raw libdbus `Cache.GetItems`/`AddAccessible`/`RemoveAccessible` probe before/after a todo row add and delete |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
 | matrix | `./dev/matrix.sh` | all of the above in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2 |
 
@@ -352,6 +369,20 @@ Environment facts and failure modes worth knowing before touching this code:
 - **`dbus_connection_flush()` on the app thread can block for seconds** with a
   same-process client: queue signals with `send()` and let the dispatcher write.
   Never emit an AT-SPI event while holding the snapshot mutex.
+- **AT-SPI Cache shape is its own contract:** `GetItems` returns
+  `a((so)(so)(so)iiassusau)` (ref, application, parent, index in parent, child
+  count, interfaces, name, role, description, states) and `AddAccessible` carries
+  the same struct; the old 2015-era form Qt still emits is
+  `a((so)(so)(so)a(so)assusau)` (child refs instead of the two ints), and
+  libatspi parses either. `AddAccessible`'s signature must be the struct itself,
+  `RemoveAccessible`'s must be exactly `(so)` — wrapping the reference in another
+  struct yields `((so))`, which libatspi rejects with "unknown signature" (and a
+  remove that never lands). Also: `GetItems` alone does not make libatspi *use*
+  the cache — it serves cached fields only while its own main loop runs or after
+  `atspi_accessible_set_cache_mask()` (the API the gate uses); otherwise it keeps
+  making per-property calls. The cached root's parent is the registry socket ref,
+  not a null reference (the null ref confuses Orca; atk-adaptor and GTK4 send the
+  socket ref too).
 - **AT-SPI wire shape is unforgiving:** `GetState` returns exactly two `u32`
   words (one word → empty state set in libatspi); `GetExtents` is a `(iiii)`
   struct; `open_container` wants a NULL contained signature for structs and dict

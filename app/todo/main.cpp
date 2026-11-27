@@ -74,8 +74,10 @@
     #define CX_TODO_ATSPI 1
 
     #include <atspi/atspi.h>
+    #include <dbus/dbus.h>
 
     #include <mol/a11y/atspi.h>
+    #include <mol/a11y/atspi_cache.h>
 
     #include <unistd.h>
 
@@ -464,6 +466,693 @@ namespace {
         return read;
     }
 
+    // ---- live AT-SPI client: the application cache ----------------------
+    //
+    // libatspi pulls org.a11y.atspi.Cache.GetItems once per application and
+    // then answers names/roles/states/children from it; its event-listener API
+    // does not expose the cache signals, so the gate opens a second, plain
+    // libdbus connection to the same private bus. That connection is a real
+    // client of the provider's cache object (its own match rules, its own
+    // calls) and it observes AddAccessible/RemoveAccessible unmodified.
+    //
+    // The item signature is the current at-spi2-core one, the 2015 "ii" form:
+    // reference, application, parent, index in parent, child count, interfaces,
+    // name, role, description, states. Qt still sends the old "a(so)" form.
+
+    constexpr char const* atspiCacheObjectPath = "/org/a11y/atspi/cache";
+    constexpr char const* atspiCacheInterface = "org.a11y.atspi.Cache";
+    constexpr char const* atspiAccessibleInterface = "org.a11y.atspi.Accessible";
+    constexpr char const* atspiCacheItemSignature = "((so)(so)(so)iiassusau)";
+
+    struct AtspiRawRef {
+        char bus[96]{};
+        char path[96]{};
+    };
+
+    struct AtspiRawItem {
+        AtspiRawRef ref{};
+        AtspiRawRef app{};
+        AtspiRawRef parent{};
+        int indexInParent = -1;
+        int childCount = -1;
+        char name[128]{};
+        unsigned role = 0;
+        unsigned interfaces = 0;
+        unsigned stateWords = 0;
+        unsigned states[2]{};
+    };
+
+    // Fixed capacity: the provider's own cache bound, so a full snapshot fits.
+    struct AtspiRawCache {
+        AtspiRawItem items[cx::atspiCacheMaxItems]{};
+        unsigned count = 0;
+    };
+
+    bool atspiReadRef(DBusMessageIter* iter, AtspiRawRef& ref) {
+        if (dbus_message_iter_get_arg_type(iter) != DBUS_TYPE_STRUCT) {
+            return false;
+        }
+
+        DBusMessageIter structure;
+        dbus_message_iter_recurse(iter, &structure);
+
+        char const* bus = nullptr;
+        dbus_message_iter_get_basic(&structure, &bus);
+
+        if (!dbus_message_iter_next(&structure)) {
+            return false;
+        }
+
+        char const* path = nullptr;
+        dbus_message_iter_get_basic(&structure, &path);
+        snprintf(ref.bus, sizeof(ref.bus), "%s", bus != nullptr ? bus : "");
+        snprintf(ref.path, sizeof(ref.path), "%s", path != nullptr ? path : "");
+
+        return true;
+    }
+
+    unsigned atspiInterfaceBit(char const* name) {
+        if (strcmp(name, "org.a11y.atspi.Accessible") == 0) {
+            return static_cast<unsigned>(cx::AtspiInterfaces::Accessible);
+        }
+        if (strcmp(name, "org.a11y.atspi.Component") == 0) {
+            return static_cast<unsigned>(cx::AtspiInterfaces::Component);
+        }
+        if (strcmp(name, "org.a11y.atspi.Action") == 0) {
+            return static_cast<unsigned>(cx::AtspiInterfaces::Action);
+        }
+        if (strcmp(name, "org.a11y.atspi.Text") == 0) {
+            return static_cast<unsigned>(cx::AtspiInterfaces::Text);
+        }
+        if (strcmp(name, "org.a11y.atspi.EditableText") == 0) {
+            return static_cast<unsigned>(cx::AtspiInterfaces::EditableText);
+        }
+        if (strcmp(name, "org.a11y.atspi.Application") == 0) {
+            return static_cast<unsigned>(cx::AtspiInterfaces::Application);
+        }
+
+        return 0u;
+    }
+
+    bool atspiReadRawItem(DBusMessageIter* iter, AtspiRawItem& item) {
+        DBusMessageIter structure;
+
+        if (dbus_message_iter_get_arg_type(iter) != DBUS_TYPE_STRUCT) {
+            return false;
+        }
+
+        dbus_message_iter_recurse(iter, &structure);
+
+        if (!atspiReadRef(&structure, item.ref) || !dbus_message_iter_next(&structure) || !atspiReadRef(&structure, item.app)
+            || !dbus_message_iter_next(&structure) || !atspiReadRef(&structure, item.parent)) {
+            return false;
+        }
+
+        if (!dbus_message_iter_next(&structure) || dbus_message_iter_get_arg_type(&structure) != DBUS_TYPE_INT32) {
+            return false;
+        }
+
+        dbus_int32_t index = 0;
+        dbus_message_iter_get_basic(&structure, &index);
+        item.indexInParent = index;
+
+        if (!dbus_message_iter_next(&structure) || dbus_message_iter_get_arg_type(&structure) != DBUS_TYPE_INT32) {
+            return false;
+        }
+
+        dbus_int32_t children = 0;
+        dbus_message_iter_get_basic(&structure, &children);
+        item.childCount = children;
+
+        if (!dbus_message_iter_next(&structure) || dbus_message_iter_get_arg_type(&structure) != DBUS_TYPE_ARRAY) {
+            return false;
+        }
+
+        DBusMessageIter array;
+        dbus_message_iter_recurse(&structure, &array);
+
+        while (dbus_message_iter_get_arg_type(&array) == DBUS_TYPE_STRING) {
+            char const* name = nullptr;
+            dbus_message_iter_get_basic(&array, &name);
+            item.interfaces |= atspiInterfaceBit(name != nullptr ? name : "");
+            dbus_message_iter_next(&array);
+        }
+
+        if (!dbus_message_iter_next(&structure) || dbus_message_iter_get_arg_type(&structure) != DBUS_TYPE_STRING) {
+            return false;
+        }
+
+        char const* name = nullptr;
+        dbus_message_iter_get_basic(&structure, &name);
+        snprintf(item.name, sizeof(item.name), "%s", name != nullptr ? name : "");
+
+        if (!dbus_message_iter_next(&structure) || dbus_message_iter_get_arg_type(&structure) != DBUS_TYPE_UINT32) {
+            return false;
+        }
+
+        dbus_uint32_t role = 0;
+        dbus_message_iter_get_basic(&structure, &role);
+        item.role = role;
+
+        // Description: always empty here, but the field is part of the item.
+        if (!dbus_message_iter_next(&structure) || dbus_message_iter_get_arg_type(&structure) != DBUS_TYPE_STRING) {
+            return false;
+        }
+
+        if (!dbus_message_iter_next(&structure) || dbus_message_iter_get_arg_type(&structure) != DBUS_TYPE_ARRAY) {
+            return false;
+        }
+
+        dbus_message_iter_recurse(&structure, &array);
+
+        while (dbus_message_iter_get_arg_type(&array) == DBUS_TYPE_UINT32 && item.stateWords < 2u) {
+            dbus_uint32_t word = 0;
+            dbus_message_iter_get_basic(&array, &word);
+            item.states[item.stateWords++] = word;
+            dbus_message_iter_next(&array);
+        }
+
+        return true;
+    }
+
+    bool atspiParseCache(DBusMessage* reply, AtspiRawCache& out) {
+        out.count = 0;
+
+        if (strcmp(dbus_message_get_signature(reply), "a((so)(so)(so)iiassusau)") != 0) {
+            return false;
+        }
+
+        DBusMessageIter iter;
+        DBusMessageIter array;
+
+        if (!dbus_message_iter_init(reply, &iter) || dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_ARRAY) {
+            return false;
+        }
+
+        dbus_message_iter_recurse(&iter, &array);
+
+        while (dbus_message_iter_get_arg_type(&array) == DBUS_TYPE_STRUCT) {
+            if (out.count >= cx::atspiCacheMaxItems) {
+                return false;
+            }
+
+            if (!atspiReadRawItem(&array, out.items[out.count])) {
+                return false;
+            }
+
+            ++out.count;
+            dbus_message_iter_next(&array);
+        }
+
+        return true;
+    }
+
+    bool atspiSameCache(AtspiRawCache const& left, AtspiRawCache const& right) {
+        if (left.count != right.count) {
+            return false;
+        }
+
+        for (unsigned i = 0; i < left.count; ++i) {
+            const AtspiRawItem& a = left.items[i];
+            const AtspiRawItem& b = right.items[i];
+
+            if (strcmp(a.ref.path, b.ref.path) != 0 || strcmp(a.name, b.name) != 0 || a.role != b.role || a.indexInParent != b.indexInParent
+                || a.childCount != b.childCount || a.interfaces != b.interfaces || a.stateWords != b.stateWords
+                || strcmp(a.parent.path, b.parent.path) != 0) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Structural equality (no states): after a row is deleted the entry may
+    // have gained focus, which is a state, not a structure, change.
+    bool atspiSameCacheShape(AtspiRawCache const& left, AtspiRawCache const& right) {
+        if (left.count != right.count) {
+            return false;
+        }
+
+        for (unsigned i = 0; i < left.count; ++i) {
+            const AtspiRawItem& a = left.items[i];
+            const AtspiRawItem& b = right.items[i];
+
+            if (strcmp(a.ref.path, b.ref.path) != 0 || strcmp(a.name, b.name) != 0 || a.role != b.role || a.indexInParent != b.indexInParent
+                || a.childCount != b.childCount || a.interfaces != b.interfaces || strcmp(a.parent.bus, b.parent.bus) != 0
+                || strcmp(a.parent.path, b.parent.path) != 0) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    AtspiRawItem const* atspiFindItem(AtspiRawCache const& cache, char const* name, unsigned role) {
+        for (unsigned i = 0; i < cache.count; ++i) {
+            if (cache.items[i].role == role && (name == nullptr || strcmp(cache.items[i].name, name) == 0)) {
+                return &cache.items[i];
+            }
+        }
+
+        return nullptr;
+    }
+
+    struct AtspiRawSignals {
+        unsigned added = 0;
+        unsigned removed = 0;
+        char addedPaths[32][96]{};
+        char removedPaths[32][96]{};
+        // Every announced path is expected to be servable by the time the
+        // signal arrives: publish() swaps the snapshot/cache first.
+        bool addedPathResolved = true;
+    };
+
+    struct AtspiCacheClient {
+        DBusConnection* conn = nullptr;
+        char app[128]{};
+
+        ~AtspiCacheClient() {
+            close();
+        }
+
+        void close() {
+            if (conn != nullptr) {
+                dbus_connection_close(conn);
+                dbus_connection_unref(conn);
+                conn = nullptr;
+            }
+        }
+
+        DBusMessage* send(DBusMessage* call, int timeoutMs = 3000) {
+            DBusError error;
+            dbus_error_init(&error);
+            DBusMessage* reply = conn != nullptr ? dbus_connection_send_with_reply_and_block(conn, call, timeoutMs, &error) : nullptr;
+            dbus_error_free(&error);
+
+            if (call != nullptr) {
+                dbus_message_unref(call);
+            }
+
+            return reply;
+        }
+
+        bool open(char const* address) {
+            DBusError error;
+            dbus_error_init(&error);
+            conn = dbus_connection_open_private(address, &error);
+
+            if (conn == nullptr) {
+                dbus_error_free(&error);
+                return false;
+            }
+
+            dbus_connection_set_exit_on_disconnect(conn, FALSE);
+
+            if (!dbus_bus_register(conn, &error)) {
+                dbus_error_free(&error);
+                close();
+                return false;
+            }
+
+            static char const* const rules[] = {
+                "type='signal',interface='org.a11y.atspi.Cache',member='AddAccessible'",
+                "type='signal',interface='org.a11y.atspi.Cache',member='RemoveAccessible'",
+            };
+
+            for (char const* rule : rules) {
+                dbus_bus_add_match(conn, rule, &error);
+
+                if (dbus_error_is_set(&error)) {
+                    dbus_error_free(&error);
+                    close();
+                    return false;
+                }
+            }
+
+            dbus_error_free(&error);
+
+            return true;
+        }
+
+        bool callGetName(char const* bus, char const* path, char* out, size_t capacity) {
+            DBusMessage* reply = send(dbus_message_new_method_call(bus, path, atspiAccessibleInterface, "GetName"));
+
+            if (reply == nullptr) {
+                return false;
+            }
+
+            bool ok = dbus_message_get_type(reply) != DBUS_MESSAGE_TYPE_ERROR;
+            DBusMessageIter iter;
+            char const* name = nullptr;
+            ok = ok && dbus_message_iter_init(reply, &iter) && dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_STRING;
+
+            if (ok) {
+                dbus_message_iter_get_basic(&iter, &name);
+                snprintf(out, capacity, "%s", name != nullptr ? name : "");
+            }
+
+            dbus_message_unref(reply);
+
+            return ok;
+        }
+
+        bool callGetRole(char const* bus, char const* path, unsigned& role) {
+            DBusMessage* reply = send(dbus_message_new_method_call(bus, path, atspiAccessibleInterface, "GetRole"));
+
+            if (reply == nullptr) {
+                return false;
+            }
+
+            bool ok = dbus_message_get_type(reply) != DBUS_MESSAGE_TYPE_ERROR;
+            DBusMessageIter iter;
+            dbus_uint32_t wire = 0;
+            ok = ok && dbus_message_iter_init(reply, &iter) && dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_UINT32;
+
+            if (ok) {
+                dbus_message_iter_get_basic(&iter, &wire);
+                role = wire;
+            }
+
+            dbus_message_unref(reply);
+
+            return ok;
+        }
+
+        bool callGetIndex(char const* bus, char const* path, int& index) {
+            DBusMessage* reply = send(dbus_message_new_method_call(bus, path, atspiAccessibleInterface, "GetIndexInParent"));
+
+            if (reply == nullptr) {
+                return false;
+            }
+
+            bool ok = dbus_message_get_type(reply) != DBUS_MESSAGE_TYPE_ERROR;
+            DBusMessageIter iter;
+            dbus_int32_t wire = 0;
+            ok = ok && dbus_message_iter_init(reply, &iter) && dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_INT32;
+
+            if (ok) {
+                dbus_message_iter_get_basic(&iter, &wire);
+                index = wire;
+            }
+
+            dbus_message_unref(reply);
+
+            return ok;
+        }
+
+        DBusMessage* callGetProperty(char const* bus, char const* path, char const* property) {
+            DBusMessage* call = dbus_message_new_method_call(bus, path, "org.freedesktop.DBus.Properties", "Get");
+
+            if (call == nullptr) {
+                return nullptr;
+            }
+
+            char const* interface = atspiAccessibleInterface;
+            dbus_message_append_args(call, DBUS_TYPE_STRING, &interface, DBUS_TYPE_STRING, &property, DBUS_TYPE_INVALID);
+
+            DBusMessage* reply = send(call);
+
+            if (reply == nullptr) {
+                return nullptr;
+            }
+
+            if (dbus_message_get_type(reply) == DBUS_MESSAGE_TYPE_ERROR) {
+                dbus_message_unref(reply);
+
+                return nullptr;
+            }
+
+            return reply;
+        }
+
+        bool callGetChildCount(char const* bus, char const* path, int& count) {
+            DBusMessage* reply = callGetProperty(bus, path, "ChildCount");
+
+            if (reply == nullptr) {
+                return false;
+            }
+
+            bool ok = false;
+            DBusMessageIter iter;
+            DBusMessageIter variant;
+
+            if (dbus_message_iter_init(reply, &iter) && dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_VARIANT) {
+                dbus_message_iter_recurse(&iter, &variant);
+
+                if (dbus_message_iter_get_arg_type(&variant) == DBUS_TYPE_INT32) {
+                    dbus_int32_t wire = 0;
+                    dbus_message_iter_get_basic(&variant, &wire);
+                    count = wire;
+                    ok = true;
+                }
+            }
+
+            dbus_message_unref(reply);
+
+            return ok;
+        }
+
+        bool callGetParent(char const* bus, char const* path, AtspiRawRef& parent) {
+            DBusMessage* reply = callGetProperty(bus, path, "Parent");
+
+            if (reply == nullptr) {
+                return false;
+            }
+
+            bool ok = false;
+            DBusMessageIter iter;
+            DBusMessageIter variant;
+
+            if (dbus_message_iter_init(reply, &iter) && dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_VARIANT) {
+                dbus_message_iter_recurse(&iter, &variant);
+                ok = atspiReadRef(&variant, parent);
+            }
+
+            dbus_message_unref(reply);
+
+            return ok;
+        }
+
+        bool getItems(AtspiRawCache& out) {
+            DBusMessage* reply = send(dbus_message_new_method_call(app, atspiCacheObjectPath, atspiCacheInterface, "GetItems"));
+
+            if (reply == nullptr) {
+                return false;
+            }
+
+            const bool ok = dbus_message_get_type(reply) != DBUS_MESSAGE_TYPE_ERROR && atspiParseCache(reply, out);
+            dbus_message_unref(reply);
+
+            return ok;
+        }
+
+        // The registry's desktop children are the embedded application roots;
+        // the one named `name` owns the cache object we just called.
+        bool findApp(char const* name) {
+            DBusMessage* reply = send(dbus_message_new_method_call("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root", atspiAccessibleInterface, "GetChildren"));
+
+            if (reply == nullptr) {
+                return false;
+            }
+
+            bool found = false;
+
+            if (strcmp(dbus_message_get_signature(reply), "a(so)") == 0) {
+                DBusMessageIter iter;
+                DBusMessageIter array;
+                dbus_message_iter_init(reply, &iter);
+                dbus_message_iter_recurse(&iter, &array);
+
+                while (dbus_message_iter_get_arg_type(&array) == DBUS_TYPE_STRUCT) {
+                    AtspiRawRef ref;
+
+                    if (!atspiReadRef(&array, ref)) {
+                        break;
+                    }
+
+                    char registered[128];
+
+                    if (callGetName(ref.bus, ref.path, registered, sizeof(registered)) && strcmp(registered, name) == 0) {
+                        snprintf(app, sizeof(app), "%s", ref.bus);
+                        found = true;
+                        break;
+                    }
+
+                    dbus_message_iter_next(&array);
+                }
+            }
+
+            dbus_message_unref(reply);
+
+            return found;
+        }
+    };
+
+    // Every cached field must be the value the per-property interface serves on
+    // the same path: that is the "names, roles and paths agree" half of the
+    // gate, and it also counts what a cold client would pay per walk.
+    bool atspiVerifyCache(AtspiCacheClient& client, AtspiRawCache const& cache) {
+        for (unsigned i = 0; i < cache.count; ++i) {
+            const AtspiRawItem& item = cache.items[i];
+            unsigned role = 0;
+            char name[128];
+            int index = -2;
+            int children = -1;
+
+            if (!client.callGetRole(item.ref.bus, item.ref.path, role) || role != item.role) {
+                fprintf(stderr, "todo: --atspi: cache item %u (%s) role %u disagrees with GetRole %u\n", i, item.ref.path, item.role, role);
+                return false;
+            }
+
+            if (!client.callGetName(item.ref.bus, item.ref.path, name, sizeof(name)) || strcmp(name, item.name) != 0) {
+                fprintf(stderr, "todo: --atspi: cache item %u (%s) name \"%s\" disagrees with GetName \"%s\"\n", i, item.ref.path, item.name, name);
+                return false;
+            }
+
+            if (item.indexInParent >= 0 && (!client.callGetIndex(item.ref.bus, item.ref.path, index) || index != item.indexInParent)) {
+                fprintf(stderr, "todo: --atspi: cache item %u (%s) index %d disagrees with GetIndexInParent %d\n", i, item.ref.path, item.indexInParent, index);
+                return false;
+            }
+
+            if (!client.callGetChildCount(item.ref.bus, item.ref.path, children) || children != item.childCount) {
+                fprintf(stderr, "todo: --atspi: cache item %u (%s) child count %d disagrees with ChildCount %d\n", i, item.ref.path, item.childCount, children);
+                return false;
+            }
+
+            // The application root's parent is the registry socket; every other
+            // item's parent is the reference Parent serves.
+            if (item.role != static_cast<unsigned>(ATSPI_ROLE_APPLICATION)) {
+                AtspiRawRef parent;
+
+                if (!client.callGetParent(item.ref.bus, item.ref.path, parent) || strcmp(parent.bus, item.parent.bus) != 0 || strcmp(parent.path, item.parent.path) != 0) {
+                    fprintf(
+                        stderr,
+                        "todo: --atspi: cache item %u (%s) parent %s%s disagrees with Parent %s%s\n",
+                        i,
+                        item.ref.path,
+                        item.parent.bus,
+                        item.parent.path,
+                        parent.bus,
+                        parent.path
+                    );
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    void atspiDrainCacheSignals(AtspiCacheClient& client, AtspiRawSignals& signals) {
+        if (client.conn == nullptr) {
+            return;
+        }
+
+        for (int pass = 0; pass < 4; ++pass) {
+            dbus_connection_read_write(client.conn, 0);
+            DBusMessage* message = dbus_connection_pop_message(client.conn);
+
+            if (message == nullptr) {
+                return;
+            }
+
+            while (message != nullptr) {
+                if (dbus_message_is_signal(message, atspiCacheInterface, "AddAccessible")) {
+                    AtspiRawItem item;
+                    DBusMessageIter iter;
+
+                    // The signal's single argument is the whole cache item
+                    // struct; atspiReadRawItem() enters it the same way it enters
+                    // a GetItems array element.
+                    if (strcmp(dbus_message_get_signature(message), atspiCacheItemSignature) == 0 && dbus_message_iter_init(message, &iter) && atspiReadRawItem(&iter, item)) {
+                        ++signals.added;
+
+                        if (signals.added <= 32u) {
+                            snprintf(signals.addedPaths[signals.added - 1u], sizeof(signals.addedPaths[0]), "%s", item.ref.path);
+                        }
+
+                        // The snapshot/cache is swapped before the signal, so the
+                        // announced path must already be served.
+                        unsigned role = 0;
+
+                        if (!client.callGetRole(client.app, item.ref.path, role)) {
+                            signals.addedPathResolved = false;
+                        }
+                    } else {
+                        signals.addedPathResolved = false;
+                    }
+                } else if (dbus_message_is_signal(message, atspiCacheInterface, "RemoveAccessible")) {
+                    AtspiRawRef ref;
+                    DBusMessageIter iter;
+
+                    if (strcmp(dbus_message_get_signature(message), "(so)") == 0 && dbus_message_iter_init(message, &iter) && atspiReadRef(&iter, ref)) {
+                        ++signals.removed;
+
+                        if (signals.removed <= 32u) {
+                            snprintf(signals.removedPaths[signals.removed - 1u], sizeof(signals.removedPaths[0]), "%s", ref.path);
+                        }
+                    }
+                }
+
+                dbus_message_unref(message);
+                message = dbus_connection_pop_message(client.conn);
+            }
+        }
+    }
+
+    template <typename Predicate>
+    bool atspiWaitForCacheSignals(AtspiCacheClient& client, AtspiRawSignals& signals, Predicate predicate, int attempts = 750) {
+        for (int attempt = 0; attempt < attempts; ++attempt) {
+            atspiDrainCacheSignals(client, signals);
+
+            if (predicate()) {
+                return true;
+            }
+
+            usleep(2000);
+        }
+
+        atspiDrainCacheSignals(client, signals);
+
+        return predicate();
+    }
+
+    bool atspiSignalNames(char const (*paths)[96], unsigned count, char const* path) {
+        for (unsigned i = 0; i < count && i < 32u; ++i) {
+            if (strcmp(paths[i], path) == 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Walks the client's settled cache: name, role and child count per node, no
+    // per-property call once GetItems filled it in.
+    unsigned atspiCachedWalk(AtspiAccessible* node) {
+        if (node == nullptr) {
+            return 0;
+        }
+
+        gchar* name = atspi_accessible_get_name(node, nullptr);
+        g_free(name);
+        (void)atspi_accessible_get_role(node, nullptr);
+
+        unsigned count = 1u;
+        const gint children = atspi_accessible_get_child_count(node, nullptr);
+
+        for (gint i = 0; i < children; ++i) {
+            AtspiAccessible* child = atspi_accessible_get_child_at_index(node, i, nullptr);
+
+            if (child != nullptr) {
+                count += atspiCachedWalk(child);
+                g_object_unref(child);
+            }
+        }
+
+        return count;
+    }
+
     // `--atspi`: build the real todo scene, expose it on the accessibility bus
     // and then act as a real AT-SPI client (libatspi) against it: walk the tree
     // from atspi_get_desktop, assert name/role/extents/state, drive the writable
@@ -542,6 +1231,120 @@ namespace {
         }
 
         if (!atspiCheckRole(refs.frame, ATSPI_ROLE_FRAME, "page")) {
+            return 1;
+        }
+
+        // ---- Cache.GetItems: the bulk view a screen reader opens with ------
+        //
+        // A second connection to the same private bus, acting like an assistive
+        // technology: discover the application through the registry, query its
+        // cache object, and later receive its Add/RemoveAccessible signals.
+        AtspiCacheClient cacheClient;
+        char busAddress[512];
+        snprintf(busAddress, sizeof(busAddress), "%.*s", static_cast<int>(provider.busAddress().length()), reinterpret_cast<char const*>(provider.busAddress().data()));
+
+        if (!cacheClient.open(busAddress) || !cacheClient.findApp(atspiAppName)) {
+            fprintf(stderr, "todo: --atspi: cannot reach the provider's cache object from a client connection\n");
+
+            return 1;
+        }
+
+        static AtspiRawCache cacheBefore;
+        static AtspiRawCache cacheAfterAdd;
+        static AtspiRawCache cacheAfterRemove;
+        static AtspiRawCache cacheRepeat;
+        AtspiRawSignals cacheSignals;
+
+        if (!cacheClient.getItems(cacheBefore)) {
+            fprintf(stderr, "todo: --atspi: Cache.GetItems returned no a((so)(so)(so)iiassusau) reply\n");
+
+            return 1;
+        }
+
+        if (cacheBefore.count < 2u) {
+            fprintf(stderr, "todo: --atspi: Cache.GetItems returned %u items, want one per accessible object\n", cacheBefore.count);
+
+            return 1;
+        }
+
+        const AtspiRawItem& cacheRoot = cacheBefore.items[0];
+
+        if (strcmp(cacheRoot.ref.path, "/org/a11y/atspi/accessible/root") != 0 || strcmp(cacheRoot.name, atspiAppName) != 0
+            || cacheRoot.role != static_cast<unsigned>(ATSPI_ROLE_APPLICATION) || cacheRoot.indexInParent != -1
+            || cacheRoot.childCount != 1 || cacheRoot.parent.bus[0] == '\0'
+            || strcmp(cacheRoot.parent.path, "/org/a11y/atspi/accessible/root") != 0
+            || (cacheRoot.interfaces & static_cast<unsigned>(cx::AtspiInterfaces::Application)) == 0u) {
+            fprintf(stderr, "todo: --atspi: the cache's application root item does not describe the embedded application\n");
+
+            return 1;
+        }
+
+        const AtspiRawItem* frameItem = atspiFindItem(cacheBefore, "Todos", static_cast<unsigned>(ATSPI_ROLE_FRAME));
+        const AtspiRawItem* entryItem = atspiFindItem(cacheBefore, "What needs doing?", static_cast<unsigned>(ATSPI_ROLE_ENTRY));
+        const AtspiRawItem* addItem = atspiFindItem(cacheBefore, "Add", static_cast<unsigned>(ATSPI_ROLE_BUTTON));
+        const AtspiRawItem* listItem = atspiFindItem(cacheBefore, nullptr, static_cast<unsigned>(ATSPI_ROLE_LIST));
+
+        if (frameItem == nullptr || entryItem == nullptr || addItem == nullptr || listItem == nullptr) {
+            fprintf(stderr, "todo: --atspi: the cache misses the frame/entry/button/list items of the todo scene\n");
+
+            return 1;
+        }
+
+        if (strcmp(frameItem->ref.path, "/org/a11y/atspi/accessible/0") != 0 || frameItem->indexInParent != 0
+            || frameItem->childCount != 3 || frameItem->parent.bus[0] == '\0'
+            || strcmp(frameItem->parent.path, "/org/a11y/atspi/accessible/root") != 0) {
+            fprintf(
+                stderr,
+                "todo: --atspi: cached frame path=\"%s\" index=%d children=%d parent=\"%s\"\n",
+                frameItem->ref.path,
+                frameItem->indexInParent,
+                frameItem->childCount,
+                frameItem->parent.path
+            );
+
+            return 1;
+        }
+
+        const unsigned actionBit = static_cast<unsigned>(cx::AtspiInterfaces::Action);
+        const unsigned textBits = static_cast<unsigned>(cx::AtspiInterfaces::Text) | static_cast<unsigned>(cx::AtspiInterfaces::EditableText);
+
+        if ((addItem->interfaces & actionBit) == 0u || (entryItem->interfaces & textBits) != textBits || (frameItem->interfaces & actionBit) != 0u) {
+            fprintf(stderr, "todo: --atspi: cached interface sets do not match the roles (frame=%u entry=%u button=%u)\n", frameItem->interfaces, entryItem->interfaces, addItem->interfaces);
+
+            return 1;
+        }
+
+        if (entryItem->stateWords == 0u || (entryItem->states[0] & (1u << ATSPI_STATE_EDITABLE)) == 0u || (entryItem->states[0] & (1u << ATSPI_STATE_SINGLE_LINE)) == 0u) {
+            fprintf(stderr, "todo: --atspi: the cached entry states lack EDITABLE/SINGLE_LINE (0x%x)\n", entryItem->states[0]);
+
+            return 1;
+        }
+
+        // Every cached field must equal what the per-property interface serves on
+        // that path; the same loop counts what a cold client would pay.
+        const u64 perPropertyBase = provider.handledMessages();
+
+        if (!atspiVerifyCache(cacheClient, cacheBefore)) {
+            return 1;
+        }
+
+        const u64 perPropertyCalls = provider.handledMessages() - perPropertyBase;
+
+        // libatspi serves cached data while its own main loop runs or a cache
+        // mask was requested (the AT-SPI testing hook); the gate pumps GLib by
+        // hand, so ask for the default mask the way a screen reader does.
+        atspi_accessible_set_cache_mask(refs.appRoot, ATSPI_CACHE_DEFAULT);
+
+        // The same walk through libatspi once its GetItems reply is in: names,
+        // roles and child counts come from the cache, so the walk costs nothing.
+        (void)atspiCachedWalk(refs.frame);
+        const u64 walkCallsBase = provider.handledMessages();
+        const unsigned walkNodes = atspiCachedWalk(refs.frame);
+        const u64 walkCalls = provider.handledMessages() - walkCallsBase;
+
+        if (walkNodes + 1u != cacheBefore.count) {
+            fprintf(stderr, "todo: --atspi: the client walked %u nodes, the cache has %u items\n", walkNodes, cacheBefore.count);
+
             return 1;
         }
 
@@ -871,6 +1674,211 @@ namespace {
         g_object_unref(rowLabel);
         g_object_unref(rowItem);
         g_object_unref(list);
+
+        // ---- the added row: AddAccessible, and GetItems reflects it --------
+        if (!atspiWaitForCacheSignals(cacheClient, cacheSignals, [&cacheSignals] {
+            return cacheSignals.added > 0u;
+        })) {
+            fprintf(stderr, "todo: --atspi: no Cache.AddAccessible after the row was added (added=%u)\n", cacheSignals.added);
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        if (!cacheSignals.addedPathResolved) {
+            fprintf(stderr, "todo: --atspi: an AddAccessible path was not servable when the signal arrived\n");
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        if (!cacheClient.getItems(cacheAfterAdd) || cacheAfterAdd.count <= cacheBefore.count) {
+            fprintf(stderr, "todo: --atspi: cache items %u -> %u after the row was added\n", cacheBefore.count, cacheAfterAdd.count);
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        const AtspiRawItem* addedLabel = atspiFindItem(cacheAfterAdd, "buy milk", static_cast<unsigned>(ATSPI_ROLE_LABEL));
+        const AtspiRawItem* addedRow = atspiFindItem(cacheAfterAdd, "buy milk", static_cast<unsigned>(ATSPI_ROLE_LIST_ITEM));
+
+        if (addedLabel == nullptr || addedRow == nullptr) {
+            fprintf(stderr, "todo: --atspi: the cache has no \"buy milk\" label/list item after the add\n");
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        if (!atspiSignalNames(cacheSignals.addedPaths, cacheSignals.added, addedLabel->ref.path) || !atspiSignalNames(cacheSignals.addedPaths, cacheSignals.added, addedRow->ref.path)) {
+            fprintf(stderr, "todo: --atspi: no AddAccessible for the new row paths (added=%u)\n", cacheSignals.added);
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        if (!atspiVerifyCache(cacheClient, cacheAfterAdd)) {
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        // ---- deleting the row again: RemoveAccessible and the cache shrinks --
+        TodoRow* deletedRow = harness.scene().rowView(0u);
+
+        if (deletedRow == nullptr || deletedRow->deleteButton() == nullptr) {
+            fprintf(stderr, "todo: --atspi: the list has no deletable row view after the add\n");
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        harness.click(harness.scene().screenCenter(deletedRow->deleteButton()));
+        harness.pump();
+        provider.publish(app);
+
+        if (model.count() != 0u) {
+            fprintf(stderr, "todo: --atspi: the row delete click left %u rows\n", static_cast<unsigned>(model.count()));
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        if (!atspiWaitForCacheSignals(cacheClient, cacheSignals, [&cacheSignals] {
+            return cacheSignals.removed > 0u;
+        })) {
+            fprintf(stderr, "todo: --atspi: no Cache.RemoveAccessible after the row was deleted (removed=%u)\n", cacheSignals.removed);
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        if (!atspiSignalNames(cacheSignals.removedPaths, cacheSignals.removed, addedLabel->ref.path)
+            || !atspiSignalNames(cacheSignals.removedPaths, cacheSignals.removed, addedRow->ref.path)) {
+            fprintf(stderr, "todo: --atspi: no RemoveAccessible for the deleted row paths (removed=%u)\n", cacheSignals.removed);
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        if (!cacheClient.getItems(cacheAfterRemove) || cacheAfterRemove.count != cacheBefore.count
+            || atspiFindItem(cacheAfterRemove, "buy milk", static_cast<unsigned>(ATSPI_ROLE_LABEL)) != nullptr) {
+            fprintf(stderr, "todo: --atspi: cache items %u after the delete, want %u without \"buy milk\"\n", cacheAfterRemove.count, cacheBefore.count);
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        unsigned goneRole = 0;
+
+        if (cacheClient.callGetRole(cacheClient.app, addedLabel->ref.path, goneRole)) {
+            fprintf(stderr, "todo: --atspi: the removed path %s still resolves\n", addedLabel->ref.path);
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        if (!atspiSameCacheShape(cacheAfterRemove, cacheBefore)) {
+            fprintf(stderr, "todo: --atspi: the cache did not return to its pre-add shape after the delete\n");
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        if (!atspiVerifyCache(cacheClient, cacheAfterRemove)) {
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        // ---- no change between two calls: the same reply, no extra walk -----
+        const u64 cacheBuildsBefore = provider.cacheBuilds();
+        const u64 cacheGetsBefore = provider.cacheGets();
+
+        if (!cacheClient.getItems(cacheRepeat) || !cacheClient.getItems(cacheRepeat)) {
+            fprintf(stderr, "todo: --atspi: repeated Cache.GetItems failed\n");
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        if (provider.cacheBuilds() != cacheBuildsBefore) {
+            fprintf(
+                stderr,
+                "todo: --atspi: Cache.GetItems rebuilt the snapshot/cache (%llu -> %llu builds)\n",
+                static_cast<unsigned long long>(cacheBuildsBefore),
+                static_cast<unsigned long long>(provider.cacheBuilds())
+            );
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        if (provider.cacheGets() - cacheGetsBefore != 2u) {
+            fprintf(stderr, "todo: --atspi: Cache.GetItems was counted %llu times, want 2\n", static_cast<unsigned long long>(provider.cacheGets() - cacheGetsBefore));
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
+        if (!atspiSameCache(cacheAfterRemove, cacheRepeat)) {
+            fprintf(stderr, "todo: --atspi: two Cache.GetItems replies with no publish in between differ\n");
+
+            if (button != nullptr) {
+                g_object_unref(button);
+            }
+
+            return 1;
+        }
+
         // Enabled state comes from the real tree now: disabling the button in
         // the app must drop ENABLED and emit StateChanged/enabled with 0.
         app.Add()->setDisabled(true);
@@ -937,8 +1945,10 @@ namespace {
 
         printf(
             "todo atspi ok app=\"%s\" nodes=%u role=application frame=\"Todos\" button=\"Add\" extents=%d,%d,%d,%d "
-            "focused=entry name=\"What needs doing?\" text=\"buy milk\" chars=%d rows=%u action=click write_frames=%llu "
-            "events=focus,name,value,text,children,enabled\n",
+            "focused=entry name=\"What needs doing?\" text=\"buy milk\" chars=%d rows=%u rows_after_remove=%u action=click "
+            "write_frames=%llu cache_items=%u cache_after_add=%u cache_after_remove=%u cache_adds=%u cache_removes=%u "
+            "cache_getitems=%llu cache_builds=%llu cache_walk_nodes=%u cache_walk_calls=%llu cache_property_calls=%llu "
+            "events=focus,name,value,text,children,enabled cache=items,add,remove\n",
             atspiAppName,
             (unsigned)snapshot.nodeCount,
             (int)wantX,
@@ -947,7 +1957,18 @@ namespace {
             (int)wantH,
             (int)characterCount,
             (unsigned)rowsAfter,
-            static_cast<unsigned long long>(writeFrames)
+            static_cast<unsigned>(model.count()),
+            static_cast<unsigned long long>(writeFrames),
+            cacheBefore.count,
+            cacheAfterAdd.count,
+            cacheAfterRemove.count,
+            cacheSignals.added,
+            cacheSignals.removed,
+            static_cast<unsigned long long>(provider.cacheGets()),
+            static_cast<unsigned long long>(provider.cacheBuilds()),
+            walkNodes,
+            static_cast<unsigned long long>(walkCalls),
+            static_cast<unsigned long long>(perPropertyCalls)
         );
 
         return 0;
