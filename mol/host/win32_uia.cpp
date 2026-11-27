@@ -1132,6 +1132,12 @@ namespace cx {
                 case A11yEventKind::TextDeleted:
                     raiseAutomationEvent(event.node, UIA_Text_TextChangedEventId);
                     break;
+                case A11yEventKind::TextCaretMoved:
+                case A11yEventKind::TextSelectionChanged:
+                    // UIA has one text-selection event and no dedicated caret
+                    // event; a caret move is an empty selection to a client.
+                    raiseAutomationEvent(event.node, UIA_Text_TextSelectionChangedEventId);
+                    break;
                 case A11yEventKind::ChildAdded:
                     raiseStructureChanged(event.node, StructureChangeType_ChildAdded, event.child);
                     break;
