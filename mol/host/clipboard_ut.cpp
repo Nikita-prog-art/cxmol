@@ -125,7 +125,7 @@ STD_TEST_SUITE(HostClipboard) {
         // The in-process copy is authoritative until a refresh pulls the system
         // copy in; then the system bytes win.
         STD_INSIST(cx::clipboard().text() == u8"caf\u00E9");
-        STD_INSIST(!cx::clipboard().refresh());  // same bytes: nothing changed
+        STD_INSIST(!cx::clipboard().refresh()); // same bytes: nothing changed
 
         systemText.reset();
         systemText.append(u8"from system", 11);
