@@ -5,6 +5,8 @@
 #include <mol/prop/prop.h>
 #include <mol/view/view.h>
 
+#include <mol/text/text.h>
+
 #include <std/lib/buffer.h>
 
 #include <std/str/view.h>
@@ -20,7 +22,9 @@ namespace cx {
     // page gap above the children.
     //
     // The page paints its background and the title through bricksTextBackend();
-    // it never owns text state of its own beyond the property bytes.
+    // it never owns text state of its own beyond the property bytes. `Align`
+    // places the title inside the content box and follows the title's paragraph
+    // direction for Start/End, like every other brick.
     class Page: public View {
     public:
         Page() noexcept;
@@ -36,6 +40,7 @@ namespace cx {
         }
 
         CX_PROP_TEXT(Title)
+        CX_PROP(TextAlign, Align)
 
         // Padding is already owned by View (padding()/setPadding(f32), applied
         // by the base measure/arrange). The documented CX_PROP(f32, Padding)
