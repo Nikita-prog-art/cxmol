@@ -6,7 +6,10 @@
 #   ./dev/matrix.sh --quick            # build+suite, accept, codegen (skips win and atspi)
 #   ./dev/matrix.sh --no-win --no-atspi
 #   ./dev/matrix.sh --jobs 8
-#   ./dev/matrix.sh --quick --keep-logs   # keep earlier .tmp/matrix-<timestamp> runs
+#   ./dev/matrix.sh --prune            # delete earlier .tmp/matrix-<timestamp> runs
+#
+# Earlier runs are kept by default: every run is evidence, and the log of a
+# run that failed under load is worth more than disk. --prune is opt-in.
 #
 # Every step is logged to .tmp/matrix-<timestamp>/<step>.log; the summary of the
 # extracted numbers goes to stdout and to .tmp/matrix-<timestamp>/report.md.
@@ -40,14 +43,15 @@ die() {
 
 usage() {
     cat <<'EOF'
-usage: dev/matrix.sh [--quick] [--no-win] [--no-atspi] [--jobs N] [--keep-logs]
+usage: dev/matrix.sh [--quick] [--no-win] [--no-atspi] [--jobs N] [--prune]
 
   --quick        build+suite, accept, codegen (implies --no-win --no-atspi)
   --no-win       skip dev/win.sh (the Windows cross gate)
   --no-atspi     skip the standalone dev/atspi.sh step (accept.sh still runs
                  the same AT-SPI client as part of its own gate)
   --jobs N       JOBS for the build steps (default: nproc)
-  --keep-logs    keep earlier .tmp/matrix-* runs (default: prune them)
+  --prune        delete earlier .tmp/matrix-* runs (default: keep them)
+  --keep-logs    accepted for compatibility, now the default (no-op)
 
 Logs: .tmp/matrix-<timestamp>/<step>.log
 Report: .tmp/matrix-<timestamp>/report.md
@@ -57,7 +61,7 @@ EOF
 quick=0
 no_win=0
 no_atspi=0
-keep_logs=0
+prune=0
 jobs=${JOBS:-}
 flags=
 
@@ -87,9 +91,12 @@ while [ $# -gt 0 ]; do
             jobs=${1#--jobs=}
             flags="$flags --jobs ${1#--jobs=}"
             ;;
+        --prune)
+            prune=1
+            flags="$flags --prune"
+            ;;
         --keep-logs)
-            keep_logs=1
-            flags="$flags --keep-logs"
+            # accepted for old scripts: earlier runs are kept by default now
             ;;
         -h|--help)
             usage
@@ -172,7 +179,7 @@ fi
 mkdir -p "$run_dir"
 report=$run_dir/report.md
 
-if [ "$keep_logs" = 0 ]; then
+if [ "$prune" = 1 ]; then
     for old in "$root"/.tmp/matrix-[0-9]*; do
         case "$old" in
             "$root"/.tmp/matrix-[0-9]*) ;;
