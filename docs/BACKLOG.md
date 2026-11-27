@@ -86,6 +86,43 @@ what the gate proves — the historical detail lives in the commit.
   banner is gone at the source; BMP outputs stay in `%TEMP%`. The gate prints
   `staging: dir=… windows=… source=worktree|temp|worktree-source window_cwd=…`.
 
+- **B8 — String editing gaps**
+  `Key` carries printable punctuation and `cx::keyAscii(key, mods)` /
+  `keyFromAscii()` is the one US-layout table every ASCII backend maps through
+  (SDL3, Qt6, GTK4, Win32 `VK_OEM_*`); a host that knows the character fills
+  `Event::text` and the widget prefers it. `setValue()`, the composition preview
+  and insertions truncate on an editing-cluster boundary, so `Value()` never ends
+  mid-sequence. Home/End are logical line edges, Delete removes the next cluster,
+  selection is an anchor+caret drawn as one translucent `Rect`
+  (`Theme::selection`), and `Ctrl+A/C/X/V` go through the process-wide
+  `mol/host/clipboard.h` seam (4096 bytes, SDL3/Win32 system backends). The cursor
+  moved to `mol/host` (`Host::setCursor`, no-op default; SDL3 caches `SDL_Cursor`,
+  Win32 re-applies on `WM_SETCURSOR`). Gate: 40 new native tests (26 String edit,
+  4 key, 4 clipboard, 3 cursor, host mappers), red before per part (5/5/4/10/3/1
+  ERR), suite 3× byte-identical. Two host bugs fell out: SDL3 inserted ASCII
+  twice (`KEY_DOWN` + `TEXT_INPUT`) and Windows VK values collide with ASCII
+  (`VK_DELETE = 0x2E = '.'`), so named keys resolve before the printable
+  fallback. Not covered: a visible SDL3 cursor (the offscreen driver refuses
+  system cursors), the Win32 clipboard round trip through another application,
+  mixed-direction selection, mouse drag/double-click/Ctrl+arrows, a system
+  clipboard for Qt6/GTK4, keypad and non-US OEM keys, selection in a11y (B18).
+
+- **B5 — DPI-scaled GL glyph atlas**
+  The GL atlas key is (text backend epoch, `style.size × contentScale` in 1/64
+  physical px, code point); on a miss the run is shaped and rasterized at the
+  physical em and quads are placed with `floor(point × em) + glyph.x`, while the
+  scene stays logical and viewport/scissor physical. A backend whose metrics do
+  not respond to `TextStyle::size` (the stub) keeps its logical mask and is
+  magnified instead of shrinking. `todo --compare --scale=1.25|1.5|2.0` renders
+  the CPU list at that density with a scaled text backend against a physical GL
+  FBO, and `accept.sh` runs all three. Gate mean ≤ 4/255, fraction ≤ 3 %:
+  1.00 0.723 / 2.00 %, 1.25 0.692 / 1.78 %, 1.50 0.552 / 1.67 %, 2.00 0.561 /
+  1.39 % (was 0.837 / 0.0208 at 1.0). 4 new unit tests; red before re-rasterizing
+  (1 ERR). Honest limit: a magnified atlas still fits the 3 % compare budget, so
+  the unit test is the hard gate; the SDF AA band is still one logical pixel,
+  masks are per code point (no kerning inside a mask), `--scale` is [1, 4], and
+  the Windows gate still compares at 1.0 only.
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -144,12 +181,6 @@ alike). Needs a glyph-id field in `Glyph` or a per-run side channel — a contra
 change, so it needs a plan, not a patch. Acceptance: "سلام" paints joined forms,
 byte-identical across repeats, existing glyph-count invariants unchanged.
 
-**B5 — DPI-scaled GL glyph atlas**
-Under `setContentScale(1.25)` the atlas is magnified, not re-rasterized, so GL
-text edges are softer than CPU/DPI-native text at 125 % and above. Acceptance:
-at 1.0/1.25/1.5/2.0 the GL glyph cache is keyed by (font, style size × scale) and
-`--compare` stays within mean ≤ 4/255, edge fraction ≤ 3 %.
-
 **B6 — Full UAX#9 for mixed runs, mirroring, alignment**
 We rely on Pango's levels and item reorder; there is no line-level reordering, no
 punctuation mirroring, and only `String` aligns to direction. Label/Button/Page
@@ -161,13 +192,6 @@ shaping by up to one advance.
 `breakLines` is greedy on ASCII spaces plus code-point split for over-long words;
 a split can start a line with a combining mark. Add break opportunities per
 UAX#14 and keep a base with its marks when splitting.
-
-**B8 — `String` editing gaps**
-No punctuation in `Key` (letters/digits/space only), no selection, clipboard,
-Home/End/Delete, and the cursor shape requested by the view is not applied by
-`mol/host`. `setValue` still truncates on a byte boundary, so an over-long value
-can end mid-code-point. Acceptance: typing punctuation and RTL text works, the
-stored value is always valid UTF-8, and the host applies `Cursor`.
 
 **B10 — Pango glyph raster cache**
 Shaping is cached; `FT_Load_Char` per glyph per draw is not. Only worth doing if
