@@ -544,6 +544,168 @@ STD_TEST_SUITE(HostQt6) {
         viewRoot.setRoot(nullptr);
     }
 
+    // B25: the wheel sign and step used to be pinned only by a unit test of
+    // wheelNotches(). A real QWheelEvent through the widget, the queue and
+    // ViewRoot now proves the whole chain: one notch down is one wheelScrollStep
+    // of content offset, up returns to the top.
+    STD_TEST(RealWheelEventScrollsTheNearestScrollableByOneNotch) {
+        STD_INSIST(testApplication() != nullptr);
+
+        cx::Qt6Embed embed;
+        STD_INSIST(embed.available());
+
+        auto& surface = embed.surface();
+        surface.resize(cx::Size{64.0f, 48.0f});
+
+        cx::Scroll scroll;
+        cx::ViewRoot viewRoot;
+        viewRoot.setRoot(&scroll);
+        scroll.setContentHeight(400.0f);
+        scroll.arrange(cx::Rect{0.0f, 0.0f, 64.0f, 48.0f});
+        STD_INSIST(scroll.scrollable());
+        STD_INSIST(scroll.scrollOffset().y == 0.0f);
+
+        cx::DrawList list;
+        STD_INSIST(viewRoot.paint(list));
+
+        QWidget* widget = surface.widget();
+        STD_INSIST(widget != nullptr);
+
+        const QPointF pos(32.0, 24.0);
+
+        // angleDelta -120 = one notch toward the user = scroll down.
+        QWheelEvent down(pos, pos, QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(widget, &down);
+
+        cx::Event event{};
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::Wheel);
+        STD_INSIST(event.wheel.x == 0.0f && event.wheel.y == -1.0f);
+        STD_INSIST(viewRoot.handle(event));
+        STD_INSIST(scroll.scrollOffset().y == cx::wheelScrollStep);
+
+        // The other sign scrolls back to the top (one notch up).
+        QWheelEvent up(pos, pos, QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(widget, &up);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.wheel.y == 1.0f);
+        STD_INSIST(viewRoot.handle(event));
+        STD_INSIST(scroll.scrollOffset().y == 0.0f);
+
+        // Real hardware often reports pixel and angle deltas together;
+        // angleDelta is the source and the step stays one notch.
+        QWheelEvent both(pos, pos, QPoint(0, -40), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(widget, &both);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.wheel.y == -1.0f);
+        STD_INSIST(viewRoot.handle(event));
+        STD_INSIST(scroll.scrollOffset().y == cx::wheelScrollStep);
+
+        STD_INSIST(!embed.poll(event));
+        viewRoot.setRoot(nullptr);
+    }
+
+    // B25: a mouse event is not just translated, it drives hit testing, hover and
+    // focus in a real tree — the adapter fields read from QMouseEvent (position,
+    // button, modifiers) are exercised by the toolkit's own constructor.
+    STD_TEST(RealMouseEventsHoverAndFocusTheField) {
+        STD_INSIST(testApplication() != nullptr);
+
+        cx::Qt6Embed embed;
+        STD_INSIST(embed.available());
+
+        auto& surface = embed.surface();
+        surface.resize(cx::Size{64.0f, 48.0f});
+
+        FieldScene scene;
+        scene.init(cx::Rect{0.0f, 0.0f, 120.0f, 32.0f});
+
+        QWidget* widget = surface.widget();
+        STD_INSIST(widget != nullptr);
+        STD_INSIST(scene.root.hovered() == nullptr);
+
+        QMouseEvent move(QEvent::MouseMove, QPointF(10.0, 10.0), QPointF(10.0, 10.0), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(widget, &move);
+
+        cx::Event event{};
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::MouseMove);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.root.hovered() == &scene.field);
+        STD_INSIST(scene.root.cursor() == cx::Cursor::Text);
+
+        const u64 frames = scene.root.frame().frames();
+
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(10.0, 10.0), QPointF(10.0, 10.0), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(widget, &press);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::MouseDown);
+        STD_INSIST(event.button == cx::MouseButton::Left);
+        STD_INSIST(event.pos.x == 10.0f && event.pos.y == 10.0f);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.focused());
+        STD_INSIST(scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+
+        STD_INSIST(!embed.poll(event));
+    }
+
+    // B25: key field reads (key code, modifiers, UTF-8 text) through the toolkit
+    // constructor and into String's editing path, with the one-frame invariant.
+    STD_TEST(RealKeyEventsTypeIntoTheFocusedField) {
+        STD_INSIST(testApplication() != nullptr);
+
+        cx::Qt6Embed embed;
+        STD_INSIST(embed.available());
+
+        auto& surface = embed.surface();
+        surface.resize(cx::Size{64.0f, 48.0f});
+
+        FieldScene scene;
+        scene.init(cx::Rect{0.0f, 0.0f, 120.0f, 32.0f});
+        STD_INSIST(scene.field.focus());
+        STD_INSIST(scene.root.paint(scene.list));
+
+        QWidget* widget = surface.widget();
+        STD_INSIST(widget != nullptr);
+
+        u64 frames = scene.root.frame().frames();
+
+        // Shift+A types an uppercase letter: the Key and Mods fields, not
+        // QKeyEvent::text, are what String edits from.
+        QKeyEvent shiftA(QEvent::KeyPress, Qt::Key_A, Qt::ShiftModifier, QStringLiteral("A"));
+        QApplication::sendEvent(widget, &shiftA);
+
+        cx::Event event{};
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::KeyDown);
+        STD_INSIST(event.key == cx::Key::A);
+        STD_INSIST(cx::hasMod(event.mods, cx::Mods::Shift));
+        STD_INSIST(event.text == StringView(u8"A"));
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.Value() == StringView(u8"A"));
+        STD_INSIST(scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+        STD_INSIST(!scene.root.paint(scene.list));
+
+        frames = scene.root.frame().frames();
+
+        QKeyEvent backspace(QEvent::KeyPress, Qt::Key_Backspace, Qt::NoModifier);
+        QApplication::sendEvent(widget, &backspace);
+
+        STD_INSIST(embed.poll(event));
+        STD_INSIST(event.type == cx::EventType::KeyDown);
+        STD_INSIST(event.key == cx::Key::Backspace);
+        STD_INSIST(scene.root.handle(event));
+        STD_INSIST(scene.field.Value().empty());
+        STD_INSIST(scene.root.paint(scene.list));
+        STD_INSIST(scene.root.frame().frames() == frames + 1u);
+
+        STD_INSIST(!embed.poll(event));
+    }
 }
 
 // B16: the IME bridge. Every assertion goes through a real QInputMethodEvent sent
