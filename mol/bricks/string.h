@@ -4,6 +4,8 @@
 #include <mol/prop/prop.h>
 #include <mol/view/view.h>
 
+#include <mol/text/text.h>
+
 #include <std/lib/buffer.h>
 
 #include <std/sys/types.h>
@@ -92,6 +94,12 @@ namespace cx {
         Rect caretRect() const;
 
         CX_PROP_TEXT(Hint)
+        // Horizontal placement of the value (and the hint) inside the field.
+        // The default Start follows the value's paragraph direction: an RTL
+        // value or hint starts at the right inner edge, an LTR/neutral one at
+        // the left, exactly the pre-B6 behaviour. End and Center are the other
+        // two places; the caret and the selection follow the same origin.
+        CX_PROP(TextAlign, Align)
         CX_PROP_ACTION(Submit)
 
         char const* viewKind() const noexcept override;
@@ -138,9 +146,25 @@ namespace cx {
 
         // Caret geometry for an already inset outer rectangle and the run that
         // rectangle holds (`display` and its measured width, both already known
-        // by the caller): one measure of the caret prefix. Shared by paint() and
-        // caretRect() so the painted caret and the published one never drift.
+        // by the caller). Shared by paint() and caretRect() so the painted caret
+        // and the published one never drift. The caret's x comes from the shaped
+        // glyph positions (see caretXInRun), not from measure(prefix): in a mixed
+        // run the logical prefix and the visual prefix are different lengths.
         Rect caretRectIn(Rect inner, cx::StringView display, f32 displayWidth) const;
+
+        // Left edge of the displayed run inside `inner`: the paragraph's
+        // Align resolved against the run direction. The text box is `inner`
+        // inset by the theme's horizontal inset.
+        f32 runOriginX(Rect inner, cx::StringView display, f32 displayWidth) const;
+
+        // Visual x of logical byte offset `offset` inside `display`, relative to
+        // the run origin, from the shaped glyphs (their x and their UAX#9
+        // level). In an RTL cluster the caret sits at the cluster's right edge,
+        // at its left edge in LTR; at the logical end it is the end edge of the
+        // last logical cluster. Returns false when the fixed caret scratch
+        // could not hold the whole run, so the caller can fall back to the
+        // historical measure(prefix) position.
+        bool caretXInRun(cx::StringView display, u32 offset, f32& x) const;
 
         u8 value_[valueCapacity]{};
         u32 valueLength_ = 0;
