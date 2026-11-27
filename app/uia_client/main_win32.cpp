@@ -6,13 +6,14 @@
 // like the test.exe assertions do. It finds the provider window by pid
 // (EnumWindows + GetWindowThreadProcessId — the HWND is never handed over on the
 // command line), walks the UIA tree, subscribes to the focus, property
-// (Name/Value/IsEnabled/HasKeyboardFocus) and structure events, writes the
-// edit's value through IValueProvider and reports every channel on one line:
+// (Name/Value/IsEnabled/HasKeyboardFocus), structure and text-changed events,
+// writes the edit's value through IValueProvider and reports every channel on
+// one line:
 //
 //   uia-xproc: provider_pid=.. client_pid=.. nodes=.. focus=.. name=.. value=..
-//              enabled=.. structure=..
+//              enabled=.. structure=.. text=..
 //
-// Exit status: 0 only when the tree walk saw nodes, all five event channels
+// Exit status: 0 only when the tree walk saw nodes, all six event channels
 // fired, the write crossed the process boundary (the provider applied it and
 // the readback equals the written text) and the two pids differ.
 //
@@ -99,6 +100,7 @@ namespace {
     volatile LONG focusPropertyEvents = 0;
     volatile LONG structureEvents = 0;
     volatile LONG lastStructureType = -1;
+    volatile LONG textEvents = 0;
 
     // One COM object for the four handler interfaces this client subscribes with
     // (focus, property, the dedicated structure handler and the generic
@@ -192,10 +194,22 @@ namespace {
             return S_OK;
         }
 
-        // Generic automation events (the structure-changed event arrives this
-        // way for an out-of-process provider; see docs/ARCH.md §15).
+        // Generic automation events. Two subscriptions share this handler:
+        // UIA_StructureChangedEventId (the route an out-of-process client sees,
+        // see docs/ARCH.md §15) and UIA_Text_TextChangedEventId (B22), which has
+        // no dedicated handler interface at all.
         HRESULT STDMETHODCALLTYPE HandleAutomationEvent(IUIAutomationElement* sender, EVENTID eventId) override {
-            if (eventId != UIA_StructureChangedEventId || !fromProvider(sender)) {
+            if ((eventId != UIA_StructureChangedEventId && eventId != UIA_Text_TextChangedEventId) || !fromProvider(sender)) {
+                return S_OK;
+            }
+
+            if (eventId == UIA_Text_TextChangedEventId) {
+                if (tracing()) {
+                    fprintf(stderr, "uia-client trace: text id=%d sender_pid=%d\n", static_cast<int>(eventId), senderPid(sender));
+                }
+
+                InterlockedIncrement(&textEvents);
+
                 return S_OK;
             }
 
@@ -484,9 +498,12 @@ int main(int argc, char** argv) {
 
     // Both structure subscriptions: the dedicated handler (in-process clients
     // see it) and the generic automation-event id, which is the one an
-    // out-of-process client receives (docs/ARCH.md §15).
+    // out-of-process client receives (docs/ARCH.md §15). Text changes have no
+    // dedicated handler at all (B22), so they arrive on the same generic route;
+    // the provider raises UIA_Text_TextChangedEventId after the client's write.
     registered = registered && automation->AddStructureChangedEventHandler(root, TreeScope_Subtree, nullptr, recorder) == S_OK;
     registered = registered && automation->AddAutomationEventHandler(UIA_StructureChangedEventId, root, TreeScope_Subtree, nullptr, recorder) == S_OK;
+    registered = registered && automation->AddAutomationEventHandler(UIA_Text_TextChangedEventId, root, TreeScope_Subtree, nullptr, recorder) == S_OK;
 
     if (!registered) {
         fprintf(stderr, "uia_client: could not register the event handlers\n");
@@ -572,7 +589,8 @@ int main(int argc, char** argv) {
             && InterlockedCompareExchange(&nameEvents, 0, 0) > 0
             && InterlockedCompareExchange(&valueEvents, 0, 0) > 0
             && InterlockedCompareExchange(&enabledEvents, 0, 0) > 0
-            && InterlockedCompareExchange(&structureEvents, 0, 0) > 0;
+            && InterlockedCompareExchange(&structureEvents, 0, 0) > 0
+            && InterlockedCompareExchange(&textEvents, 0, 0) > 0;
 
         if (complete) {
             break;
@@ -590,13 +608,14 @@ int main(int argc, char** argv) {
     const LONG value = InterlockedCompareExchange(&valueEvents, 0, 0);
     const LONG enabled = InterlockedCompareExchange(&enabledEvents, 0, 0);
     const LONG structure = InterlockedCompareExchange(&structureEvents, 0, 0);
+    const LONG text = InterlockedCompareExchange(&textEvents, 0, 0);
 
     if (doneEvent != nullptr) {
         SetEvent(doneEvent);
     }
 
     say(
-        "uia-xproc: provider_pid=%lu client_pid=%lu nodes=%d focus=%ld name=%ld value=%ld enabled=%ld structure=%ld\n",
+        "uia-xproc: provider_pid=%lu client_pid=%lu nodes=%d focus=%ld name=%ld value=%ld enabled=%ld structure=%ld text=%ld\n",
         static_cast<unsigned long>(providerPid),
         static_cast<unsigned long>(clientPid),
         walk.nodes,
@@ -604,7 +623,8 @@ int main(int argc, char** argv) {
         long(name),
         long(value),
         long(enabled),
-        long(structure)
+        long(structure),
+        long(text)
     );
 
     const bool ok = providerPid != clientPid
@@ -614,17 +634,19 @@ int main(int argc, char** argv) {
         && value > 0
         && enabled > 0
         && structure > 0
+        && text > 0
         && wrote
         && readBackOk;
 
     if (!ok) {
         fprintf(
             stderr,
-            "uia_client: incomplete (wrote=%d readback=\"%ls\" readback_ok=%d structure_type=%ld property_events=%ld focus_property=%ld foreign_events=%ld)\n",
+            "uia_client: incomplete (wrote=%d readback=\"%ls\" readback_ok=%d structure_type=%ld text_events=%ld property_events=%ld focus_property=%ld foreign_events=%ld)\n",
             wrote ? 1 : 0,
             readBack,
             readBackOk ? 1 : 0,
             long(InterlockedCompareExchange(&lastStructureType, 0, 0)),
+            long(InterlockedCompareExchange(&textEvents, 0, 0)),
             long(InterlockedCompareExchange(&propertyEvents, 0, 0)),
             long(InterlockedCompareExchange(&focusPropertyEvents, 0, 0)),
             long(InterlockedCompareExchange(&foreignEvents, 0, 0))

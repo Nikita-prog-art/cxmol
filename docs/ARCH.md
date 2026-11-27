@@ -297,14 +297,36 @@ Rules that hold across backends:
 | Host | Notes |
 | --- | --- |
 | `HeadlessHost` | scriptable events, in-memory presents, counters; drives every UI test without a display |
-| `SDL3Host` | SDL3 window + `Sdl3GlSurface`; `SDL_VIDEODRIVER=offscreen` for headless GL; `HostConfig::gl` creates an `SDL_WINDOW_OPENGL` window (a real display refuses a GL context on a plain window); `pixelSize`/`videoDriver`/`readGlPixels`/`glSwapCount` for the live gate; compiles out under `__has_include`; installs the SDL clipboard backend |
-| `Win32Host` | `WM_SIZE`/`WM_DPICHANGED`/`WM_PAINT`/`WM_IME_*`, DPI from `GetDpiForWindow`, idle via `MsgWaitForMultipleObjectsEx`, DIB `BitBlt` present, WGL 3.3 core, GDI `captureClientArea`/`writeBmp`, UIA provider hooks, `CF_UNICODETEXT` clipboard backend |
+| `SDL3Host` | SDL3 window + `Sdl3GlSurface`; `SDL_VIDEODRIVER=offscreen` for headless GL; `HostConfig::gl` creates an `SDL_WINDOW_OPENGL` window (a real display refuses a GL context on a plain window); `pixelSize`/`videoDriver`/`readGlPixels`/`glSwapCount` for the live gate; compiles out under `__has_include`; installs the SDL clipboard backend; native builds only — on Windows it is the inert stub (see the UIA rule below) |
+| `Win32Host` | `WM_SIZE`/`WM_DPICHANGED`/`WM_PAINT`/`WM_IME_*`, DPI from `GetDpiForWindow`, idle via `MsgWaitForMultipleObjectsEx`, DIB `BitBlt` present, WGL 3.3 core, GDI `captureClientArea`/`writeBmp`, UIA provider hooks (the only Windows host that answers `WM_GETOBJECT`), `CF_UNICODETEXT` clipboard backend |
 | `EmbedHost` | platform-free: caller canvas, thread-safe event queue, damage present; the shape Qt/GTK adapters sit on |
 | `Qt6Embed` | `QWidget` without `Q_OBJECT`/signals; `QImage::Format_RGBA8888` matches `Canvas`, so present is a copy |
 | `Gtk4Embed` | `GtkDrawingArea` + five event controllers; cairo `ARGB32` needs a premultiply + channel swap per damaged pixel |
 
 Rule for embedding and a11y: a provider thread **queues**, the app loop
 validates and **applies**. Nothing touches the live tree from a foreign thread.
+
+**Rule — the UIA provider is Win32-host-only on Windows (B3).** SDL3 is not
+part of the Windows target: `build.py` consults pkg-config only for the native
+build, the nix mingw-clang 23 sysroot has no `<SDL3/SDL.h>` (probed directly:
+the cross compiler reports the header missing; `pkg-config` finds the *native*
+SDL3, which is a different ABI), and `dev/win.sh` links no SDL3 — so
+`mol/host/sdl3.cpp` compiles to its inert stub and there is no SDL3 window to
+wrap. `test.exe` asserts that (`HostSDL3::WindowsBuildHasNoSdl3Window`) and
+`dev/win.sh` fails unless the printed line stays
+`sdl3: windows compiled=0 uia=win32-only`, so a Windows build cannot silently
+gain an SDL3 window that answers neither `WM_GETOBJECT` nor this rule.
+
+If SDL3 ever ships in the Windows target, `SDL_SetWindowsMessageHook` is **not**
+the answer: it runs before `TranslateMessage()` in SDL's own pump, while UIA
+*sends* `WM_GETOBJECT` straight to the window procedure, so the hook never sees
+it and cannot supply the `LRESULT`. SDL3 does not let the app own the wndproc;
+the host must subclass it (`SetWindowLongPtrW(hwnd, GWLP_WNDPROC, …)`, keeping
+and forwarding to the saved SDL proc) and answer `WM_GETOBJECT` there with
+`UiaReturnRawElementProvider` around the same `Win32UiaProvider`, wrapping the
+HWND from `SDL_PROP_WINDOW_WIN32_HWND_POINTER`. `WM_GETOBJECT` handling itself
+is already factored into `win32UiaHandleGetObject`, so the subclass path and
+`Win32Host` share it.
 
 ## 11. Tree language and codegen
 
@@ -379,10 +401,25 @@ View tree ──dumpA11yTree──────────► deterministic text
   `todo --uia-provider` publishes the tree and waits, `app/uia_client` is a
   separate `.exe` (Windows SDK only, no cxmol code) that finds the window by
   pid, walks the automation tree, subscribes to focus/Name/Value/Enabled/
-  Structure events and writes the edit value through `IValueProvider`. The gate
-  fails unless both pids differ and every channel fired, so an in-process
+  Structure/Text events and writes the edit value through `IValueProvider`. The
+  gate fails unless both pids differ and every channel fired, so an in-process
   shortcut cannot look green. The same split exists on Linux as
   `todo --atspi` + `dev/atspi.sh`.
+- UIA text events (B22): `TextInserted`/`TextDeleted` from the snapshot diff
+  become `UIA_Text_TextChangedEventId`, which has no dedicated handler
+  interface, so the provider raises it with `UiaRaiseAutomationEvent` and a
+  client must subscribe with `AddAutomationEventHandler`. Both clients do:
+  `test.exe` asserts the delta after the `IValueProvider::SetValue` write and
+  reaches `text=2` in-process, `app/uia_client` requires `text≥1`
+  out-of-process (UIA coalesces the pair there, so the count is not fixed).
+- Structure events (B22, measured): the provider passes a **null** runtime id
+  to `UiaRaiseStructureChangedEvent` because every non-empty form drops the
+  event (B19), but that is a provider-side constraint, not what the client sees:
+  UIA hands the dedicated in-process handler its own empty `SAFEARRAY`
+  (`structure_rid_len=0`), and an out-of-process client only gets the generic
+  `UIA_StructureChangedEventId` route. The gate line records the length so a
+  shape change is visible; both the dedicated and generic raises stay, and the
+  in-process test asserts the event plus `StructureChangeType_ChildAdded`.
 
 ## 13. Build and gates
 
@@ -398,10 +435,10 @@ stdwin) and fails on the first red test.
 | --- | --- | --- |
 | native | `JOBS=8 ./dev/build.sh` | build + full suite, **435** tests, 0 ERR |
 | acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--bench4k`, `--gl-idle`; AT-SPI line |
-| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **406** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
+| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **407** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL; fails unless `sdl3: windows compiled=0 uia=win32-only` is still the honest B3 line |
 | live | `./dev/live.sh` | one interactive session per platform on a real display: a visible Wayland SDL3 window through `GlRenderer` (frames, swaps, non-blank GL back buffer, BMP→PNG under `.tmp/`) plus idle CPU sampled from `/proc/<pid>/stat` (1 s settle, then 3 s; 0.00 % on WSLg/llvmpipe), and Win32+GL through WSL interop in the Console session (`--win32-idle --gl` counters, back-buffer `--win32-shot --gl` BMP→PNG); honestly SKIPs without a Wayland socket or interop |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener, plus a raw libdbus `Cache.GetItems`/`AddAccessible`/`RemoveAccessible` probe before/after a todo row add and delete |
-| uia-xproc | `./dev/uia.sh` | two Windows processes: `todo --uia-provider` (pid/HWND printed) and the external `uia_client.exe`; the client walks the tree (10 nodes) and must receive focus/name/value/enabled/structure events, with `provider_pid != client_pid` and a value write the provider applied |
+| uia-xproc | `./dev/uia.sh` | two Windows processes: `todo --uia-provider` (pid/HWND printed) and the external `uia_client.exe`; the client walks the tree (10 nodes) and must receive focus/name/value/enabled/structure/text events, with `provider_pid != client_pid` and a value write the provider applied |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
 | matrix | `./dev/matrix.sh` | the build/accept/win/atspi/codegen gates in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2. The live gate stays separate: it needs a real display and a quiet CPU sample. |
 
@@ -494,6 +531,12 @@ Environment facts and failure modes worth knowing before touching this code:
   subscription), so the provider additionally raises `UIA_StructureChangedEventId`
   through `UiaRaiseAutomationEvent`, which the external client subscribes to with
   `AddAutomationEventHandler`; `test.exe` keeps asserting the dedicated path.
+  The null is the *provider's* argument: the in-process handler still receives
+  UIA's own empty `SAFEARRAY` (length 0), so do not assert a null pointer there
+  (measured; `structure_rid_len` in the gate line). Text changes take the same
+  generic route — `UIA_Text_TextChangedEventId` has no dedicated handler, so
+  subscribing to it is mandatory; no subscription means no counter and a silent
+  "pass" of everything else (B22).
 - **An in-process UIA client proves nothing about events.** UIA delivers to a
   same-process handler without the subtree/scope matching an out-of-process
   client goes through, which is how a "green" event test can coexist with a
