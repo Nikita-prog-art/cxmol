@@ -16,6 +16,12 @@
 //                       window (Windows target only) and print one gate line;
 //                       with --gl the frames go through the host's windowed WGL
 //                       surface (renderer=win32+gl);
+//   ./todo --uia-provider
+//                       publish the scene through the Win32 UIA provider and
+//                       wait for an *external* client process to attach by pid
+//                       (Windows target only; dev/uia.sh runs app/uia_client),
+//                       applying its focus/value/invoke requests and a scripted
+//                       focus/name/enabled/structure sequence;
 //   ./todo --win32-shot=<path>
 //                       present one frame through the Win32 host and write the
 //                       client area as a BMP to the Windows path <path>
@@ -56,7 +62,9 @@
 
 #if defined(_WIN32)
 #include <mol/host/win32.h>
+#include <objbase.h>
 #include <windows.h>
+#include <wchar.h>
 #endif
 #include <mol/paint/draw_list.h>
 #include <mol/raster/raster.h>
@@ -1727,6 +1735,251 @@ namespace {
         return 0;
     }
 
+    // `--uia-provider`: the provider half of the cross-process UI Automation
+    // gate (dev/uia.sh). It publishes the arranged todo scene through the Win32
+    // provider, prints one machine-readable attach line with its *Windows* pid
+    // and HWND, and then stays alive: the message loop keeps answering
+    // WM_GETOBJECT and applying the UIA writes/actions a client queues (focus,
+    // IValueProvider::SetValue, Invoke) on the app thread, republishing after
+    // each change. A different process (app/uia_client, a separate .exe with no
+    // cxmol code) attaches by that pid and subscribes to the events; only after
+    // it reports "handlers registered" (named event derived from this pid) does
+    // the scripted sequence below change the app, so no event can be missed.
+    //
+    // The scripted changes are the ones a real user or a real app would make:
+    // the input takes focus (focus + HasKeyboardFocus), the Add label is renamed
+    // (name), a row is added (structure), the Add button is disabled (enabled);
+    // the value change is the client's own cross-process write. Exit status: 0
+    // when a client attached, the script ran and the client's write reached the
+    // input; 3 when no client ever attached; 1 on a short script or a missing
+    // write; 2 when the window or the provider is unavailable.
+    struct ComScope {
+        bool initialized = false;
+
+        ~ComScope() {
+            if (initialized) {
+                CoUninitialize();
+            }
+        }
+    };
+
+    int runUiaProvider() {
+        // UIA marshals the provider object between the processes through COM;
+        // the hosting thread initializes before the window exists so no WndProc
+        // call ever arrives with COM uninitialized.
+        ComScope com;
+        const HRESULT comStatus = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+        if (SUCCEEDED(comStatus)) {
+            com.initialized = true;
+        } else if (comStatus != RPC_E_CHANGED_MODE) {
+            fprintf(stderr, "todo: --uia-provider could not initialize COM (0x%08lx)\n", static_cast<unsigned long>(comStatus));
+            return 2;
+        }
+
+        cx::Win32Host host(cx::HostConfig{u8"cxmol uia-xproc", todoDefaultWindow, 1.0f});
+
+        if (!host.available()) {
+            fprintf(stderr, "todo: --uia-provider needs a real Win32 window\n");
+            return 2;
+        }
+
+        TodoScene scene;
+        TodoApp& app = scene.app();
+        cx::ViewRoot& root = scene.viewRoot();
+        cx::DrawList drawList;
+        GateCanvas frame;
+
+        frame.resize(host.size());
+        scene.arrange(host.size());
+        host.clearFrameNeeded();
+
+        if (!host.enableUia(app)) {
+            fprintf(stderr, "todo: --uia-provider could not create the UIA provider\n");
+            return 2;
+        }
+
+        host.publishUia(app);
+
+        const DWORD pid = GetCurrentProcessId();
+        HWND window = static_cast<HWND>(host.windowHandle());
+        wchar_t goName[64] = {};
+        wchar_t doneName[64] = {};
+
+        swprintf(goName, 64, L"Local\\cxmol-uia-xproc-go-%lu", static_cast<unsigned long>(pid));
+        swprintf(doneName, 64, L"Local\\cxmol-uia-xproc-done-%lu", static_cast<unsigned long>(pid));
+
+        HANDLE goEvent = CreateEventW(nullptr, TRUE, FALSE, goName);
+        HANDLE doneEvent = CreateEventW(nullptr, TRUE, FALSE, doneName);
+
+        printf("uia-provider: pid=%lu hwnd=%p title=cxmol-uia-xproc\n", static_cast<unsigned long>(pid), static_cast<void*>(window));
+        fflush(stdout);
+
+        // Bounded waits: the attach window is what the gate's client gets to
+        // start, the script cap covers a client that dies after attaching.
+        constexpr u64 attachTimeoutUs = 15000000u;
+        constexpr u64 scriptCapUs = 15000000u;
+        const u64 attachDeadline = cx::nowUs() + attachTimeoutUs;
+
+        u64 scriptStart = 0;
+        u32 scriptStep = 0;
+        u64 appliedFocus = 0;
+        u64 appliedEdit = 0;
+        u64 appliedInvoke = 0;
+        bool clientAttached = false;
+        bool scriptDone = false;
+
+        for (;;) {
+            cx::Event event;
+
+            while (host.poll(event)) {
+                if (event.type == cx::EventType::Resize) {
+                    frame.resize(event.size);
+                    scene.arrange(host.size());
+                    root.invalidate();
+                } else {
+                    root.handle(event);
+                }
+            }
+
+            // Queued UIA requests, applied on the app thread (never from the
+            // provider callback thread).
+            bool changed = false;
+            const cx::View* target = nullptr;
+            stl::Buffer editText;
+
+            while (host.takeUiaFocus(target)) {
+                if (target == app.Input()) {
+                    app.Input()->focus();
+                    ++appliedFocus;
+                    changed = true;
+                }
+            }
+
+            while (host.takeUiaEdit(target, editText)) {
+                if (target == app.Input()) {
+                    const cx::StringView text(static_cast<const u8*>(editText.data()), editText.length());
+
+                    if (app.Input()->a11ySetValue(text)) {
+                        ++appliedEdit;
+                        changed = true;
+                    }
+                }
+            }
+
+            while (host.takeUiaAction(target)) {
+                if (target == app.Add()) {
+                    app.Add()->invokeClick();
+                    ++appliedInvoke;
+                    changed = true;
+                }
+            }
+
+            if (!clientAttached && goEvent != nullptr && WaitForSingleObject(goEvent, 0) == WAIT_OBJECT_0) {
+                clientAttached = true;
+                scriptStart = cx::nowUs();
+                scriptStep = 1;
+                fprintf(stderr, "todo: --uia-provider client attached\n");
+            }
+
+            if (scriptStep != 0) {
+                const u64 elapsed = cx::nowUs() - scriptStart;
+
+                if (scriptStep == 1 && elapsed >= 200000u) {
+                    app.Input()->focus();
+                    ++appliedFocus;
+                    scriptStep = 2;
+                    changed = true;
+                } else if (scriptStep == 2 && elapsed >= 450000u) {
+                    app.Add()->setLabel(u8"Add now");
+                    scriptStep = 3;
+                    changed = true;
+                } else if (scriptStep == 3 && elapsed >= 700000u) {
+                    scene.model().add(u8"from provider");
+                    scriptStep = 4;
+                    changed = true;
+                } else if (scriptStep == 4 && elapsed >= 950000u) {
+                    app.Add()->setDisabled(true);
+                    scriptStep = 5;
+                    scriptDone = true;
+                    changed = true;
+                }
+            }
+
+            if (changed || root.frameNeeded()) {
+                // Arrange first: the snapshot carries window-space bounds, so a
+                // republish must see the laid-out tree.
+                scene.arrange(host.size());
+
+                if (changed) {
+                    host.publishUia(app);
+                }
+
+                drawList.clear();
+
+                if (root.paint(drawList)) {
+                    cx::rasterize(drawList, frame.canvas, &cx::bricksTextBackend());
+                    host.present(frame.canvas);
+                } else {
+                    root.frame().run();
+                }
+            }
+
+            const bool clientFinished = doneEvent != nullptr && WaitForSingleObject(doneEvent, 0) == WAIT_OBJECT_0;
+            const u64 now = cx::nowUs();
+
+            if (clientFinished && scriptDone) {
+                break;
+            }
+
+            if (!clientAttached && now >= attachDeadline) {
+                break;
+            }
+
+            if (clientAttached && now - scriptStart >= scriptCapUs) {
+                break;
+            }
+
+            host.wait(now + 15000u);
+        }
+
+        if (goEvent != nullptr) {
+            CloseHandle(goEvent);
+        }
+
+        if (doneEvent != nullptr) {
+            CloseHandle(doneEvent);
+        }
+
+        printf(
+            "uia-provider: done pid=%lu client=%s script=%u applied_focus=%llu applied_edit=%llu applied_invoke=%llu\n",
+            static_cast<unsigned long>(pid),
+            clientAttached ? "yes" : "no",
+            static_cast<unsigned>(scriptStep),
+            static_cast<unsigned long long>(appliedFocus),
+            static_cast<unsigned long long>(appliedEdit),
+            static_cast<unsigned long long>(appliedInvoke)
+        );
+        fflush(stdout);
+
+        if (!clientAttached) {
+            fprintf(stderr, "todo: --uia-provider saw no UIA client\n");
+            return 3;
+        }
+
+        if (!scriptDone) {
+            fprintf(stderr, "todo: --uia-provider script did not finish\n");
+            return 1;
+        }
+
+        if (appliedEdit == 0u) {
+            fprintf(stderr, "todo: --uia-provider never received the client's value write\n");
+            return 1;
+        }
+
+        return 0;
+    }
+
     // `--win32-shot=<path> [--gl]`: one real frame through the Win32 present
     // path, then a 24-bit BMP of the client area. The CPU path (the default)
     // reads the window DC or the retained DIB and writes it unchanged. With
@@ -2028,6 +2281,7 @@ int main(int argc, char** argv) {
     bool a11y = false;
     bool win32Idle = false;
     bool win32Shot = false;
+    bool uiaProvider = false;
     stl::StringView win32ShotPath;
     bool atspiMode = false;
     bool haveTextOption = false;
@@ -2089,6 +2343,10 @@ int main(int argc, char** argv) {
             win32Idle = true;
             continue;
         }
+        if (arg == u8"--uia-provider") {
+            uiaProvider = true;
+            continue;
+        }
         if (arg.startsWith(u8"--win32-shot=")) {
             // --win32-shot= is 13 bytes; the rest is the Windows path.
             win32Shot = true;
@@ -2105,7 +2363,7 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --gl-idle, --gl, --a11y, --atspi, --win32-idle, --win32-shot=<path>)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --gl-idle, --gl, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>)\n");
         return 2;
     }
 
@@ -2177,6 +2435,10 @@ int main(int argc, char** argv) {
     }
 
 #if defined(_WIN32)
+    if (uiaProvider) {
+        return runUiaProvider();
+    }
+
     if (win32Idle) {
         return runWin32Idle(gl);
     }
@@ -2185,8 +2447,8 @@ int main(int argc, char** argv) {
         return runWin32Shot(win32ShotPath, gl);
     }
 #else
-    if (win32Idle || win32Shot) {
-        fprintf(stderr, "todo: --win32-idle and --win32-shot need the Windows target\n");
+    if (win32Idle || win32Shot || uiaProvider) {
+        fprintf(stderr, "todo: --win32-idle, --uia-provider and --win32-shot need the Windows target\n");
         return 2;
     }
 #endif

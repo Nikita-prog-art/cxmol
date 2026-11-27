@@ -287,6 +287,14 @@ View tree ──dumpA11yTree──────────► deterministic text
   object before the reply, so the embed wait loop keeps dispatching.
 - The snapshot is taken on the app thread; provider calls never walk the live
   tree. Bounds are already scroll-translated, exactly like `paintTree`.
+- Cross-process verification is a gate of its own (`./dev/uia.sh`):
+  `todo --uia-provider` publishes the tree and waits, `app/uia_client` is a
+  separate `.exe` (Windows SDK only, no cxmol code) that finds the window by
+  pid, walks the automation tree, subscribes to focus/Name/Value/Enabled/
+  Structure events and writes the edit value through `IValueProvider`. The gate
+  fails unless both pids differ and every channel fired, so an in-process
+  shortcut cannot look green. The same split exists on Linux as
+  `todo --atspi` + `dev/atspi.sh`.
 
 ## 13. Build and gates
 
@@ -302,6 +310,7 @@ by building stdwin) and fails on the first red test.
 | acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--bench4k`, `--gl-idle`; AT-SPI line |
 | windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **333** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener |
+| uia-xproc | `./dev/uia.sh` | two Windows processes: `todo --uia-provider` (pid/HWND printed) and the external `uia_client.exe`; the client walks the tree (10 nodes) and must receive focus/name/value/enabled/structure events, with `provider_pid != client_pid` and a value write the provider applied |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
 | matrix | `./dev/matrix.sh` | all of the above in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2 |
 
@@ -368,9 +377,24 @@ Environment facts and failure modes worth knowing before touching this code:
 - **UIA:** answer `IID_IRawElementProviderFragmentRoot` and return
   `UiaHostProviderFromHwnd` from `get_HostRawElementProvider` or UIA quietly
   serves the default HWND provider; expose patterns via `GetPatternProvider`
-  **and** `QueryInterface`; raise events outside the snapshot lock; a
-  `StructureChangedEvent` with a null runtime id fires where the child id did
-  not; `SetFocus` calls arrive asynchronously, so the focus slot is latest-wins.
+  **and** `QueryInterface`; implement `IRawElementProviderAdviseEvents` (UIA
+  calls `AdviseEventAdded` for every subscription of an out-of-process client);
+  raise events outside the snapshot lock; `SetFocus` calls arrive asynchronously,
+  so the focus slot is latest-wins. `UiaRaiseStructureChangedEvent` accepts only
+  a **null** runtime id from this provider: with the child's or the parent's
+  runtime id the dedicated structure-changed handler is never called, in-process
+  or out-of-process. That handler is also never called for an out-of-process
+  client at all (checked with `Subtree`, `Children` and a desktop-root
+  subscription), so the provider additionally raises `UIA_StructureChangedEventId`
+  through `UiaRaiseAutomationEvent`, which the external client subscribes to with
+  `AddAutomationEventHandler`; `test.exe` keeps asserting the dedicated path.
+- **An in-process UIA client proves nothing about events.** UIA delivers to a
+  same-process handler without the subtree/scope matching an out-of-process
+  client goes through, which is how a "green" event test can coexist with a
+  provider that never delivers a name or structure event to a real client.
+  `dev/uia.sh` is the gate for that, and it ignores events whose sender pid is
+  not the provider (the focus handler is desktop-wide: a human moving the mouse
+  during a run is otherwise a false positive).
 - **GTK4** has no offscreen backend and no public `GdkEvent` constructors, so the
   adapters expose `dispatch*` entry points and `paintToCairo` for testing;
   `CAIRO_FORMAT_ARGB32` is premultiplied BGRA, not RGBA. Qt allows one

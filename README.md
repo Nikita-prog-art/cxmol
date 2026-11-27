@@ -34,6 +34,7 @@ be mixed at runtime).
 ./dev/accept.sh         # M0 + M1 acceptance gates (build, tests, todo, bench, pango, AT-SPI)
 ./dev/win.sh            # Windows cross build: suite + headless, dwrite, win32-idle/shot (CPU and --gl), compare, bench4k
 ./dev/atspi.sh          # AT-SPI2 live gate: private bus, registry, todo provider, libatspi client and event listener
+./dev/uia.sh            # Windows UIA cross-process gate: todo.exe --uia-provider + a separate uia_client.exe that walks the tree and receives focus/name/value/enabled/structure events
 ./dev/matrix.sh         # every gate in one run: one log per step + numbers and PASS/FAIL in .tmp/matrix-<timestamp>/report.md
 ./dev/mac.sh            # macOS only (Apple toolchain); exits with instructions elsewhere
 ./hello                 # prints hello from cxmol
@@ -50,6 +51,7 @@ be mixed at runtime).
 ./todo --atspi          # publish the mirror on the accessibility bus, then verify names/values/actions/events with libatspi
 ./todo --win32-idle     # Windows: scripted input through a real hidden window, idle proof
 ./todo --win32-shot=C:\Temp\shot.bmp  # Windows: real present + GDI capture to a BMP
+./todo --uia-provider   # Windows: publish UIA and wait for the external client (dev/uia.sh runs both processes)
 ./todo --win32-idle --gl / --win32-shot=... --gl  # the same through the windowed WGL surface (back-buffer capture)
 ./todo --gl --gl-idle   # interactive GL path / idle proof (no idle frames, actions or heap growth)
 bash tools/molc/selftest.sh   # codegen determinism and compile-fail gates
@@ -104,9 +106,11 @@ retries a loaded run.
 | `mol/prop` | `CX_PROP*` property macros used by bricks and generated classes |
 | `tools/molc` | `.view.tree` → `.build/gen/<Class>.view.h` + localization, wired into `build.py` |
 | `app/hello`, `app/counter`, `app/todo` | smoke binary, M0 slice, M1 todo slice |
+| `app/uia_client` | external Windows UI Automation client (Windows SDK only, no cxmol code) for `dev/uia.sh`; built from `main_win32.cpp`, so only for the Windows target |
 | `docs/ARCH.md` | architecture: layers, one frame end to end, seams, invariants, gates, traps |
 | `docs/BACKLOG.md` | status, milestone history, remaining work with acceptance criteria |
 | `dev/atspi.sh` | live accessibility gate: private bus + registryd + libatspi client |
+| `dev/uia.sh` | cross-process UIA gate: provider process + external client process by pid |
 
 Unit tests are `*_ut.cpp` next to the code using stdwin's `STD_TEST_SUITE` /
 `STD_TEST` with inline expectations; golden files are forbidden.

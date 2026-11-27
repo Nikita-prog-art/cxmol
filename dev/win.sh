@@ -447,6 +447,9 @@ if [ -f .build/app/todo ] && [ -f .build/tst/test ]; then
     ln -sfn .build/app/counter counter
     ln -sfn .build/app/todo todo
     [ -f .build/libmol.a ] && ln -sfn .build/libmol.a libmol
+    # uia_client has no native counterpart (it is Windows-only), so the symlink
+    # the cross build installed would dangle.
+    rm -f uia_client
     say "restored native symlinks (./todo -> .build/app/todo)"
 fi
 

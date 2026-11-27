@@ -217,8 +217,18 @@ test = program(
     includes=["$(S)", "$(S)/third_party/stdwin", "$(B)"],
 )
 
+# Every app directory provides exactly one entry point. `main_win32.cpp` is the
+# Windows-only spelling: it is discovered only for a Windows target, so the
+# native build never tries to compile it (app/uia_client, the external UI
+# Automation client of dev/uia.sh, is that case — it must stay a separate
+# process with no cxmol code in it).
+app_mains = sorted(build.glob("$(S)/app/*/main.cpp"))
+if target_is_windows:
+    app_mains += sorted(build.glob("$(S)/app/*/main_win32.cpp"))
+app_mains.sort()
+
 apps = []
-for main_source in sorted(build.glob("$(S)/app/*/main.cpp")):
+for main_source in app_mains:
     name = os.path.basename(os.path.dirname(main_source))
     sources = [
         source
