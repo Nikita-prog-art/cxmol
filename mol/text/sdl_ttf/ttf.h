@@ -108,11 +108,24 @@ namespace cx {
     // produces A8 coverage and 26.6 advances. No SDL or FreeType error path
     // exits the process; a backend that cannot load its font reports
     // valid() == false and every query degrades to an empty/zero/false result.
+    //
+    // The font is embedded in libmol: `embeddedDejaVuSans()` holds the committed
+    // DejaVuSans.ttf byte for byte (generated at build time by
+    // tools/embed_font.py), so the default backend needs no file and a copied
+    // binary has text. A file is opened only for an explicit constructor path or
+    // when the CX_FONT_PATH experiment knob is set.
     class SdlTtfBackend final: public TextBackend {
     public:
-        // DejaVu Sans, committed next to this header. CX_FONT_PATH overrides it
-        // for experiments; the override is read on every call, so tests can
-        // point at a fixture without rebuilding.
+        // The CX_FONT_PATH experiment knob: the file the default constructor
+        // reads instead of the embedded bytes, or empty when it is not set. Read
+        // on every call, so a test can point at a fixture without rebuilding.
+        static stl::StringView overrideFontPath() noexcept;
+
+        // The file a path-backed experiment would read: overrideFontPath() when
+        // it is set, otherwise the compile-time path of the committed
+        // DejaVuSans.ttf next to this header. The default backend does not open
+        // it (the bytes are embedded); tools and the byte-identity test use it to
+        // find the committed asset.
         static stl::StringView defaultFontPath() noexcept;
 
         // True when the headers were present at build time AND SDL_ttf plus
@@ -123,16 +136,19 @@ namespace cx {
         static constexpr f32 defaultPixelSize = 16.0f;
         static constexpr i32 defaultDpi = 72;
 
-        explicit SdlTtfBackend(stl::StringView fontPath = defaultFontPath(), f32 pixelSize = defaultPixelSize, i32 dpi = defaultDpi) noexcept;
+        // An empty `fontPath` means the embedded bytes; the omitted form uses
+        // overrideFontPath(), so CX_FONT_PATH still wins when it is exported.
+        // A non-empty path opens that file instead.
+        explicit SdlTtfBackend(stl::StringView fontPath = overrideFontPath(), f32 pixelSize = defaultPixelSize, i32 dpi = defaultDpi) noexcept;
         ~SdlTtfBackend() noexcept override;
 
         SdlTtfBackend(const SdlTtfBackend&) = delete;
         SdlTtfBackend& operator=(const SdlTtfBackend&) = delete;
 
-        // Per-instance availability: the font file was readable, SDL_ttf opened
-        // it and FreeType created a scalable face. A backend that reports false
-        // is inert (empty shapes, zero metrics, rasterize returns false) but
-        // still safe to call.
+        // Per-instance availability: the font bytes (embedded, or the file of an
+        // explicit path) opened in both SDL_ttf and FreeType and FreeType created
+        // a scalable face. A backend that reports false is inert (empty shapes,
+        // zero metrics, rasterize returns false) but still safe to call.
         bool valid() const noexcept;
 
         // Claims the default family (empty string), the committed face's names
