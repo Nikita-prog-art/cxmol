@@ -73,6 +73,42 @@ namespace cx {
 
         void resetInkStats() noexcept;
 
+        // A8 raster cache diagnostics. The cache is a fixed table of
+        // `capacity` entries over a fixed `arenaBytes` arena (cells of
+        // glyphCellBytes, first fit), evicted least recently used first; every
+        // array is a member, so neither a hit nor a miss allocates. A glyph
+        // larger than the whole arena is not cached and is blitted straight
+        // from FreeType. Key: (face identity, 26.6 pixel size, shaped glyph id
+        // or code point).
+        //
+        // `hits` is a glyph served from the arena, `misses` a glyph that had to
+        // be loaded, `rasterLoads` the FT_Load_Glyph calls actually made (a
+        // glyph too large for the arena misses and rasterizes on every draw),
+        // `evictions` the entries dropped to make room. `bytes` is the live
+        // coverage sum, always <= arenaBytes; `entries` is always <= capacity.
+        // A warm frame leaves `rasterLoads` unchanged.
+        struct GlyphCacheStats {
+            u64 hits;
+            u64 misses;
+            u64 evictions;
+            u64 rasterLoads;
+            u32 entries;
+            u32 capacity;
+            u32 bytes;      // live cached A8 coverage, bytes
+            u32 arenaBytes; // fixed arena bound, bytes
+        };
+
+        // Deterministic snapshot; never allocates.
+        GlyphCacheStats glyphCacheStats() const noexcept;
+
+        // Zeroes the hit/miss/eviction/raster counters; entries stay warm.
+        void resetGlyphCacheStats() noexcept;
+
+        // Drops every cached raster but keeps the shape and metrics caches and
+        // the counters. The layout restarts at cell zero, so a cleared cache
+        // packs exactly like a freshly constructed one.
+        void clearGlyphCache() noexcept;
+
         // Drops every cached shape and metric but keeps the counters. The next
         // call for each key is a cold miss that recomputes the uncached result.
         void clearCache() noexcept;
