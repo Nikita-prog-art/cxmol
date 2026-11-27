@@ -34,6 +34,7 @@ be mixed at runtime).
 ./dev/accept.sh         # M0 + M1 acceptance gates (build, tests, todo, bench, pango, AT-SPI)
 ./dev/win.sh            # Windows cross build: suite + headless, dwrite, win32-idle/shot (CPU and --gl), compare, bench4k
 ./dev/atspi.sh          # AT-SPI2 live gate: private bus, registry, todo provider, libatspi client and event listener
+./dev/matrix.sh         # every gate in one run: one log per step + numbers and PASS/FAIL in .tmp/matrix-<timestamp>/report.md
 ./dev/mac.sh            # macOS only (Apple toolchain); exits with instructions elsewhere
 ./hello                 # prints hello from cxmol
 ./counter --headless    # M0 slice: click increments, 1 frame, 0 allocations idle
@@ -56,6 +57,18 @@ bash tools/molc/selftest.sh   # codegen determinism and compile-fail gates
 
 `./dev/build.sh` resolves stdwin's `libstd.a` locally, or copies it from the
 main worktree when run inside a linked worktree (see below).
+
+`./dev/matrix.sh` runs the gates in order (`build`, `accept`, `win`, `atspi`,
+`codegen`) and only parses their output: one log per step in
+`.tmp/matrix-<timestamp>/`, the extracted numbers (suite counts and ERR, 1440p
+p50/p95, per-renderer 4K p95, compare mean/fraction, Win32 idle counters,
+AT-SPI line) plus a PASS/FAIL verdict in `report.md`, and the same summary on
+stdout with a non-zero exit on the first failed step. Flags: `--quick`
+(build + accept + codegen), `--no-win`, `--no-atspi`, `--jobs N`,
+`--keep-logs` (default: prune earlier `matrix-*` runs). It samples
+`/proc/loadavg` before the benches and prints `WARN` when the 1-minute load is
+above nproc/2 — the 1440p gate is load-sensitive (§15), and the matrix never
+retries a loaded run.
 
 ## Layout
 
