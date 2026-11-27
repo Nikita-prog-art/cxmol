@@ -282,6 +282,14 @@ STD_TEST(GlAtlasRasterizesGlyphsAtPhysicalSize) {
     const i32 logicalHeight = fixture.renderer.atlasGlyphHeight(static_cast<u32>('H'));
     STD_INSIST(logicalHeight > 0);
 
+    // 1.25 is its own record with its own mask: taller than the 1.0 mask, and
+    // both entries live in the cache at once.
+    fixture.setScale(1.25f);
+    fixture.draw(list);
+    const i32 fractionalHeight = fixture.renderer.atlasGlyphHeight(static_cast<u32>('H'));
+    STD_INSIST(fractionalHeight > logicalHeight);
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 2u);
+
     fixture.setScale(2.0f);
     fixture.draw(list);
     const i32 physicalHeight = fixture.renderer.atlasGlyphHeight(static_cast<u32>('H'));
@@ -290,8 +298,9 @@ STD_TEST(GlAtlasRasterizesGlyphsAtPhysicalSize) {
     // pixel); a magnified 1x mask would still measure 16 px.
     STD_INSIST(physicalHeight >= logicalHeight * 2 - 2);
     STD_INSIST(physicalHeight <= logicalHeight * 2 + 2);
-    // Both densities coexist in the cache.
-    STD_INSIST(fixture.renderer.atlasGlyphs() == 2u);
+    STD_INSIST(physicalHeight > fractionalHeight);
+    // All three densities coexist in the cache.
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 3u);
 }
 
 STD_TEST(GlAtlasMagnifiesSizeInvariantBackend) {
