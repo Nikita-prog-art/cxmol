@@ -37,6 +37,7 @@ be mixed at runtime).
 ./dev/matrix.sh         # every gate in one run: one log per step + numbers and PASS/FAIL in .tmp/matrix-<timestamp>/report.md
 ./dev/mac.sh            # macOS only (Apple toolchain); exits with instructions elsewhere
 ./hello                 # prints hello from cxmol
+./.build/tst/test EmbedIme  # Qt/GTK IME bridge: preedit, preedit cursor, commit (1 frame), cancel, caret query
 ./counter --headless    # M0 slice: click increments, 1 frame, 0 allocations idle
 ./todo --headless       # M1 slice: type/submit/add/toggle/delete through the UI
 ./counter               # real window (SDL3 on Linux, Win32Host on Windows; needs a display)
