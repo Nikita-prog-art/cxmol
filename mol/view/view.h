@@ -102,6 +102,12 @@ namespace cx {
         // bounds() inset by padding; may be empty when the node is too small.
         Rect contentBounds() const noexcept;
 
+        // Arranged bounds in window space with every ancestor's scroll offset
+        // folded in: the rectangle invalidate() damages and the one a host-side
+        // overlay (an IME candidate window, a caret) must use. Outside a scrolled
+        // subtree this equals bounds(). Unarranged returns an empty rect.
+        Rect windowBounds() const noexcept;
+
         // True after the first arrange().
         bool arranged() const noexcept;
 
@@ -331,11 +337,6 @@ namespace cx {
         void attachRoot(ViewRoot* root);
         void detachRoot();
         bool isInParentChain(const View* node) const noexcept;
-
-        // This node's arranged bounds in window space: stored bounds minus the
-        // scroll offsets of every ancestor (the translation paintTree() applies).
-        // Read-only; used by invalidate() to record damage.
-        Rect windowBounds() const noexcept;
 
         // True when this node or any descendant is dirty. Used by the
         // damage-aware paint walk to prune clean child subtrees.

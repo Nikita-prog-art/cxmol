@@ -168,6 +168,77 @@ namespace cx {
             return static_cast<f32>(angleDelta) / static_cast<f32>(angleDeltaPerNotch);
         }
 
+        // UTF-16 code-unit index of a UTF-8 byte offset: Qt's ImCursorPosition is
+        // a QString index, not a byte offset (a BMP code point counts 1, an astral
+        // one 2). Clamps to the text and rounds a byte offset inside a sequence
+        // down to the sequence start.
+        inline i32 utf16Position(stl::StringView text, u32 byteOffset) noexcept {
+            const size_t limit = byteOffset < text.length() ? static_cast<size_t>(byteOffset) : text.length();
+            size_t at = 0;
+            u32 units = 0;
+
+            while (at < limit) {
+                const u8 lead = static_cast<u8>(text[at]);
+                size_t width = 1;
+
+                if (lead >= 0xf0u) {
+                    width = 4;
+                } else if (lead >= 0xe0u) {
+                    width = 3;
+                } else if (lead >= 0xc0u) {
+                    width = 2;
+                }
+
+                if (at + width > limit) {
+                    break;
+                }
+
+                // Four-byte sequences are exactly the astral code points, which
+                // UTF-16 spells as a surrogate pair.
+                units += width == 4 ? 2u : 1u;
+                at += width;
+            }
+
+            return static_cast<i32>(units);
+        }
+
+        // Inverse of utf16Position: the UTF-8 byte offset of a QString index.
+        // Qt's QInputMethodEvent::Cursor attribute start is a QChar index, and a
+        // position inside a surrogate pair rounds down to the code point start,
+        // exactly like utf16Position rounds a byte offset inside a sequence.
+        inline u32 utf8Offset(stl::StringView text, u32 utf16Index) noexcept {
+            size_t at = 0;
+            u32 units = 0;
+
+            while (at < text.length() && units < utf16Index) {
+                const u8 lead = static_cast<u8>(text[at]);
+                size_t width = 1;
+
+                if (lead >= 0xf0u) {
+                    width = 4;
+                } else if (lead >= 0xe0u) {
+                    width = 3;
+                } else if (lead >= 0xc0u) {
+                    width = 2;
+                }
+
+                if (at + width > text.length()) {
+                    break;
+                }
+
+                const u32 add = width == 4 ? 2u : 1u;
+
+                if (units + add > utf16Index) {
+                    break;
+                }
+
+                units += add;
+                at += width;
+            }
+
+            return static_cast<u32>(at);
+        }
+
         // Physical canvas size for a logical size at `dpiScale` (round to the
         // nearest pixel, halved at the .5 boundary; a non-positive scale is 1).
         inline Size canvasSize(Size logical, f32 dpiScale) noexcept {
@@ -184,7 +255,10 @@ namespace cx {
     // Owns one top-level QWidget subclass (defined in mol/host/qt6.cpp; it has
     // no Q_OBJECT, no signals and therefore needs no moc step) that paints an
     // RGBA8 Canvas through a QImage wrapping the surface's own pixels, and
-    // translates Qt input events into cx::Event values for an EmbedHost.
+    // translates Qt input events into cx::Event values for an EmbedHost. The
+    // widget is an input-method client too: QInputMethodEvent becomes a
+    // Composition* event on the queue and inputMethodQuery reports the caret and
+    // surrounding text published with setImeState().
     //
     // The embedder creates the QApplication (this class never does), parents or
     // shows widget() as needed, and feeds frames through present(): the surface
@@ -249,6 +323,20 @@ namespace cx {
         // Focus is tracked, not queued: cx::Event has no focus event type and
         // this adapter does not add one (EmbedHost semantics stay frozen).
         bool focused() const noexcept;
+
+        // IME caret and surrounding text, published by the app thread — normally
+        // straight from the focused String:
+        //
+        //     surface.setImeState({field.caretRect(), field.Value(), field.caret()});
+        //
+        // The bytes are copied. The widget answers inputMethodQuery for
+        // ImCursorRectangle, ImSurroundingText, ImCursorPosition and
+        // ImAnchorPosition from this snapshot; Qt's QInputMethodEvent arrives
+        // through the widget's inputMethodEvent() and is queued as
+        // Composition* events (never applied to the tree here). The adapter does
+        // not call QGuiApplication::inputMethod()->update(); an embedder that
+        // wants the platform input context to re-query calls it after this.
+        void setImeState(ImeState const& state) noexcept;
 
     private:
         // Defined in mol/host/qt6.cpp; opaque so this header stays toolkit-free.
@@ -361,6 +449,9 @@ namespace cx {
 
     inline bool Qt6Surface::focused() const noexcept {
         return false;
+    }
+
+    inline void Qt6Surface::setImeState(ImeState const&) noexcept {
     }
 
     inline Qt6Embed::Qt6Embed()

@@ -50,6 +50,7 @@ namespace cx {
     struct Gtk4SurfaceImpl {
         Gtk4Surface* owner = nullptr;
         GtkWidget* area = nullptr;
+        GtkIMContext* im = nullptr;
         Size size{640.0f, 480.0f};
         f32 dpi = 1.0f;
         stl::Buffer rgba;
@@ -226,6 +227,12 @@ namespace cx {
             auto* impl = static_cast<Gtk4SurfaceImpl*>(data);
 
             if (impl != nullptr && impl->owner != nullptr) {
+                // The IM context follows keyboard focus: GTK delivers preedit and
+                // commit only while it thinks the input item is focused.
+                if (impl->im != nullptr) {
+                    gtk_im_context_focus_in(impl->im);
+                }
+
                 impl->owner->dispatchFocus(true);
             }
         }
@@ -236,8 +243,58 @@ namespace cx {
             auto* impl = static_cast<Gtk4SurfaceImpl*>(data);
 
             if (impl != nullptr && impl->owner != nullptr) {
+                if (impl->im != nullptr) {
+                    gtk_im_context_focus_out(impl->im);
+                }
+
                 impl->owner->dispatchFocus(false);
             }
+        }
+
+        // "preedit-changed": the preview bytes (UTF-8) are exactly what
+        // GtkIMContext reports; attributes are dropped (cx::Event is plain text).
+        // GTK reports the preedit cursor "in characters", so it is converted to
+        // the UTF-8 byte offset cx::Event carries before it leaves the handler.
+        void onImePreeditChanged(GtkIMContext* context, gpointer data) {
+            auto* impl = static_cast<Gtk4SurfaceImpl*>(data);
+
+            if (impl == nullptr || impl->owner == nullptr) {
+                return;
+            }
+
+            gchar* text = nullptr;
+            PangoAttrList* attributes = nullptr;
+            gint cursor = 0;
+
+            gtk_im_context_get_preedit_string(context, &text, &attributes, &cursor);
+
+            if (attributes != nullptr) {
+                pango_attr_list_unref(attributes);
+            }
+
+            if (text != nullptr) {
+                const stl::StringView utf8(reinterpret_cast<u8 const*>(text), std::strlen(text));
+                const u32 caret = gtk4::utf8OffsetFromChars(utf8, static_cast<u32>(cursor < 0 ? 0 : cursor));
+
+                impl->owner->dispatchImePreedit(utf8, caret);
+                g_free(text);
+            } else {
+                impl->owner->dispatchImePreedit(stl::StringView{});
+            }
+        }
+
+        // "commit": the bytes the IME folded into the text. One
+        // CompositionCommit, which String applies in one frame.
+        void onImeCommit(GtkIMContext* context, gchar* text, gpointer data) {
+            (void)context;
+
+            auto* impl = static_cast<Gtk4SurfaceImpl*>(data);
+
+            if (impl == nullptr || impl->owner == nullptr) {
+                return;
+            }
+
+            impl->owner->dispatchImeCommit(text != nullptr ? stl::StringView(reinterpret_cast<u8 const*>(text), std::strlen(text)) : stl::StringView{});
         }
     }
 
@@ -365,6 +422,15 @@ namespace cx {
         g_signal_connect(key, "key-released", G_CALLBACK(onKeyReleased), impl_);
         gtk_widget_add_controller(impl_->area, key);
 
+        // IME: one context per widget; the key controller filters keys through
+        // it, so a composition key never reaches the tree as an ASCII key and
+        // the context's preedit/commit signals become Composition* events.
+        impl_->im = gtk_im_multicontext_new();
+        g_signal_connect(impl_->im, "preedit-changed", G_CALLBACK(onImePreeditChanged), impl_);
+        g_signal_connect(impl_->im, "commit", G_CALLBACK(onImeCommit), impl_);
+        gtk_im_context_set_client_widget(impl_->im, impl_->area);
+        gtk_event_controller_key_set_im_context(GTK_EVENT_CONTROLLER_KEY(key), impl_->im);
+
         GtkEventController* legacy = gtk_event_controller_legacy_new();
         g_signal_connect(legacy, "event", G_CALLBACK(onLegacyEvent), impl_);
         gtk_widget_add_controller(impl_->area, legacy);
@@ -385,6 +451,12 @@ namespace cx {
     Gtk4Surface::~Gtk4Surface() {
         if (impl_ == nullptr) {
             return;
+        }
+
+        if (impl_->im != nullptr) {
+            gtk_im_context_set_client_widget(impl_->im, nullptr);
+            g_object_unref(impl_->im);
+            impl_->im = nullptr;
         }
 
         if (impl_->cairoSurface != nullptr) {
@@ -498,6 +570,23 @@ namespace cx {
         return impl_ != nullptr && impl_->focused;
     }
 
+    void Gtk4Surface::setImeState(ImeState const& state) noexcept {
+        if (impl_ == nullptr || impl_->im == nullptr) {
+            return;
+        }
+
+        // The candidate window follows the caret. GTK takes it in logical widget
+        // coordinates, which is what String::caretRect() returns.
+        GdkRectangle caret{
+            static_cast<int>(state.caret.x),
+            static_cast<int>(state.caret.y),
+            static_cast<int>(state.caret.w),
+            static_cast<int>(state.caret.h),
+        };
+
+        gtk_im_context_set_cursor_location(impl_->im, &caret);
+    }
+
     bool Gtk4Surface::paintToCairo(cairo_t* cr, i32 width, i32 height) {
         if (impl_ == nullptr || impl_->area == nullptr || cr == nullptr) {
             return false;
@@ -590,12 +679,29 @@ namespace cx {
         }
     }
 
+    void Gtk4Surface::dispatchImePreedit(stl::StringView utf8, u32 caret) {
+        if (impl_ == nullptr || impl_->host == nullptr) {
+            return;
+        }
+
+        impl_->host->pushCompositionPreedit(utf8, caret);
+    }
+
+    void Gtk4Surface::dispatchImeCommit(stl::StringView utf8) {
+        if (impl_ == nullptr || impl_->host == nullptr) {
+            return;
+        }
+
+        impl_->host->pushCompositionCommit(utf8);
+    }
+
     Gtk4Embed::Gtk4Embed()
         : surface_()
         , host_() {
-        if (surface_.available()) {
-            surface_.attach(host_);
-        }
+        // Attach even when GTK could not initialize: the embed host is the event
+        // queue and the IME bridge, and both are platform-free. The surface stays
+        // inert (no widget, no pixels, no draws).
+        surface_.attach(host_);
     }
 
     Gtk4Embed::~Gtk4Embed() = default;

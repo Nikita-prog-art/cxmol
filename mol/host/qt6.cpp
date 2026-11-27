@@ -8,8 +8,10 @@
 
     #include <QtCore/QCoreApplication>
     #include <QtCore/QEventLoop>
+    #include <QtCore/QVariant>
     #include <QtGui/QFocusEvent>
     #include <QtGui/QImage>
+    #include <QtGui/QInputMethodEvent>
     #include <QtGui/QKeyEvent>
     #include <QtGui/QMouseEvent>
     #include <QtGui/QPaintEvent>
@@ -138,6 +140,11 @@ namespace cx {
         void keyReleaseEvent(QKeyEvent* event) override;
         void focusInEvent(QFocusEvent* event) override;
         void focusOutEvent(QFocusEvent* event) override;
+        // IME: a QInputMethodEvent carries a preedit and/or a commit string. Both
+        // are queued as Composition* events; the tree sees them only when the app
+        // loop polls and routes them.
+        void inputMethodEvent(QInputMethodEvent* event) override;
+        QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
 
     private:
         Qt6SurfaceImpl* impl_ = nullptr;
@@ -155,6 +162,15 @@ namespace cx {
         u64 paints = 0;
         u64 updates = 0;
         u8 keyText[128] = {};
+        // IME snapshot published by the app thread (see setImeState). The
+        // surrounding bytes are copied: the caller's String value may move.
+        Rect imeCaret{};
+        u8 imeSurrounding[EmbedHost::maxEventText] = {};
+        u32 imeSurroundingLength = 0;
+        u32 imeCursor = 0;
+        // UTF-8 scratch for a commit/preedit string handed to the host queue
+        // (which copies it again under its lock).
+        u8 imeText[EmbedHost::maxEventText] = {};
 
         // Re-reads the widget geometry, reallocates the canvas when it changed,
         // and tells the attached host. Called from the constructor, resize()
@@ -169,6 +185,12 @@ namespace cx {
         void pushMouse(EventType type, Point pos, MouseButton button, u32 modifiers);
         void pushWheel(Point pos, Point delta, u32 modifiers);
         void pushKey(EventType type, u32 keyCode, u32 modifiers, QString const& text);
+
+        // Translates one QInputMethodEvent payload into the queue: a commit
+        // string wins, a non-empty preedit follows, and an empty preedit with no
+        // commit means Qt cancelled the composition. `preeditCursor` is Qt's
+        // Cursor attribute start (a QChar index) or -1 when absent.
+        void pushIme(QString const& preedit, QString const& commit, i32 preeditCursor = -1);
     };
 }
 
@@ -178,6 +200,8 @@ namespace cx {
         , impl_(impl) {
         setMouseTracking(true);
         setAttribute(Qt::WA_OpaquePaintEvent);
+        setAttribute(Qt::WA_InputMethodEnabled);
+        setFocusPolicy(Qt::StrongFocus);
         setAutoFillBackground(false);
         resize(static_cast<int>(impl_->size.w), static_cast<int>(impl_->size.h));
     }
@@ -275,6 +299,61 @@ namespace cx {
 
         if (impl_ != nullptr) {
             impl_->focused = false;
+        }
+    }
+
+    void Qt6Widget::inputMethodEvent(QInputMethodEvent* event) {
+        if (impl_ != nullptr) {
+            // Qt puts the preedit cursor in a Cursor attribute: `start` is a
+            // QChar (UTF-16) index into preeditString(). The bridge converts it
+            // to the UTF-8 byte offset cx::Event carries; no Cursor attribute
+            // means the toolkit did not report one.
+            i32 preeditCursor = -1;
+
+            for (QInputMethodEvent::Attribute const& attribute : event->attributes()) {
+                if (attribute.type == QInputMethodEvent::Cursor) {
+                    preeditCursor = attribute.start;
+                }
+            }
+
+            impl_->pushIme(event->preeditString(), event->commitString(), preeditCursor);
+        }
+
+        event->accept();
+    }
+
+    QVariant Qt6Widget::inputMethodQuery(Qt::InputMethodQuery query) const {
+        if (impl_ == nullptr) {
+            return QWidget::inputMethodQuery(query);
+        }
+
+        switch (query) {
+            case Qt::ImEnabled:
+                // This widget is the input item: cxmol owns the composition (the
+                // focused String), so Qt must not treat it as non-input.
+                return true;
+            case Qt::ImCursorRectangle: {
+                const Rect& caret = impl_->imeCaret;
+
+                if (caret.w <= 0.0f || caret.h <= 0.0f) {
+                    return QRectF();
+                }
+
+                return QRectF(static_cast<qreal>(caret.x), static_cast<qreal>(caret.y), static_cast<qreal>(caret.w), static_cast<qreal>(caret.h));
+            }
+            case Qt::ImSurroundingText:
+                if (impl_->imeSurroundingLength == 0) {
+                    return QString();
+                }
+
+                return QString::fromUtf8(reinterpret_cast<char const*>(impl_->imeSurrounding), static_cast<qsizetype>(impl_->imeSurroundingLength));
+            case Qt::ImCursorPosition:
+            case Qt::ImAnchorPosition:
+                // No selection in cx::String: the anchor is the caret. Qt counts
+                // QString indices (UTF-16), the state carries a UTF-8 byte offset.
+                return static_cast<int>(qt6::utf16Position(stl::StringView(impl_->imeSurrounding, impl_->imeSurroundingLength), impl_->imeCursor));
+            default:
+                return QWidget::inputMethodQuery(query);
         }
     }
 
@@ -380,6 +459,39 @@ namespace cx {
         }
 
         host->pushEvent(event);
+    }
+
+    void Qt6SurfaceImpl::pushIme(QString const& preedit, QString const& commit, i32 preeditCursor) {
+        if (host == nullptr) {
+            return;
+        }
+
+        // Qt reports a commit as a commit string (the preedit is empty then), an
+        // ongoing composition as a preedit, and a cancelled one as neither.
+        if (!commit.isEmpty()) {
+            const size_t length = encodeUtf8(commit, imeText, sizeof(imeText));
+
+            if (length != 0) {
+                host->pushCompositionCommit(stl::StringView(imeText, length));
+            }
+
+            return;
+        }
+
+        if (!preedit.isEmpty()) {
+            const size_t length = encodeUtf8(preedit, imeText, sizeof(imeText));
+
+            if (length != 0) {
+                const stl::StringView utf8(imeText, length);
+                const u32 caret = preeditCursor >= 0 ? qt6::utf8Offset(utf8, static_cast<u32>(preeditCursor)) : noTextCaret;
+
+                host->pushCompositionPreedit(utf8, caret);
+            }
+
+            return;
+        }
+
+        host->pushCompositionCancel();
     }
 
     Qt6Surface::Qt6Surface()
@@ -488,6 +600,19 @@ namespace cx {
 
     bool Qt6Surface::focused() const noexcept {
         return impl_ != nullptr && impl_->focused;
+    }
+
+    void Qt6Surface::setImeState(ImeState const& state) noexcept {
+        if (impl_ == nullptr) {
+            return;
+        }
+
+        impl_->imeCaret = state.caret;
+
+        const stl::StringView surrounding = copyUtf8Prefix(state.surrounding, impl_->imeSurrounding, sizeof(impl_->imeSurrounding));
+
+        impl_->imeSurroundingLength = static_cast<u32>(surrounding.length());
+        impl_->imeCursor = state.cursor < impl_->imeSurroundingLength ? state.cursor : impl_->imeSurroundingLength;
     }
 
     Qt6Embed::Qt6Embed()

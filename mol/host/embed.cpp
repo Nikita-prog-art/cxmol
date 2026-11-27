@@ -6,6 +6,77 @@
 #include <cstring>
 
 namespace cx {
+    stl::StringView copyUtf8Prefix(stl::StringView utf8, u8* out, size_t capacity) noexcept {
+        size_t used = 0;
+
+        for (size_t i = 0; i < utf8.length();) {
+            const u8 lead = static_cast<u8>(utf8[i]);
+            size_t width = 1;
+
+            if (lead >= 0xf0u) {
+                width = 4;
+            } else if (lead >= 0xe0u) {
+                width = 3;
+            } else if (lead >= 0xc0u) {
+                width = 2;
+            }
+
+            // Truncated input and a code point that does not fit both stop the
+            // copy; the result never ends inside a sequence.
+            if (i + width > utf8.length() || used + width > capacity) {
+                break;
+            }
+
+            for (size_t b = 0; b < width; ++b) {
+                out[used + b] = static_cast<u8>(utf8[i + b]);
+            }
+
+            used += width;
+            i += width;
+        }
+
+        return stl::StringView(out, used);
+    }
+
+    namespace {
+        // Largest UTF-8 sequence boundary at or before `offset`, clamped to the
+        // text. The queue truncates a preview that does not fit, so a caret the
+        // toolkit computed against the untruncated string may point past it or
+        // into a sequence; snapping it keeps Event::textCaret honest. A
+        // noTextCaret stays noTextCaret (the field then uses the preview end).
+        u32 clampUtf8Offset(stl::StringView utf8, u32 offset) noexcept {
+            if (offset == noTextCaret) {
+                return noTextCaret;
+            }
+
+            const size_t limit = offset < utf8.length() ? static_cast<size_t>(offset) : utf8.length();
+            size_t at = 0;
+            size_t boundary = 0;
+
+            while (at < limit) {
+                const u8 lead = static_cast<u8>(utf8[at]);
+                size_t width = 1;
+
+                if (lead >= 0xf0u) {
+                    width = 4;
+                } else if (lead >= 0xe0u) {
+                    width = 3;
+                } else if (lead >= 0xc0u) {
+                    width = 2;
+                }
+
+                if (at + width > limit) {
+                    break;
+                }
+
+                at += width;
+                boundary = at;
+            }
+
+            return static_cast<u32>(boundary);
+        }
+    }
+
     EmbedHost::EmbedHost(HostConfig const& config) : size_(config.size), dpiScale_(config.dpiScale > 0.0f ? config.dpiScale : 1.0f) {
     }
 
@@ -139,23 +210,111 @@ namespace cx {
         return canvas_;
     }
 
-    bool EmbedHost::pushEvent(Event const& event) noexcept {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
+    bool EmbedHost::pushLocked(Event const& event) noexcept {
+        if (count_ == maxQueuedEvents) {
+            ++droppedEvents_;
 
-            if (count_ == maxQueuedEvents) {
-                ++droppedEvents_;
-
-                return false;
-            }
-
-            queue_[(head_ + count_) % maxQueuedEvents] = event;
-            ++count_;
+            return false;
         }
 
-        ready_.notify_one();
+        const u32 slot = (head_ + count_) % maxQueuedEvents;
+        Event queued = event;
+
+        if (!event.text.empty()) {
+            queued.text = copyUtf8Prefix(event.text, text_[slot], maxEventText);
+
+            // The caret index belongs to the bytes that actually made it into
+            // the queue, not to the caller's longer string.
+            if (queued.textCaret != noTextCaret) {
+                queued.textCaret = clampUtf8Offset(queued.text, queued.textCaret);
+            }
+        }
+
+        queue_[slot] = queued;
+        ++count_;
 
         return true;
+    }
+
+    bool EmbedHost::pushCompositionLocked(EventType type, stl::StringView utf8, u32 caret) noexcept {
+        Event event{};
+        event.type = type;
+        event.textCaret = caret;
+
+        if (!utf8.empty()) {
+            event.text = utf8;
+        }
+
+        return pushLocked(event);
+    }
+
+    bool EmbedHost::pushEvent(Event const& event) noexcept {
+        bool pushed = false;
+
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pushed = pushLocked(event);
+        }
+
+        if (pushed) {
+            ready_.notify_one();
+        }
+
+        return pushed;
+    }
+
+    void EmbedHost::pushCompositionPreedit(stl::StringView utf8, u32 caret) noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+
+        if (utf8.empty()) {
+            // An empty preview ends the composition; before one started it is
+            // just noise and costs no event.
+            if (!composing_) {
+                return;
+            }
+
+            composing_ = false;
+            pushCompositionLocked(EventType::CompositionCancel, {});
+            ready_.notify_one();
+
+            return;
+        }
+
+        // Start once per composition, Update afterwards; a failed push (full
+        // queue) still flips the flag so the next preview is an Update, which
+        // String applies exactly like a Start.
+        pushCompositionLocked(composing_ ? EventType::CompositionUpdate : EventType::CompositionStart, utf8, caret);
+        composing_ = true;
+
+        ready_.notify_one();
+    }
+
+    void EmbedHost::pushCompositionCommit(stl::StringView utf8) noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+
+        composing_ = false;
+        pushCompositionLocked(EventType::CompositionCommit, utf8);
+
+        ready_.notify_one();
+    }
+
+    void EmbedHost::pushCompositionCancel() noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+
+        if (!composing_) {
+            return;
+        }
+
+        composing_ = false;
+        pushCompositionLocked(EventType::CompositionCancel, {});
+
+        ready_.notify_one();
+    }
+
+    bool EmbedHost::composing() const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+
+        return composing_;
     }
 
     void EmbedHost::setSize(Size size) noexcept {
