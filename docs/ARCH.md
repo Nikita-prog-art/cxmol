@@ -383,7 +383,22 @@ Environment facts and failure modes worth knowing before touching this code:
 - **The 1440p gate is load-sensitive.** Run `--bench` on an unloaded machine;
   under parallel builds p95 drifts to 4.6–5.0 ms against a 4.5 ms gate.
 - **Vulkan on WSL:** the dozen driver only activates when the app is launched via
-  `wsl.exe … \path\app.exe` from Windows, not directly from a Linux shell.
+  `wsl.exe … \path\app.exe` from Windows, not directly from a Linux shell. The
+  GPU is `/dev/dxg` (there is no `/dev/dri`), and `dzn` is present in
+  `vulkaninfo` only for a process started through `wsl.exe`.
+- **WSLg has no X11.** `/tmp/.X11-unix` does not exist and no Xwayland runs, so
+  every X11 client (SDL's x11 driver, `xdpyinfo`, Vulkan X11 surfaces) hangs on
+  connect until a timeout. Use Wayland with
+  `XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir SDL_VIDEODRIVER=wayland` (the socket is
+  `/mnt/wslg/runtime-dir/wayland-0`; the inherited `XDG_RUNTIME_DIR` points at
+  `/run/user/<uid>`, where it is missing). A real Windows window — DWM, UIA and
+  a console session — comes from running the `.exe` through `wsl.exe` interop.
+- **The app ignores `SIGTERM`** in its event loop, so `timeout` alone leaks it;
+  use `timeout -s KILL`.
+- **`clang-format` 19 in this image does not reproduce the repository
+  formatting** (the config wants `BinPackLongBracedList`, which this version
+  dropped), so a plain `clang-format -i` rewrites unrelated tables and split
+  labels. Format only your own lines (`clang-format --lines`) or by hand.
 - **Worktrees:** create with `dev/wt.sh` (submodules come from the local gitdir,
   offline) and read files inside the worktree, never in the main checkout.
   Never commit `AGENTS.md`; scratch lives in `.tmp/`.
