@@ -1288,7 +1288,10 @@ namespace cx {
                 const f32 advance = impl.scratch.advances[glyph];
 
                 if (glyphs != nullptr && stored < capacity) {
-                    glyphs[stored] = Glyph{codepoint, byteOffset, byteOffset, x, advance};
+                    // The analyzer's glyph index is the shaped identity: joined
+                    // forms and ligatures are one index each, and rasterize()
+                    // loads that index instead of re-mapping the code point.
+                    glyphs[stored] = Glyph{codepoint, byteOffset, byteOffset, x, advance, impl.scratch.glyphIndices[glyph]};
                     ++stored;
                 }
 
@@ -1342,11 +1345,18 @@ namespace cx {
             const Glyph& glyph = shaped.glyphs[i];
             UINT32 codepoint = glyph.codepoint;
             UINT16 glyphIndex = 0;
-            const HRESULT indexed = impl.face->GetGlyphIndices(&codepoint, 1, &glyphIndex);
 
-            if (FAILED(indexed)) {
-                impl.fail("GetGlyphIndices", indexed);
-                continue;
+            if (glyph.glyph != noGlyphId) {
+                // The analyzer already resolved the shaped form (joined letter,
+                // ligature); re-mapping the code point here was B4.
+                glyphIndex = static_cast<UINT16>(glyph.glyph);
+            } else {
+                const HRESULT indexed = impl.face->GetGlyphIndices(&codepoint, 1, &glyphIndex);
+
+                if (FAILED(indexed)) {
+                    impl.fail("GetGlyphIndices", indexed);
+                    continue;
+                }
             }
 
             FLOAT advance = glyph.advance > 0.0f ? glyph.advance : 0.0f;
