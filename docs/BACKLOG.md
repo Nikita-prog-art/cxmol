@@ -317,6 +317,29 @@ what the gate proves — the historical detail lives in the commit.
   covered: a real Qt5 platform plugin (everything is `QT_QPA_PLATFORM=offscreen`),
   a system clipboard backend, preedit attributes, and live HiDPI.
 
+- **B11 — Vulkan renderer**
+  `mol/render` carries the renderer seam (`Renderer`/`Surface`) and one shared
+  `SceneBuilder` (vertex batching, clip groups, R8 glyph atlas, `GlyphSink`);
+  `GlRenderer`/`GlSurface` moved onto it with byte-identical output (same
+  compare numbers, same test list). `mol/vk` is a headless Vulkan backend: one
+  pipeline for SDF/round/text/fill, damage as scissor, offscreen `VkImage` with
+  mapped readback, optional loader/headers (`__has_include`, `dlopen`), SPIR-V
+  embedded at build time by `tools/embed_spv.py`. `todo --compare --vk` shares the
+  comparison body with GL and prints an honest SKIP when no ICD is visible.
+  Measured on lavapipe in-process: 0.717/0.0200 at 800×600 (GL 0.723/0.0200),
+  0.620/0.0187 at scale 1.5; and on the real GPU through `wsl.exe` + dzn —
+  `Microsoft Direct3D12 (Intel(R) Iris(R) Xe Graphics)`, **Vulkan 1.2**, which is
+  why the backend uses a classic render pass instead of dynamic rendering (a
+  1.3-only design looked green on lavapipe and dead on hardware). Merged on top of
+  B13, so the shared builder keys the atlas by shaped glyph id (B13 semantics
+  ported, `mol/gl` keeps no duplicated atlas code) and the script scene still
+  measures 0.751/0.0108 and 0.588/0.0083. Gate: 31 new tests (12 `MolRender` + 19
+  `MolVk`), the `--compare --vk` steps in `accept.sh`, and the deterministic
+  SPIR-V blob check. Not covered: windowed present/swapchain (offscreen only), a
+  Vulkan benchmark, validation layers, and on Windows mingw has no Vulkan headers,
+  so the backend compiles to its SKIP path and only the GPU-free `VkModel` tests
+  run there.
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -371,11 +394,6 @@ shaping by up to one advance.
 `breakLines` is greedy on ASCII spaces plus code-point split for over-long words;
 a split can start a line with a combining mark. Add break opportunities per
 UAX#14 and keep a base with its marks when splitting.
-
-**B11 — Vulkan renderer**
-A third renderer behind the same `GlSurface`-style seam (an explicit
-`Renderer` seam would be the first step). Known trap: the dozen driver in WSL only
-loads when the app is started via `wsl.exe … app.exe` from Windows.
 
 **B12 — Damage refinement**
 8 rects with bounding-box collapse on overflow, and touching rects merge. A deep
