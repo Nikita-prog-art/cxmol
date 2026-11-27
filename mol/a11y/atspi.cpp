@@ -1,5 +1,6 @@
 #include <mol/a11y/atspi.h>
 
+#include <mol/a11y/atspi_cache.h>
 #include <mol/a11y/events.h>
 #include <mol/a11y/snapshot.h>
 
@@ -134,11 +135,15 @@ namespace cx {
         constexpr char const* nodePathPrefix = "/org/a11y/atspi/accessible/";
         constexpr char const* nullPath = "/org/a11y/atspi/null";
         // The app-side cache object libatspi asks for (Cache.GetItems) when it
-        // talks to an application. We publish no cache, so the reply is empty
-        // and the client falls back to direct calls (see docs/BACKLOG.md B20).
+        // talks to an application, then keeps in sync with AddAccessible /
+        // RemoveAccessible. The item is the current at-spi2-core signature: the
+        // reference, the application, the parent, index/child count, interfaces,
+        // name, role, description and states (the 2015 "ii" form, not the old
+        // "a(so)" child-list form that Qt still emits; libatspi accepts both).
         constexpr char const* cachePath = "/org/a11y/atspi/cache";
         constexpr char const* cacheIface = "org.a11y.atspi.Cache";
-        constexpr char const* cacheItemSignature = "((so)(so)(so)a(so)assusau)";
+        constexpr char const* cacheItemSignature = "((so)(so)(so)iiassusau)";
+        constexpr u32 cacheVersion = 1u;
         constexpr char const* registryBusName = "org.a11y.atspi.Registry";
         constexpr char const* registryRootPath = "/org/a11y/atspi/accessible/root";
         constexpr char const* accessibleIface = "org.a11y.atspi.Accessible";
@@ -415,6 +420,17 @@ namespace cx {
 
             dbus_message_iter_close_container(iter, &structure);
         }
+
+        // Appends an explicit (bus name, object path) reference; used for the
+        // registry's socket reference, which is not one of our node paths.
+        void appendRefPath(DBusMessageIter* iter, char const* busName, char const* path) noexcept {
+            DBusMessageIter structure;
+            dbus_message_iter_open_container(iter, DBUS_TYPE_STRUCT, nullptr, &structure);
+
+            dbus_message_iter_append_basic(&structure, DBUS_TYPE_STRING, &busName);
+            dbus_message_iter_append_basic(&structure, DBUS_TYPE_OBJECT_PATH, &path);
+            dbus_message_iter_close_container(iter, &structure);
+        }
     }
 
     struct AtspiProvider::Impl {
@@ -427,6 +443,12 @@ namespace cx {
         A11ySnapshot next;
         A11ySnapshot previous;
         A11yEventList events;
+        // The AT-SPI cache built from `next` on the app thread and published
+        // with the snapshot. `cache` is the before side of the next diff; a
+        // removal only needs the item index, which maps to the object path, so
+        // no third copy of the previous cache is kept.
+        AtspiCache cache;
+        AtspiCache nextCache;
         bool hasSnapshot = false;
         stl::Buffer scratch;
 
@@ -443,6 +465,8 @@ namespace cx {
         std::atomic<bool> running{false};
         std::atomic<bool> stopRequested{false};
         std::atomic<u64> handled{0};
+        std::atomic<u64> cacheBuilds{0};
+        std::atomic<u64> cacheGets{0};
         std::atomic<View const*> pendingAction{nullptr};
         std::atomic<View const*> pendingFocus{nullptr};
         std::atomic<View const*> pendingEdit{nullptr};
@@ -482,12 +506,19 @@ namespace cx {
         void enqueueFocus(u32 node) noexcept;
         void enqueueEdit(u32 node, char const* text) noexcept;
 
+        // Appends one Cache item (the (so)(so)(so)iiassusau struct) built from
+        // the published cache; serialization only, no snapshot walk.
+        void appendCacheItem(DBusMessageIter* parent, u32 item) noexcept;
+        void sendCacheItems(DBusConnection* connection, DBusMessage* call);
+        void dispatchCache(DBusConnection* connection, DBusMessage* call, char const* interface, char const* member);
+
         // Signal emitters. `node` is a snapshot index (or a11yNoNode for a null
         // reference); they run on the app thread from publish(), never from a
         // client thread.
         void emitEventString(char const* member, u32 node, char const* detail, i32 arg1, i32 arg2, char const* text, u32 nodeCount) noexcept;
         void emitEventRef(char const* member, u32 node, char const* detail, i32 arg1, i32 arg2, u32 child, u32 nodeCount) noexcept;
         void emitEvents(A11yEventList const& events, A11ySnapshot const& before, A11ySnapshot const& after) noexcept;
+        void emitCacheChanges(AtspiCacheChanges const& changes) noexcept;
 
         static u32 pumpMessages(Impl& impl, u32 maxMessages, i32 waitMs) noexcept;
         static DBusHandlerResult filter(DBusConnection* connection, DBusMessage* message, void* data) noexcept;
@@ -988,6 +1019,216 @@ namespace cx {
         }
     }
 
+    void AtspiProvider::Impl::emitCacheChanges(AtspiCacheChanges const& changes) noexcept {
+        if (conn == nullptr) {
+            return;
+        }
+
+        // Runs on the app thread after the new snapshot and cache are published:
+        // a client that resolves an AddAccessible path immediately sees the new
+        // object. Signals are queued, never flushed here (a same-process client
+        // would block the app thread).
+        for (u32 i = 0; i < changes.count; ++i) {
+            const AtspiCacheChange& change = changes.items[i];
+            char const* member = change.added ? "AddAccessible" : "RemoveAccessible";
+            DBusMessage* signal = dbus_message_new_signal(cachePath, cacheIface, member);
+
+            if (signal == nullptr) {
+                return;
+            }
+
+            DBusMessageIter iter;
+            dbus_message_iter_init_append(signal, &iter);
+
+            if (change.added) {
+                appendCacheItem(&iter, change.item);
+            } else {
+                // RemoveAccessible carries one (so) reference: appendRef opens
+                // that struct itself, so the signal signature is exactly "(so)".
+                appendRef(&iter, uniqueName, change.item == 0u ? appRootNode : change.item - 1u);
+            }
+
+            dbus_connection_send(conn, signal, nullptr);
+            dbus_message_unref(signal);
+        }
+    }
+
+    void AtspiProvider::Impl::appendCacheItem(DBusMessageIter* parent, u32 item) noexcept {
+        const AtspiCacheItem& entry = cache.items[item];
+
+        DBusMessageIter structure;
+        dbus_message_iter_open_container(parent, DBUS_TYPE_STRUCT, nullptr, &structure);
+
+        // Item 0 is the synthetic application root (snapshot node a11yNoNode);
+        // its wire path is the well-known application root path.
+        appendRef(&structure, uniqueName, entry.node == a11yNoNode ? appRootNode : entry.node);
+        appendRef(&structure, uniqueName, appRootNode);
+
+        if (entry.node == a11yNoNode) {
+            // A window/control reports its application as its parent; the
+            // application itself reports the registry socket it embedded into,
+            // which is what atk-adaptor and GTK4 send (the null reference here
+            // confuses Orca). Fall back to the null reference when the Embed
+            // reply carried no reference.
+            if (socketName[0] != '\0' && socketPath[0] != '\0') {
+                appendRefPath(&structure, socketName, socketPath);
+            } else {
+                appendRef(&structure, uniqueName, a11yNoNode);
+            }
+        } else if (entry.parent == a11yNoNode) {
+            appendRef(&structure, uniqueName, appRootNode);
+        } else {
+            appendRef(&structure, uniqueName, entry.parent);
+        }
+
+        // index in parent / child count: libatspi places the item in its
+        // parent's cached child array with `index` and sizes its own child array
+        // from `childCount`. Both are the values GetIndexInParent and
+        // GetChildCount serve.
+        dbus_int32_t indexInParent = entry.indexInParent;
+        dbus_int32_t childCount = entry.childCount;
+        dbus_message_iter_append_basic(&structure, DBUS_TYPE_INT32, &indexInParent);
+        dbus_message_iter_append_basic(&structure, DBUS_TYPE_INT32, &childCount);
+        appendInterfaceNames(&structure, entry.interfaces);
+
+        char name[1024];
+        copyName(name, sizeof(name), cache.nameOfItem(item));
+        char const* nameWire = name;
+        dbus_message_iter_append_basic(&structure, DBUS_TYPE_STRING, &nameWire);
+
+        dbus_uint32_t role = static_cast<dbus_uint32_t>(entry.role);
+        dbus_message_iter_append_basic(&structure, DBUS_TYPE_UINT32, &role);
+
+        char const* description = "";
+        dbus_message_iter_append_basic(&structure, DBUS_TYPE_STRING, &description);
+
+        // Same two u32 words the per-node GetState serves.
+        DBusMessageIter states;
+        dbus_message_iter_open_container(&structure, DBUS_TYPE_ARRAY, "u", &states);
+        dbus_uint32_t words[2] = {static_cast<dbus_uint32_t>(entry.states), 0u};
+        dbus_message_iter_append_basic(&states, DBUS_TYPE_UINT32, &words[0]);
+        dbus_message_iter_append_basic(&states, DBUS_TYPE_UINT32, &words[1]);
+        dbus_message_iter_close_container(&structure, &states);
+
+        dbus_message_iter_close_container(parent, &structure);
+    }
+
+    void AtspiProvider::Impl::sendCacheItems(DBusConnection* connection, DBusMessage* call) {
+        DBusMessage* reply = dbus_message_new_method_return(call);
+
+        if (reply == nullptr) {
+            return;
+        }
+
+        DBusMessageIter iter;
+        DBusMessageIter array;
+        dbus_message_iter_init_append(reply, &iter);
+        dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, cacheItemSignature, &array);
+        {
+            // One cache item per accessible object, straight from the published
+            // list: no tree walk, no snapshot rebuild, no allocation.
+            std::lock_guard<std::mutex> lock(mutex);
+            cacheGets.fetch_add(1u);
+
+            for (u32 i = 0; i < cache.count; ++i) {
+                appendCacheItem(&array, i);
+            }
+        }
+        dbus_message_iter_close_container(&iter, &array);
+        sendReply(connection, reply);
+    }
+
+    void AtspiProvider::Impl::dispatchCache(DBusConnection* connection, DBusMessage* call, char const* interface, char const* member) {
+        if (interface != nullptr && strcmp(interface, cacheIface) == 0) {
+            if (strcmp(member, "GetItems") == 0) {
+                sendCacheItems(connection, call);
+                return;
+            }
+
+            sendError(connection, call, DBUS_ERROR_UNKNOWN_METHOD);
+            return;
+        }
+
+        if (interface != nullptr && strcmp(interface, propertiesIface) == 0) {
+            if (strcmp(member, "Get") == 0) {
+                char const* ifaceName = nullptr;
+                char const* property = nullptr;
+
+                if (!getStringArgAt(call, 0, ifaceName) || !getStringArgAt(call, 1, property)) {
+                    sendError(connection, call, DBUS_ERROR_INVALID_ARGS);
+                    return;
+                }
+
+                if (strcmp(ifaceName, cacheIface) != 0 || strcmp(property, "version") != 0) {
+                    sendError(connection, call, DBUS_ERROR_UNKNOWN_PROPERTY);
+                    return;
+                }
+
+                DBusMessage* reply = dbus_message_new_method_return(call);
+
+                if (reply == nullptr) {
+                    return;
+                }
+
+                DBusMessageIter iter;
+                DBusMessageIter variant;
+                dbus_message_iter_init_append(reply, &iter);
+                dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, "u", &variant);
+                dbus_uint32_t version = cacheVersion;
+                dbus_message_iter_append_basic(&variant, DBUS_TYPE_UINT32, &version);
+                dbus_message_iter_close_container(&iter, &variant);
+                sendReply(connection, reply);
+                return;
+            }
+
+            if (strcmp(member, "GetAll") == 0) {
+                DBusMessage* reply = dbus_message_new_method_return(call);
+
+                if (reply == nullptr) {
+                    return;
+                }
+
+                DBusMessageIter iter;
+                DBusMessageIter array;
+                DBusMessageIter entry;
+                DBusMessageIter variant;
+                dbus_message_iter_init_append(reply, &iter);
+                dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &array);
+                dbus_message_iter_open_container(&array, DBUS_TYPE_DICT_ENTRY, nullptr, &entry);
+                char const* name = "version";
+                dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &name);
+                dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "u", &variant);
+                dbus_uint32_t version = cacheVersion;
+                dbus_message_iter_append_basic(&variant, DBUS_TYPE_UINT32, &version);
+                dbus_message_iter_close_container(&entry, &variant);
+                dbus_message_iter_close_container(&array, &entry);
+                dbus_message_iter_close_container(&iter, &array);
+                sendReply(connection, reply);
+                return;
+            }
+
+            sendError(connection, call, DBUS_ERROR_UNKNOWN_METHOD);
+            return;
+        }
+
+        if (interface != nullptr && strcmp(interface, introspectIface) == 0) {
+            static char const* const cacheXml = "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\" "
+                                                "\"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">"
+                                                "<node>"
+                                                "<interface name=\"org.a11y.atspi.Cache\">"
+                                                "<property name=\"version\" type=\"u\" access=\"read\"/>"
+                                                "<method name=\"GetItems\"><arg type=\"a((so)(so)(so)iiassusau)\" direction=\"out\"/></method>"
+                                                "<signal name=\"AddAccessible\"><arg type=\"((so)(so)(so)iiassusau)\"/></signal>"
+                                                "<signal name=\"RemoveAccessible\"><arg type=\"(so)\"/></signal>"
+                                                "</interface>"
+                                                "</node>";
+            sendString(connection, call, cacheXml);
+            return;
+        }
+
+        sendError(connection, call, DBUS_ERROR_UNKNOWN_INTERFACE);
+    }
+
     void AtspiProvider::Impl::dispatch(DBusConnection* connection, DBusMessage* call) {
         char const* path = dbus_message_get_path(call);
         char const* interface = dbus_message_get_interface(call);
@@ -1000,22 +1241,7 @@ namespace cx {
         }
 
         if (strcmp(path, cachePath) == 0) {
-            if (strcmp(interface, cacheIface) == 0 && strcmp(member, "GetItems") == 0) {
-                DBusMessage* reply = dbus_message_new_method_return(call);
-
-                if (reply == nullptr) {
-                    return;
-                }
-
-                DBusMessageIter iter;
-                DBusMessageIter array;
-                dbus_message_iter_init_append(reply, &iter);
-                dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, cacheItemSignature, &array);
-                dbus_message_iter_close_container(&iter, &array);
-                sendReply(connection, reply);
-            } else {
-                sendError(connection, call, DBUS_ERROR_UNKNOWN_METHOD);
-            }
+            dispatchCache(connection, call, interface, member);
 
             return;
         }
@@ -2328,10 +2554,25 @@ namespace cx {
         impl->socketName[0] = '\0';
         impl->socketPath[0] = '\0';
         impl->busAddress[0] = '\0';
-        impl->hasSnapshot = false;
+        impl->pendingAction.store(nullptr);
         impl->pendingFocus.store(nullptr);
         impl->pendingEdit.store(nullptr);
         impl->running.store(false);
+
+        // Drop the published snapshot and the cache it fed: after stop() a
+        // stale GetItems or a queued action must not answer from a tree that is
+        // gone, and a later start() is a fresh baseline rather than a diff.
+        {
+            std::lock_guard<std::mutex> lock(impl->mutex);
+            impl->snapshot = A11ySnapshot{};
+            impl->next = A11ySnapshot{};
+            impl->previous = A11ySnapshot{};
+            impl->cache = AtspiCache{};
+            impl->nextCache = AtspiCache{};
+            impl->hasSnapshot = false;
+        }
+        impl->events.count = 0;
+        impl->events.truncated = false;
     }
 
     bool AtspiProvider::running() const noexcept {
@@ -2371,19 +2612,28 @@ namespace cx {
             return;
         }
 
+        // The walk is the app thread's job and stays outside the snapshot
+        // mutex: the cache is built from the same snapshot in the same pass, so
+        // GetItems never walks and a client reply never waits for a tree walk.
+        buildA11ySnapshot(root, impl->next, impl->scratch);
+        buildAtspiCache(impl->next, stl::StringView(impl->appName), impl->nextCache);
+        impl->cacheBuilds.fetch_add(1u);
+
         A11yEventList events;
+        AtspiCacheChanges changes;
         bool hadSnapshot = false;
 
         {
             std::lock_guard<std::mutex> lock(impl->mutex);
-            buildA11ySnapshot(root, impl->next, impl->scratch);
             hadSnapshot = impl->hasSnapshot;
 
             if (hadSnapshot) {
                 diffA11ySnapshots(impl->previous, impl->next, events);
+                diffAtspiCaches(impl->cache, impl->nextCache, changes);
             }
 
             impl->snapshot = impl->next;
+            impl->cache = impl->nextCache;
         }
 
         // Emit without holding the snapshot mutex: a client method call that
@@ -2391,6 +2641,9 @@ namespace cx {
         // for the dispatcher's connection lock while it waits for the mutex).
         // The first publish is a baseline, not "everything appeared" events.
         if (hadSnapshot) {
+            // Cache maintenance first: a client that receives a ChildrenChanged
+            // or PropertyChange for a new object already has it in bulk.
+            impl->emitCacheChanges(changes);
             impl->emitEvents(events, impl->previous, impl->snapshot);
         }
 
@@ -2452,6 +2705,14 @@ namespace cx {
 
     u64 AtspiProvider::handledMessages() const noexcept {
         return impl_ != nullptr ? impl_->handled.load() : 0u;
+    }
+
+    u64 AtspiProvider::cacheBuilds() const noexcept {
+        return impl_ != nullptr ? impl_->cacheBuilds.load() : 0u;
+    }
+
+    u64 AtspiProvider::cacheGets() const noexcept {
+        return impl_ != nullptr ? impl_->cacheGets.load() : 0u;
     }
 
     stl::StringView AtspiProvider::busAddress() const noexcept {

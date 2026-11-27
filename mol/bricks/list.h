@@ -54,6 +54,11 @@ namespace cx {
 
         bool placed() const noexcept;
 
+        // A parked pool slot is not rendered, holds no bound row and cannot be
+        // hit; keeping it out of the accessible tree is what makes a deleted
+        // row vanish instead of lingering with its last text.
+        bool a11yIgnored() const noexcept override;
+
     private:
         friend class List;
 
