@@ -298,6 +298,25 @@ what the gate proves — the historical detail lives in the commit.
   Not covered: a disabled list does not propagate to its rows, keyboard scrolling
   does not exist yet, and a disabled list is only unit/snapshot-tested, not live.
 
+- **B2 — Qt5 embedding adapter**
+  `mol/host/qt5.{h,cpp}` mirrors the Qt6 adapter on `EmbedHost`: a `QWidget`
+  without `Q_OBJECT`/signals, `QImage::Format_RGBA8888` (byte-ordered, **not**
+  premultiplied — a `widget->grab()` pixel check proves green=200, alpha=255),
+  damage-limited present by copy, resize/DPI, mouse/wheel/key/focus through
+  `cx::keyAscii`/`keyFromAscii`, `QInputMethodEvent` → `Composition*` with the
+  `Cursor` attribute as `textCaret`, and `inputMethodQuery` from `setImeState()`.
+  The real finding is packaging: Qt5 and Qt6 cannot share a process (the same C++
+  symbols differ only in ELF version, and unversioned references resolve to
+  whichever library loaded first — a probe SIGSEGVs in `QString::arg`), so Qt5
+  links only into a separate `test-qt5` program (`build.py` keeps its flags
+  private, `dev/build.sh` runs both) while the main suite compiles `qt5_ut.cpp`
+  against inert stubs for the toolkit-free map tests. Gate: 21 `test-qt5` tests
+  (9 map + 8 real-event adapter + 4 IME) plus the map tests in the main suite;
+  red before (a disabled adapter gives `OK: 9, ERR: 12`); apps still carry no Qt
+  in `DT_NEEDED` (`ldd`). Counts: 523 native, 463 windows, accept green. Not
+  covered: a real Qt5 platform plugin (everything is `QT_QPA_PLATFORM=offscreen`),
+  a system clipboard backend, preedit attributes, and live HiDPI.
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -333,15 +352,6 @@ what the gate proves — the historical detail lives in the commit.
 the toolchain. macOS windowing goes through unchanged `SDL3Host`; document the
 `SDL_WINDOW_METAL` vs `SDL_WINDOW_OPENGL` choice. Done when the suite runs on
 macOS and `todo` opens a window there.
-
-**B2 — Qt5 adapter**
-Qt 5.15.15 dev packages are installed (`pkg-config Qt5Widgets`), so a Qt5
-`QWidget` adapter on `EmbedHost` is a gate, not new code: no `Q_OBJECT`,
-`QImage::Format_RGBA8888`, compiled only when pkg-config finds Qt5, mirrored off
-the Qt6 adapter and its tests. Done when it compiles, passes the embed tests and
-is skipped honestly elsewhere.
-The native-MSVC build path is dropped: stdwin has no MSVC support at all (no
-`_MSC_VER` branches, clang-only), so the Windows gate stays nix mingw-clang 23.
 
 **B4 — Shaped-glyph ink**
 `rasterize()` loads the glyph for `Glyph::codepoint`, so Arabic joining forms and
