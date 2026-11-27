@@ -42,6 +42,13 @@ namespace cx {
     // shortcuts are not text. Key codes still produce ASCII; arbitrary UTF-8
     // arrives through setValue(), a paste or the IME composition events (which
     // commit at the caret).
+    // `Disabled` is the View-level state source (see view.h) and this brick
+    // gives it meaning: a disabled field is not a Tab stop (View::canFocus()
+    // consults a11yEnabled()), ignores typing, IME composition and accessible
+    // writes, asks for the arrow cursor instead of the text cursor, and paints
+    // muted with no caret. It stays in the tree, keeps its value and its place,
+    // and the a11y snapshot reports enabled=false — a reader can still announce
+    // it. Disabling a focused field blurs it.
     class String: public View {
     public:
         static constexpr u32 valueCapacity = 64;

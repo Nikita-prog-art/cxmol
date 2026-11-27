@@ -256,7 +256,10 @@ namespace cx {
     }
 
     Cursor String::cursor() const {
-        return Cursor::Text;
+        // A disabled field is not an editing surface, so it does not advertise
+        // the text cursor (ViewRoot::cursor() walks the hover chain and shows
+        // the first non-Arrow cursor, so the arrow is what the host gets).
+        return Disabled() ? Cursor::Arrow : Cursor::Text;
     }
 
     bool String::hoveredNow() const noexcept {
@@ -335,6 +338,12 @@ namespace cx {
     }
 
     bool String::onEvent(Event const& event) {
+        if (Disabled()) {
+            // A disabled field never consumes IME composition: the event falls
+            // through to the ancestors, like every other input path here.
+            return false;
+        }
+
         switch (event.type) {
             case EventType::CompositionStart:
             case EventType::CompositionUpdate:
@@ -355,6 +364,12 @@ namespace cx {
     }
 
     bool String::onKeyDown(Event const& event) {
+        if (Disabled()) {
+            // Not editable and not a key sink: returning false lets the key
+            // bubble (a disabled field is not focused either, see View::canFocus).
+            return false;
+        }
+
         switch (event.key) {
             case Key::Escape:
                 blur();
@@ -551,10 +566,12 @@ namespace cx {
         const Theme& theme = bricksTheme();
         const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
         const Rect box = bounds();
-        const bool ring = focused();
+        const bool down = Disabled();
+        const bool ring = focused() && !down;
         const f32 ringWidth = ring ? theme.focusRingWidth : 0.0f;
-        const bool hot = hoveredNow() && !ring;
-        const Color surface = hot ? blend(theme.surface, theme.text, 0.06f) : theme.surface;
+        const bool hot = hoveredNow() && !ring && !down;
+        const Color base = down ? blend(theme.surface, theme.pageBackground, 0.5f) : theme.surface;
+        const Color surface = hot ? blend(base, theme.text, 0.06f) : base;
 
         if (ring) {
             out.round(box, theme.radius + ringWidth, theme.focusRing);
@@ -568,7 +585,7 @@ namespace cx {
 
         const cx::StringView shown = composing_ ? cx::StringView(composition_, compositionLength_) : Value();
         const cx::StringView display = shown.empty() ? Hint() : shown;
-        const bool muted = shown.empty();
+        const bool muted = shown.empty() || down;
 
         // Paragraph alignment follows the base direction: an RTL value starts at
         // the inner right edge, an LTR or neutral value at the left edge exactly
@@ -633,6 +650,12 @@ namespace cx {
     }
 
     bool String::a11ySetValue(stl::StringView text) {
+        if (Disabled()) {
+            // No editable action on a disabled field, whichever path asks
+            // (AT-SPI EditableText.SetTextContents or UIA IValueProvider).
+            return false;
+        }
+
         // Goes through setValue(), the same property write typing uses, so the
         // accessible write costs one frame and never bypasses view state.
         const bool same = Value() == text;

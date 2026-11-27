@@ -1719,7 +1719,11 @@ namespace cx {
                 return;
             }
 
-            if (index != 0 || !hasAction) {
+            // A disabled node exposes the Action interface (the role has one)
+            // but must not perform the action: reply false instead of queueing
+            // work that enqueueAction() would silently drop, so the client can
+            // tell the invocation was refused.
+            if (index != 0 || !hasAction || !actionable(node)) {
                 sendBool(connection, call, false);
                 return;
             }
@@ -1974,8 +1978,9 @@ namespace cx {
             // Empty means "no peer-to-peer bus, keep using the accessibility
             // bus". Returning a bus address here would make libatspi open it as
             // a P2P connection: that connection never sends Hello, so the daemon
-            // drops its calls (sender=:not.active.yet). See docs/BACKLOG.md B21.
-            sendString(connection, call, "");
+            // drops its calls (sender=:not.active.yet). The decision is a named
+            // constant so a unit test pins it; see docs/BACKLOG.md B21.
+            sendString(connection, call, atspiApplicationBusAddress);
             return;
         }
 

@@ -15,8 +15,12 @@ namespace cx {
     // test landed on it (or on a descendant), so the button never needs to
     // re-check the point against `bounds()` — that check would be wrong inside
     // a scrolled ancestor, where bounds() is in the parent's coordinate space.
-    // Space and Enter activate the focused button. A disabled button ignores
-    // every input path but keeps its place (and its focus ring) in the tree.
+    // Space and Enter activate the focused button.
+    //
+    // `Disabled` is the View-level state source (see view.h), not a Button
+    // property: a disabled button ignores every input path, is not focusable,
+    // blurs when it is disabled while focused, and reports a11yEnabled() false,
+    // yet keeps its place in the tree and in the a11y snapshot.
     //
     // Every activation calls `invokeClick()` exactly once and invalidates once;
     // the invalidate merges with whatever the action itself invalidates, so one
@@ -34,13 +38,11 @@ namespace cx {
         }
 
         CX_PROP_TEXT(Label)
-        CX_PROP(bool, Disabled)
         CX_PROP_ACTION(Click)
 
         char const* viewKind() const noexcept override;
         void dumpProps(stl::Buffer& out) const override;
         void a11yName(stl::Buffer& out) const override;
-        bool a11yEnabled() const noexcept override;
 
         Cursor cursor() const override;
         bool onEvent(Event const& event) override;

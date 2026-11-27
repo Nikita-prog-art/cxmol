@@ -135,6 +135,38 @@ STD_TEST_SUITE(A11yAtspi) {
         STD_INSIST((static_cast<u32>(disabled) & static_cast<u32>(cx::AtspiState::Sensitive)) == 0u);
         STD_INSIST((static_cast<u32>(disabled) & static_cast<u32>(cx::AtspiState::Focusable)) == 0u);
         STD_INSIST((static_cast<u32>(disabled) & static_cast<u32>(cx::AtspiState::Visible)) != 0u);
+
+        // A disabled text field is still an entry: it keeps EDITABLE, because
+        // that state describes the role, while the editable *action*
+        // (EditableText.SetTextContents) is gated on enabled by the provider.
+        // It loses ENABLED/SENSITIVE and FOCUSABLE like every disabled node.
+        const cx::AtspiState disabledField = cx::atspiStateOf(cx::A11yRole::TextField, false, false);
+
+        STD_INSIST((static_cast<u32>(disabledField) & static_cast<u32>(cx::AtspiState::Enabled)) == 0u);
+        STD_INSIST((static_cast<u32>(disabledField) & static_cast<u32>(cx::AtspiState::Sensitive)) == 0u);
+        STD_INSIST((static_cast<u32>(disabledField) & static_cast<u32>(cx::AtspiState::Focusable)) == 0u);
+        STD_INSIST((static_cast<u32>(disabledField) & static_cast<u32>(cx::AtspiState::Editable)) != 0u);
+        STD_INSIST((static_cast<u32>(disabledField) & static_cast<u32>(cx::AtspiState::SingleLine)) != 0u);
+        STD_INSIST((static_cast<u32>(disabledField) & static_cast<u32>(cx::AtspiState::Visible)) != 0u);
+
+        // A disabled list stays a visible list with its content, but it is not
+        // an enabled/sensitive scroll pane any more.
+        const cx::AtspiState disabledList = cx::atspiStateOf(cx::A11yRole::List, false, false);
+
+        STD_INSIST((static_cast<u32>(disabledList) & static_cast<u32>(cx::AtspiState::Enabled)) == 0u);
+        STD_INSIST((static_cast<u32>(disabledList) & static_cast<u32>(cx::AtspiState::Sensitive)) == 0u);
+        STD_INSIST((static_cast<u32>(disabledList) & static_cast<u32>(cx::AtspiState::Visible)) != 0u);
+    }
+
+    // Application.GetApplicationBusAddress is deliberately empty: a non-empty
+    // reply makes libatspi open the address as a peer-to-peer connection, that
+    // connection never sends Hello, and the accessibility daemon drops its calls
+    // (sender=:not.active.yet). The live gate drives the real method through
+    // libatspi; this pins the constant so a "helpful" address cannot slip back
+    // in, and the comment in atspi.h carries the reasoning.
+    STD_TEST(ApplicationBusAddressStaysEmpty) {
+        STD_INSIST(cx::atspiApplicationBusAddress != nullptr);
+        STD_INSIST(cx::atspiApplicationBusAddress[0] == '\0');
     }
 
     // The snapshot is the provider's only input: pre-order, names from the
