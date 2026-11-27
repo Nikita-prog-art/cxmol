@@ -323,6 +323,40 @@ what the gate proves — the historical detail lives in the commit.
   DirectWrite shapes level 0, so Windows `--text=dwrite` does not reorder mixed
   RTL.
 
+- **B27 — Vulkan 1.4+ path (dynamic rendering)**
+  `mol/vk` now has two recorders behind one seam: the **classic** path (render
+  pass + framebuffer + `vkQueueSubmit`, what a Vulkan 1.2 driver such as dzn
+  needs) and the **modern** path (1.3 core `dynamicRendering` + `synchronization2`
+  enabled through `VkPhysicalDeviceVulkan13Features` in the device-create pNext
+  chain, `vkCmdBeginRendering`/`vkCmdEndRendering` with a
+  `VkPipelineRenderingCreateInfo` colour format and no `VkRenderPass` or
+  `VkFramebuffer` at all, explicit `vkCmdPipelineBarrier2` transitions
+  (`UNDEFINED -> ATTACHMENT_OPTIMAL`, `ATTACHMENT_OPTIMAL -> TRANSFER_SRC_OPTIMAL`)
+  because dynamic rendering has no implicit ones, `vkQueueSubmit2`, and push
+  descriptors when the driver has them). The choice is by capability, not by
+  platform: `mol/vk/vk_path.{h,cpp}` picks modern when the device reports either
+  1.3 core dynamic rendering + sync2, or 1.2 with both KHR extensions, and
+  `CX_VK_PATH=classic|dynamic|auto` forces a path (`auto` is the default; a
+  forced-but-unsupported path is a named SKIP, never a silent fallback). Byte
+  identity between the two paths is the contract, not a tolerance: an in-suite
+  test, `todo --vk-identity` and a `--vk-dump` + `cmp` step in `dev/accept.sh`
+  and `dev/win.sh` all require `diff=0`. Measured: lavapipe 1.4.359 runs
+  `vk_path=dynamic` with `dynamicRendering,sync2,pushDescriptors` and
+  `0.718/0.0200` (scale 1.5: `0.622/0.0188`), the Windows Intel Iris Xe runs the
+  same path on 1.4.323 at `0.427/0.0041`, and both classic-vs-dynamic dumps are
+  identical (1,920,000 bytes). Gate line keeps its prefix and appends
+  `vk_path=`, `vk_api=`, `vk_features=`. Traps worth knowing: a promoted entry
+  point resolves on a 1.4 loader even when the feature is off, so the unused
+  spelling must be nulled or the call jumps to address 0;
+  `vkEnumerateDeviceExtensionProperties` returns `VK_INCOMPLETE` and treating only
+  `VK_SUCCESS` as success hides every extension; and the instance `apiVersion`
+  bounds what may legally be used. Counts: 565 native, 514 windows. Not covered:
+  no real Vulkan 1.2 device was available (the 1.2 -> classic branch is unit
+  tested with fake caps and force-tested as classic on 1.4 hardware), the
+  1.4-core push-descriptor spelling is implemented but not exercised because both
+  drivers advertise the KHR extension, and windowed Vulkan present/swapchain stays
+  out of scope.
+
 - **B2 — Qt5 embedding adapter**
   `mol/host/qt5.{h,cpp}` mirrors the Qt6 adapter on `EmbedHost`: a `QWidget`
   without `Q_OBJECT`/signals, `QImage::Format_RGBA8888` (byte-ordered, **not**
