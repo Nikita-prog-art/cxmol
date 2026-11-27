@@ -139,6 +139,27 @@ what the gate proves — the historical detail lives in the commit.
   and a non-blank buffer are the proof), Windows idle CPU is counters only,
   HiDPI > 1.0 and the live damage path are not exercised.
 
+- **B20 — AT-SPI cache**
+  `Cache.GetItems` returns one item per accessible object in the current
+  at-spi2-core signature `a((so)(so)(so)iiassusau)`, plus a `version` property and
+  the `/org/a11y/atspi/cache` introspection object; `AddAccessible`/`RemoveAccessible`
+  are emitted from the publish diff (identity is path + `View*`, a middle pre-order
+  shift sends remove then add, the first publish is a baseline). The cache is built
+  on the app thread inside `publish()` from the same snapshot, outside the snapshot
+  mutex; `GetItems` only serializes it under the lock, so a warmed libatspi walk
+  makes 0 provider calls against 23 per-property calls on 5 items. `stop()` clears
+  snapshot and cache. A parked virtualized row now sets `View::a11yIgnored()`, so a
+  deleted row leaves the accessible tree (its stale text was visible in
+  `todo --a11y`). Gate: a second libdbus client on the private bus compares every
+  item with per-property `GetRole/GetName/GetIndexInParent/ChildCount/Parent`,
+  parses both cache signals and checks the removed path is gone:
+  `cache_items=5 cache_after_add=9 cache_after_remove=5 cache_adds=4
+  cache_removes=4 cache_getitems=6 cache_builds=13 cache_walk_calls=0
+  cache_property_calls=23`; red before (empty `GetItems` -> exit 1). 8 new tests.
+  Not covered: `Cache.Ready`/version 2, incremental item updates (the cache is
+  rebuilt per publish, O(nodes) on the app thread), a 512-node `GetItems` bench,
+  and a middle-of-tree path shift beyond the unit test.
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -256,12 +277,6 @@ return false, and UIA has no range provider: only a whole value can be written.
 A screen reader can read and replace text, but not navigate inside it. Acceptance:
 insert/delete at a caret offset reach `String` in one frame and emit
 `TextChanged` spans.
-
-**B20 — AT-SPI cache**
-`Cache.GetItems` returns an empty array and no `Cache.AddAccessible`/
-`RemoveAccessible` is emitted, so clients fall back to per-property calls. A real
-cache also removes the per-call cost of a 512-node snapshot walk. Note the event
-form: we send `siiv(so)`, not `siiva{sv}` with a property dictionary.
 
 **B21 — State sources and coordinates**
 `enabled` has one source (`Button::Disabled()`); other bricks have no disabled
