@@ -2,6 +2,9 @@
 
 #include <mol/host/host.h>
 
+#include <std/lib/buffer.h>
+#include <std/str/view.h>
+
 namespace cx {
     namespace gl {
         class GlSurface;
@@ -46,9 +49,39 @@ namespace cx {
         // GlSurface whose framebuffer is the window; failures degrade to false
         // and the CPU present path keeps working. The surface is owned by the
         // host and lives until destruction.
+        //
+        // A real display requires HostConfig::gl: SDL only lets a window created
+        // with SDL_WINDOW_OPENGL take a GL context (the offscreen driver accepts
+        // any window, which is why the headless gates never saw this).
         bool enableGl() noexcept;
         gl::GlSurface* glSurface() noexcept;
         bool glReady() const noexcept;
+
+        // Shows the window normally. Created visible by default; kept as a
+        // symmetry point with Win32Host::show() for interactive apps.
+        void show() noexcept;
+
+        // Client area in physical pixels (SDL_GetWindowSizeInPixels). `size()`
+        // stays the logical window size; the two differ on a HiDPI display.
+        Size pixelSize() const noexcept;
+
+        // Current SDL video driver ("wayland", "x11", "offscreen", ...), or an
+        // empty view without a window. A live gate asserts this is not
+        // "offscreen" so a headless fallback cannot masquerade as a real window.
+        stl::StringView videoDriver() const noexcept;
+
+        // SwapBuffers for the host's window GL surface; counted by glSwapCount()
+        // so a gate can prove frames were really presented (and an idle window
+        // swapped nothing). A no-op without a GL surface.
+        u64 glSwapCount() const noexcept;
+
+        // Reads the current GL back buffer (default framebuffer 0) into `rgba`
+        // as a top-down RGBA8 image of exactly pixelSize(). glReadPixels returns
+        // bottom-up rows, so the rows are flipped in place; the caller owns the
+        // storage. Call after draw() and before swap(): the back buffer holds
+        // the frame only until the swap. False when GL is not enabled or the
+        // extent is empty. A gate helper, not the frame path.
+        bool readGlPixels(stl::Buffer& rgba) noexcept;
 
         // This backend has no partial blit path: forward to the full present.
         void present(Canvas const& canvas, Damage const& damage) override;

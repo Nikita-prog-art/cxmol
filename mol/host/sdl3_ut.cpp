@@ -36,6 +36,15 @@ STD_TEST_SUITE(HostSDL3) {
             STD_INSIST(!host.poll(event));
             STD_INSIST(!host.wait(cx::noWaitUs));
 
+            // The live-gate accessors stay inert with no SDL3: no window, no
+            // GL surface, no pixels and no driver name.
+            stl::Buffer rgba;
+
+            STD_INSIST(host.pixelSize().w == 0.0f && host.pixelSize().h == 0.0f);
+            STD_INSIST(host.videoDriver().empty());
+            STD_INSIST(host.glSwapCount() == 0ull);
+            STD_INSIST(!host.readGlPixels(rgba));
+
             u8 pixels[4] = {1, 2, 3, 4};
             cx::Canvas canvas{1, 1, 4, pixels};
 
