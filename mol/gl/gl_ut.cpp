@@ -79,6 +79,65 @@ namespace {
         // machine without it the GPU tests skip instead of failing the suite.
         STD_INSIST(fixture.init(128, 96));
     }
+
+    // ---- randomized property inputs --------------------------------------
+    //
+    // The same xorshift32 generator mol/layout's property tests use: bounded
+    // iteration counts, fixed seeds, inline expectations, no stored images.
+
+    struct Rng {
+        u32 state;
+
+        explicit Rng(u32 seed)
+            : state(seed) {
+        }
+
+        u32 next() noexcept {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+
+            return state;
+        }
+
+        u32 below(u32 n) noexcept {
+            return next() % n;
+        }
+
+        bool coin() noexcept {
+            return (next() & 1u) != 0u;
+        }
+    };
+
+    bool sameRect(cx::Rect a, cx::Rect b) {
+        return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+    }
+
+    // Integer-aligned rectangles: the CPU and GPU paths both fill whole pixels
+    // for those, so a test-side pixel model stays exact (no antialiasing).
+    cx::Rect randomRect(Rng& rng) {
+        const float x = static_cast<float>(-30 + static_cast<i32>(rng.below(171)));
+        const float y = static_cast<float>(-20 + static_cast<i32>(rng.below(141)));
+        const float w = static_cast<float>(1 + rng.below(60));
+        const float h = static_cast<float>(1 + rng.below(50));
+
+        return cx::Rect{x, y, w, h};
+    }
+
+    // Clips go past every edge, so fully off-canvas scissors are exercised too.
+    cx::Rect randomClip(Rng& rng) {
+        const float x = static_cast<float>(-60 + static_cast<i32>(rng.below(261)));
+        const float y = static_cast<float>(-50 + static_cast<i32>(rng.below(221)));
+        const float w = static_cast<float>(1 + rng.below(90));
+        const float h = static_cast<float>(1 + rng.below(80));
+
+        return cx::Rect{x, y, w, h};
+    }
+
+    u32 packColor(cx::Color color) {
+        return (static_cast<u32>(color.r) << 16) | (static_cast<u32>(color.g) << 8) | static_cast<u32>(color.b);
+    }
+
 }
 
 STD_TEST_SUITE(MolGl) {
@@ -269,6 +328,245 @@ STD_TEST(GlRendersIntoA4KSurface) {
 
     const cx::Color inside = fixture.at(150, 150);
     STD_INSIST(inside.r == 255 && inside.g == 128 && inside.b == 0);
+}
+STD_TEST(RandomBatchesFlushOnClipStateChangeAndSkipEmpty) {
+    Fixture fixture;
+    requireContext(fixture);
+
+    // Two commands in one clip state share a batch; an empty text command
+    // between them is not a batch of its own.
+    {
+        cx::DrawList list;
+        u8 empty[1] = {};
+        list.rect(cx::Rect{4.0f, 4.0f, 20.0f, 20.0f}, cx::rgb(255, 0, 0));
+        list.text(cx::Point{8.0f, 8.0f}, stl::StringView(empty, static_cast<size_t>(0)), cx::rgb(255, 255, 255));
+        list.rect(cx::Rect{40.0f, 4.0f, 20.0f, 20.0f}, cx::rgb(0, 255, 0));
+
+        fixture.renderer.draw(list);
+
+        STD_INSIST(fixture.renderer.drawCalls() == 1u);
+        STD_INSIST(fixture.renderer.vertexCount() == 8u);
+
+        // A clip change flushes: unclipped, clipped, unclipped = three batches.
+        list.clear();
+        list.rect(cx::Rect{0.0f, 0.0f, 20.0f, 20.0f}, cx::rgb(255, 0, 0));
+        list.clip(cx::Rect{10.0f, 10.0f, 40.0f, 40.0f});
+        list.rect(cx::Rect{0.0f, 0.0f, 20.0f, 20.0f}, cx::rgb(0, 255, 0));
+        list.unclip();
+        list.rect(cx::Rect{0.0f, 0.0f, 20.0f, 20.0f}, cx::rgb(0, 0, 255));
+
+        fixture.renderer.draw(list);
+
+        STD_INSIST(fixture.renderer.drawCalls() == 3u);
+        STD_INSIST(fixture.renderer.vertexCount() == 12u);
+    }
+
+    // Randomized: one draw call per non-empty clip-state run, every quad kept,
+    // and a run whose scissor misses the canvas draws nothing.
+    const u32 seeds[] = {5u, 61u, 808u};
+
+    for (u32 seed : seeds) {
+        Rng rng(seed);
+
+        for (u32 iteration = 0; iteration < 80u; ++iteration) {
+            cx::DrawList list;
+            u8 empty[1] = {};
+            u32 depth = 0;
+            const u32 ops = 1u + rng.below(12u);
+
+            for (u32 op = 0; op < ops; ++op) {
+                const u32 action = rng.below(10u);
+
+                if (action < 3u && depth < 3u) {
+                    list.clip(randomClip(rng));
+                    ++depth;
+                } else if (action == 3u && depth > 0u) {
+                    list.unclip();
+                    --depth;
+                } else if (action < 9u) {
+                    if (rng.coin()) {
+                        list.rect(randomRect(rng), cx::rgb(255, 0, 0));
+                    } else {
+                        const cx::Rect rect = randomRect(rng);
+                        list.round(rect, rng.coin() ? 0.0f : rect.h * 0.5f, cx::rgb(0, 255, 0));
+                    }
+                } else {
+                    list.text(cx::Point{4.0f, 4.0f}, stl::StringView(empty, static_cast<size_t>(0)), cx::rgb(255, 255, 255));
+                }
+            }
+
+            const cx::Rect full{0.0f, 0.0f, static_cast<float>(fixture.width), static_cast<float>(fixture.height)};
+
+            u32 expectedBatches = 0u;
+            u32 expectedDraws = 0u;
+            u32 geometryCommands = 0u;
+            bool open = false;
+            bool openClipped = false;
+            cx::Rect openClip{};
+            bool openHasGeometry = false;
+            bool openVisible = false;
+
+            for (size_t i = 0; i < list.commands().length(); ++i) {
+                const cx::DrawCommand& command = list.commands()[i];
+
+                if (command.kind == cx::DrawCommandKind::Clip || command.kind == cx::DrawCommandKind::Unclip) {
+                    continue;
+                }
+
+                // Only rects and rounds are recorded here (text is empty), so
+                // every remaining command produces exactly one quad.
+                const bool hasGeometry = command.kind == cx::DrawCommandKind::Rect || command.kind == cx::DrawCommandKind::Round;
+
+                if (hasGeometry) {
+                    ++geometryCommands;
+                }
+
+                const bool visible = !command.clipped || !cx::isEmpty(cx::intersect(command.clip, full));
+
+                if (!open || command.clipped != openClipped || (command.clipped && !sameRect(command.clip, openClip))) {
+                    if (open && openHasGeometry) {
+                        ++expectedBatches;
+
+                        if (openVisible) {
+                            ++expectedDraws;
+                        }
+                    }
+
+                    open = true;
+                    openClipped = command.clipped;
+                    openClip = command.clip;
+                    openHasGeometry = hasGeometry;
+                    openVisible = hasGeometry && visible;
+                } else if (hasGeometry) {
+                    openHasGeometry = true;
+                    openVisible = visible;
+                }
+            }
+
+            if (open && openHasGeometry) {
+                ++expectedBatches;
+
+                if (openVisible) {
+                    ++expectedDraws;
+                }
+            }
+
+            fixture.renderer.draw(list);
+
+            STD_INSIST(fixture.renderer.drawCalls() == expectedDraws);
+            STD_INSIST(fixture.renderer.vertexCount() == geometryCommands * 4u);
+            // No empty batch: a batch always holds at least one command.
+            STD_INSIST(expectedBatches <= geometryCommands);
+
+            // The same list twice is the same batch plan.
+            fixture.renderer.draw(list);
+
+            STD_INSIST(fixture.renderer.drawCalls() == expectedDraws);
+            STD_INSIST(fixture.renderer.vertexCount() == geometryCommands * 4u);
+        }
+    }
+}
+
+STD_TEST(RandomScissorAndCommandOrderMatchThePixelModel) {
+    Fixture fixture;
+    requireContext(fixture);
+
+    constexpr i32 canvasWidth = 128;
+    constexpr i32 canvasHeight = 96;
+    static u32 model[canvasWidth * canvasHeight];
+
+    const cx::Color palette[] = {
+        cx::rgb(255, 0, 0),
+        cx::rgb(0, 255, 0),
+        cx::rgb(0, 0, 255),
+        cx::rgb(255, 255, 0),
+        cx::rgb(0, 255, 255),
+        cx::rgb(255, 0, 255),
+        cx::rgb(128, 64, 32),
+    };
+
+    const u32 seeds[] = {11u, 2024u};
+
+    for (u32 seed : seeds) {
+        Rng rng(seed);
+
+        for (u32 iteration = 0; iteration < 60u; ++iteration) {
+            cx::DrawList list;
+            u8 empty[1] = {};
+            u32 depth = 0;
+            const u32 ops = 1u + rng.below(10u);
+
+            for (u32 op = 0; op < ops; ++op) {
+                const u32 action = rng.below(10u);
+
+                if (action < 3u && depth < 3u) {
+                    list.clip(randomClip(rng));
+                    ++depth;
+                } else if (action == 3u && depth > 0u) {
+                    list.unclip();
+                    --depth;
+                } else if (action < 9u) {
+                    list.rect(randomRect(rng), palette[rng.below(7u)]);
+                } else {
+                    list.text(cx::Point{4.0f, 4.0f}, stl::StringView(empty, static_cast<size_t>(0)), cx::rgb(255, 255, 255));
+                }
+            }
+
+            // Reference raster: paint the rects in list order into a canvas,
+            // honouring each command's recorded clip as a whole-pixel scissor.
+            for (i32 i = 0; i < canvasWidth * canvasHeight; ++i) {
+                model[i] = 0u;
+            }
+
+            for (size_t i = 0; i < list.commands().length(); ++i) {
+                const cx::DrawCommand& command = list.commands()[i];
+
+                if (command.kind != cx::DrawCommandKind::Rect) {
+                    continue;
+                }
+
+                const i32 x0 = static_cast<i32>(command.rect.x);
+                const i32 y0 = static_cast<i32>(command.rect.y);
+                const i32 x1 = static_cast<i32>(command.rect.right());
+                const i32 y1 = static_cast<i32>(command.rect.bottom());
+                const i32 clipX0 = static_cast<i32>(command.clip.x);
+                const i32 clipY0 = static_cast<i32>(command.clip.y);
+                const i32 clipX1 = static_cast<i32>(command.clip.right());
+                const i32 clipY1 = static_cast<i32>(command.clip.bottom());
+
+                for (i32 y = 0; y < canvasHeight; ++y) {
+                    if (y < y0 || y + 1 > y1) {
+                        continue;
+                    }
+
+                    if (command.clipped && (y < clipY0 || y + 1 > clipY1)) {
+                        continue;
+                    }
+
+                    for (i32 x = 0; x < canvasWidth; ++x) {
+                        if (x < x0 || x + 1 > x1) {
+                            continue;
+                        }
+
+                        if (command.clipped && (x < clipX0 || x + 1 > clipX1)) {
+                            continue;
+                        }
+
+                        model[y * canvasWidth + x] = packColor(command.color);
+                    }
+                }
+            }
+
+            fixture.clear(cx::rgb(0, 0, 0));
+            fixture.draw(list);
+
+            for (i32 y = 0; y < canvasHeight; ++y) {
+                for (i32 x = 0; x < canvasWidth; ++x) {
+                    STD_INSIST(packColor(fixture.at(x, y)) == model[y * canvasWidth + x]);
+                }
+            }
+        }
+    }
 }
 }
 #endif
