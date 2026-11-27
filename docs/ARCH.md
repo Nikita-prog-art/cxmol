@@ -345,15 +345,46 @@ Rules that hold across backends:
   pipeline (the same three modes: SDF fills/rounds, R8-glyph text, whole-pixel
   fill), the same damage-as-scissor contract, straight-alpha blending in the
   UNORM space GL uses (not sRGB, not premultiplied). `OffscreenTarget` — a
-  `VkImage` render pass + framebuffer + host-visible readback buffer — is the
-  target: `draw()` returns after the fence, so `pixel(x, y)` is a pointer read
-  with a top-left origin. Headless only: no swapchain, no window, no present.
-  The loader is opened at run time (`dlopen`/`LoadLibrary`), the headers are
-  optional (`__has_include`), and every failure names itself, so
+  `VkImage`, a host-visible readback buffer and `draw()` returning after the
+  fence, so `pixel(x, y)` is a pointer read with a top-left origin — is the
+  target. Headless only: no swapchain, no window, no present. The loader is
+  opened at run time (`dlopen`/`LoadLibrary`) and every failure names itself, so
   `todo --compare --vk` prints an honest SKIP instead of a fabricated pass.
   Shaders live in `mol/vk/shaders/*.{vert,frag}` and are compiled to an embedded
   SPIR-V blob at build time (`tools/embed_spv.py`); nothing generated is
   committed.
+- **Two Vulkan paths, chosen by what the device advertises, not by the platform**
+  (`mol/vk/vk_path`). *classic* is B11's recorder: `vkCreateRenderPass` +
+  `VkFramebuffer` + `vkQueueSubmit`, 1.0-era and therefore the only one the
+  Vulkan 1.2 device behind WSL interop (dzn) can run. *dynamic* is the modern
+  one: no render pass and no framebuffer at all — `vkCmdBeginRendering` /
+  `vkCmdEndRendering` with `VkRenderingAttachmentInfo` (the clear is the
+  attachment's `loadOp`), the pipeline carries a `VkPipelineRenderingCreateInfo`
+  with the colour format instead of a `renderPass`, the layout transitions are
+  explicit `vkCmdPipelineBarrier2` calls (`UNDEFINED`→`ATTACHMENT_OPTIMAL`
+  before recording, `ATTACHMENT_OPTIMAL`→`TRANSFER_SRC_OPTIMAL` after it —
+  dynamic rendering has no implicit transitions), the readback is submitted with
+  `vkQueueSubmit2`, and the glyph atlas is bound with push descriptors
+  (`VK_KHR_push_descriptor`, or the 1.4 core feature) when the device has them,
+  otherwise with an ordinary descriptor set. Viewport and scissor are dynamic
+  state (`VK_DYNAMIC_STATE_VIEWPORT/SCISSOR`) on both paths, so damage stays a
+  per-group `vkCmdSetScissor`. The path decision is `route::choose()`: `auto`
+  picks *dynamic* when the device has core 1.3 `dynamicRendering` +
+  `synchronization2`, or 1.2 with `VK_KHR_dynamic_rendering` +
+  `VK_KHR_synchronization2`; *classic* otherwise. `CX_VK_PATH=classic|dynamic|
+  auto` forces the choice per process for the gate, and a forced path the device
+  cannot run is an honest SKIP naming the reason, never a silent fallback. The
+  device is created once with the union of what both paths need (only features
+  the device actually reports), so one process can record either path — which is
+  what makes an identity test possible. **The two paths must read back
+  byte-identical pixels for the same scene**: `MolVk::VkClassicAndDynamic-
+  ProduceTheSameBytes` asserts it in-process, and `todo --vk-identity` plus the
+  `--vk-dump=` + `cmp` pair in `dev/accept.sh` assert it from the gate. A
+  difference is a bug, not a tolerance. The comparison line ends with
+  `vk_path=classic|dynamic vk_api=1.4.359
+  vk_features=dynamicRendering,sync2[,pushDescriptors]` (or
+  `renderPass,framebuffer` for the classic path), appended after the pre-B27
+  fields so every existing parser keeps reading the same prefix.
 - `GlSurface` is what a host lends the GL renderer: `makeCurrent` (`begin()`
   through the seam), `width/height`, `framebuffer()` (0 = window),
   `present(Rect)`, `swap()`. Implementations: EGL surfaceless + FBO (tests),
@@ -554,8 +585,8 @@ stdwin) and fails on the first red test.
 | Gate | Command | Proves |
 | --- | --- | --- |
 | native | `JOBS=8 ./dev/build.sh` | build + full suite, **557** tests, 0 ERR, plus `.build/tst/test-qt5` with the **21** Qt5 adapter tests when pkg-config finds Qt5Widgets (otherwise an honest SKIP line) |
-| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob and SPIR-V generators produce the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--text=pango --compare --script-scene [--scale]`, `--compare --vk` (and `--scale=1.5`) — same tolerances, honest SKIP line when no ICD is visible in-process, `--bench4k` (with the budget lines), `--gl-idle`; `dev/shot.sh --selftest`; AT-SPI line |
-| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **506** tests run natively in WSL (the Vulkan backend compiles to its headerless SKIP path there, so only the six GPU-free `VkModel` tests run), dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL; fails unless `sdl3: windows compiled=0 uia=win32-only` is still the honest B3 line |
+| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob and SPIR-V generators produce the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--text=pango --compare --script-scene [--scale]`, `--compare --vk` (and `--scale=1.5`) — same tolerances, honest SKIP line when no ICD is visible in-process, plus `CX_VK_PATH=classic|dynamic --compare --vk --vk-dump=` compared with `cmp` and `--vk-identity` (classic and modern readbacks byte-identical) whenever the device selects the modern path, `--bench4k` (with the budget lines), `--gl-idle`; `dev/shot.sh --selftest`; AT-SPI line |
+| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build with the platform-independent nixpkgs Vulkan headers, `test.exe` **506** tests run natively in WSL (the `mol/vk` suite included: the backend opens `vulkan-1.dll` at run time and runs on the vendor ICD, or reports SKIP), dwrite, `--compare`, `--compare --vk` plus `--vk-identity` (the classic and the modern readback must be byte-identical on the Windows driver too), `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL; fails unless `sdl3: windows compiled=0 uia=win32-only` is still the honest B3 line |
 | visual | `./dev/shot.sh <bmp> [x,y,w,h ...]` | the human visual check (B17): BMP → PNG plus one PNG per crop under `.tmp/`, with python3 `zlib`/`struct` only (no ImageMagick CLI, no netpbm, no PIL/ffmpeg — none of them is a project requirement); one `shot:` line per image with `pixels`, `differing`, `nonblank_share` and `colors`. Exits non-zero on a missing, unreadable, truncated, empty or flat BMP, and `--selftest` (run by `accept.sh`) asserts exactly those failures |
 | live | `./dev/live.sh` | one interactive session per platform on a real display: a visible Wayland SDL3 window through `GlRenderer` (frames, swaps, non-blank GL back buffer, BMP→PNG under `.tmp/`) plus idle CPU sampled from `/proc/<pid>/stat` (1 s settle, then 3 s; 0.00 % on WSLg/llvmpipe), and Win32+GL through WSL interop in the Console session (`--win32-idle --gl` counters, back-buffer `--win32-shot --gl` BMP→PNG); honestly SKIPs without a Wayland socket or interop |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener, plus a raw libdbus `Cache.GetItems`/`AddAccessible`/`RemoveAccessible` probe before/after a todo row add and delete |
@@ -577,7 +608,7 @@ shell has no hard-coded 16 600 and no llvmpipe special case.
 | 4K, hardware GL | 16 600 µs | `GL_RENDERER`/`GL_VENDOR` names no software rasterizer |
 | 4K, software GL | 25 000 µs | `GL_RENDERER`/`GL_VENDOR` contains `llvmpipe`, `softpipe` or `software` (ASCII case-insensitive) |
 | CPU vs GL pixels | `mean_abs_diff ≤ 4/255`, `diff_fraction(>32) ≤ 3 %` | at unit scale and at `--compare --scale=1.25/1.5/2.0` |
-| CPU vs Vulkan pixels | the same tolerance | the comparison body is shared: at 800×600 on lavapipe `mean_abs_diff=0.717`, `diff_fraction=0.0200` (GL: 0.723 / 0.0200), and `0.620 / 0.0187` at scale 1.5 (GL: 0.552 / 0.0167) |
+| CPU vs Vulkan pixels | the same tolerance | the comparison body is shared: at 800×600 on lavapipe `mean_abs_diff=0.717`, `diff_fraction=0.0200` (GL: 0.723 / 0.0200), and `0.620 / 0.0187` at scale 1.5 (GL: 0.552 / 0.0167); the classic and the modern path agree with each other byte for byte (`diff=0`) |
 
 The limit follows the renderer that actually answered, not the platform: the same
 `todo --bench4k` picks 25 000 µs under llvmpipe on WSLg and under a software
@@ -769,10 +800,54 @@ Environment facts and failure modes worth knowing before touching this code:
   hand-written `{"ICD": {"api_version": …, "library_path": …}}` JSON works.
 - **dzn is Vulkan 1.2, not 1.3.** Core `vkCmdBeginRendering` (dynamic rendering)
   therefore does not exist on the GPU WSL interop exposes, even though lavapipe
-  reports 1.4 and its presence makes the 1.3 path look safe. The backend uses a
-  classic render pass + framebuffer, which is 1.0-era and runs on both; the
-  render pass also does the layout transition into `TRANSFER_SRC_OPTIMAL`, so the
-  readback copy needs no barrier of its own.
+  reports 1.4 and the Windows Intel driver reports 1.4 — which is exactly why
+  the path is chosen from `VkPhysicalDeviceProperties::apiVersion` and the
+  feature bits, not from the platform or from "it works here". dzn keeps the
+  classic render pass + framebuffer, which is 1.0-era and runs everywhere; that
+  render pass also does the layout transition into `TRANSFER_SRC_OPTIMAL`, so
+  its readback copy needs no barrier of its own (the modern path states the same
+  transition explicitly).
+- **Dynamic rendering has no implicit layout transitions.** A render pass does
+  them (`initialLayout`/`finalLayout`, subpass dependencies); with
+  `vkCmdBeginRendering` the image is wherever the last barrier left it. The
+  modern path therefore records `vkCmdPipelineBarrier2` itself: `UNDEFINED`→
+  `ATTACHMENT_OPTIMAL` before the pass (the attachment's `loadOp = CLEAR` does
+  the clear) and `ATTACHMENT_OPTIMAL`→`TRANSFER_SRC_OPTIMAL` with a
+  colour-write→transfer-read dependency after it. Forgetting the second one
+  reads a stale image, forgetting the first renders into an undefined layout —
+  both show up as a classic-vs-modern byte diff, which is why the gate compares
+  bytes and not mean error.
+- **A promoted Vulkan entry point resolves on a 1.4 loader even when the device
+  is not allowed to call it.** `vkGetInstanceProcAddr(instance,
+  "vkCmdPushDescriptorSetKHR")` returns a non-null trampoline on every 1.4
+  loader; the trampoline jumps through the device dispatch slot, which is null
+  unless `VK_KHR_push_descriptor` (or the 1.4 core `pushDescriptor` feature) is
+  enabled — the crash is a jump to address 0, not a clean error. Resolve the
+  spelling that matches what the device-create call actually enabled, and null
+  the other one. The same trap exists for any promoted function.
+- **`vkEnumerateDeviceExtensionProperties` answers `VK_INCOMPLETE`** when the
+  device has more extensions than the caller's array. Treating only
+  `VK_SUCCESS` as success makes every extension look absent (lavapipe reports
+  185; a 64-entry window returns `VK_INCOMPLETE`). Accept it, and treat an
+  extension outside the window as absent — the caller then falls back.
+- **`VkPhysicalDeviceVulkan13Features` has to be in the device-create `pNext`
+  chain**, with `dynamicRendering` and `synchronization2` set to `VK_TRUE`, or
+  the core commands are invalid usage even though they resolve. Query it with
+  `vkGetPhysicalDeviceFeatures2` first and enable only what it reports; a 1.2
+  device takes `VkPhysicalDeviceDynamicRenderingFeaturesKHR` +
+  `VkPhysicalDeviceSynchronization2FeaturesKHR` instead, and only when the two
+  extensions are advertised (a feature struct whose extension is unsupported is
+  invalid usage). The 1.4 struct must not be chained to a 1.3 device.
+- **The instance's `apiVersion` bounds what the application may use.** Requesting
+  1.1 at `vkCreateInstance` and then calling `vkCmdBeginRendering` is invalid
+  even on a 1.4 device, so the instance now asks for the newest version both the
+  loader and the headers know. The *device* stays what the ICD reports (dzn:
+  1.2), and that is what the path decision reads.
+- **A Vulkan SDK older than 1.3 compiles `mol/vk` out.** The modern path's
+  structures are the only source of truth for their layout, so the module
+  requires the 1.3 headers (`CX_VK_COMPILED_IN` checks `VK_VERSION_1_3`) and
+  otherwise reports the same honest SKIP as a host with no headers at all —
+  a hand-declared 1.3 copy would be the ABI bug this file exists to avoid.
 - **lavapipe works in-process with no display.** `VK_ICD_FILENAMES=<lvp_icd.json>`
   (or the default ICD list) gives "llvmpipe (LLVM 19.1.7, 256 bits)" headless, so
   the Vulkan half of the gate is runnable everywhere; the default list also loads
