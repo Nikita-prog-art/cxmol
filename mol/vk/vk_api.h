@@ -1,5 +1,7 @@
 #pragma once
 
+#include <mol/vk/vk_path.h>
+
 #include <std/sys/types.h>
 
 // Minimal Vulkan surface for the B11 renderer, on the same terms as mol/gl:
@@ -13,11 +15,22 @@
 // linking libvulkan: every entry point is resolved through the loader, so a host
 // with the headers and no ICD still runs, it just gets no device.
 #if __has_include(<vulkan/vulkan_core.h>)
-    #define CX_VK_COMPILED_IN 1
+    #define CX_VK_HEADERS 1
     #ifndef VK_NO_PROTOTYPES
         #define VK_NO_PROTOTYPES 1
     #endif
     #include <vulkan/vulkan_core.h>
+#else
+    #define CX_VK_HEADERS 0
+#endif
+
+// The backend needs the Vulkan 1.3 headers: dynamic rendering and
+// synchronization2 are the modern path's structures, and a hand-declared copy
+// of them would be the exact ABI bug this module refuses to risk. An SDK older
+// than 1.3 therefore compiles the module out, like a host with no headers at
+// all — the renderer reports SKIP instead of failing to build.
+#if CX_VK_HEADERS && defined(VK_VERSION_1_3)
+    #define CX_VK_COMPILED_IN 1
 #else
     #define CX_VK_COMPILED_IN 0
 #endif
@@ -43,6 +56,8 @@ namespace cx::vk {
         PFN_vkGetPhysicalDeviceProperties GetPhysicalDeviceProperties = nullptr;
         PFN_vkGetPhysicalDeviceQueueFamilyProperties GetPhysicalDeviceQueueFamilyProperties = nullptr;
         PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties = nullptr;
+        PFN_vkEnumerateDeviceExtensionProperties EnumerateDeviceExtensionProperties = nullptr;
+        PFN_vkGetPhysicalDeviceFeatures2 GetPhysicalDeviceFeatures2 = nullptr;
         PFN_vkCreateDevice CreateDevice = nullptr;
         PFN_vkGetDeviceQueue GetDeviceQueue = nullptr;
         PFN_vkDestroyDevice DestroyDevice = nullptr;
@@ -111,6 +126,24 @@ namespace cx::vk {
         PFN_vkCmdDraw CmdDraw = nullptr;
         PFN_vkCmdClearColorImage CmdClearColorImage = nullptr;
 
+        // The modern path (Vulkan 1.3 core, or 1.2 with the two KHR
+        // extensions). Resolved like everything else: a device without them
+        // leaves these null, `supports(Dynamic, …)` says so and the target
+        // records the classic path instead.
+        PFN_vkCmdBeginRendering CmdBeginRendering = nullptr;
+        PFN_vkCmdEndRendering CmdEndRendering = nullptr;
+        PFN_vkCmdPipelineBarrier2 CmdPipelineBarrier2 = nullptr;
+        PFN_vkQueueSubmit2 QueueSubmit2 = nullptr;
+        // Push descriptors: the KHR extension or the 1.4 core spelling; both
+        // are recorded through `pushDescriptorSet()`, which picks whichever
+        // one this device provides.
+    #ifdef VK_KHR_push_descriptor
+        PFN_vkCmdPushDescriptorSetKHR CmdPushDescriptorSetKHR = nullptr;
+    #endif
+    #if defined(VK_VERSION_1_4)
+        PFN_vkCmdPushDescriptorSet CmdPushDescriptorSet = nullptr;
+    #endif
+
         PFN_vkCreateFence CreateFence = nullptr;
         PFN_vkDestroyFence DestroyFence = nullptr;
         PFN_vkResetFences ResetFences = nullptr;
@@ -119,6 +152,21 @@ namespace cx::vk {
         PFN_vkQueueWaitIdle QueueWaitIdle = nullptr;
 
         bool valid() const noexcept;
+
+        // True when every entry point `path` needs is resolved (and, for the
+        // modern path, a push-descriptor entry point when the renderer will use
+        // one). This is the runtime half of the table the unit tests feed fake
+        // pointers to.
+        bool supports(route::Path path, bool pushDescriptors) const noexcept;
+
+        // The Vulkan name of the first entry point `path` still lacks, or
+        // nullptr when the path is recordable. `supports()` is this == nullptr;
+        // the target uses the name for its SKIP reason.
+        char const* missingEntrypoint(route::Path path, bool pushDescriptors) const noexcept;
+
+        // Records a push-descriptor write through the KHR or the core spelling;
+        // no-op when neither is resolved.
+        void pushDescriptorSet(VkCommandBuffer commands, VkPipelineLayout layout, u32 firstSet, u32 writeCount, VkWriteDescriptorSet const* writes) const noexcept;
 
         // Resolves every pointer through `getInstanceProcAddr`; false when one is
         // missing (the renderer then stays inert instead of calling null).
@@ -142,6 +190,9 @@ namespace cx::vk {
         u32 queueFamily = 0;
         u32 apiVersion = 0;
         char name[256] = {};
+        // What the device advertises for the path decision: core 1.3 features,
+        // the two KHR extensions, push descriptors.
+        route::Caps caps;
     };
 
     // Never null on a host with a usable Vulkan 1.3 device; null otherwise, with
@@ -150,6 +201,28 @@ namespace cx::vk {
 
     // True when a device exists (and has been created).
     bool available() noexcept;
+
+    // What the device advertises for the path decision. Zeroed when there is no
+    // device, which `route::supported()` reads as "no path".
+    route::Caps deviceCaps() noexcept;
+
+    // The path a target should record with: `CX_VK_PATH` when set, the
+    // caps-based auto otherwise. Path::None means no path can run, and
+    // `unavailableReason()` names why — a typo in the variable or a forced
+    // modern path on a 1.2 device is reported, never silently swapped.
+    route::Path resolvePath() noexcept;
+
+    // The caps-based choice for an explicit request; `Auto` is the same
+    // decision without reading the environment. `None` when the request cannot
+    // run on this device.
+    route::Path resolvePath(route::Request request) noexcept;
+
+    // "1.4.359" from the device's own API version; "" when there is no device.
+    char const* apiVersionText() noexcept;
+
+    // "dynamicRendering,sync2[,pushDescriptors]" or
+    // "renderPass,framebuffer": what the selected path uses, for the gate line.
+    char const* featureText(route::Path path) noexcept;
 
     // Picks the memory type index satisfying `properties` from a
     // VkMemoryRequirements bitmask; VK_MAX_MEMORY_TYPES when none matches.

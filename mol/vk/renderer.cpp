@@ -111,6 +111,15 @@ namespace cx::vk {
         VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
         VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
         VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+        // The path this renderer records with, taken from its target: it is the
+        // target that owns the image, the transitions and the submit.
+        route::Path path = route::Path::Classic;
+        // True on the modern path when the device has push descriptors: the
+        // atlas is then bound through the command buffer instead of a
+        // descriptor set that never changes.
+        bool pushDescriptors = false;
+        VkDescriptorImageInfo atlasDescriptor{};
+        VkWriteDescriptorSet descriptorWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
 
         VkImage atlas = VK_NULL_HANDLE;
         VkDeviceMemory atlasMemory = VK_NULL_HANDLE;
@@ -214,8 +223,15 @@ namespace cx::vk {
             return fail(unavailableReason());
         }
         impl_->target = &target;
+        impl_->path = target.path();
         Api& table = api();
         const VkDevice device = shared->device;
+        // Push descriptors are the modern path's way of binding the atlas: an
+        // immutable descriptor written into the command buffer, so there is no
+        // pool and no set to allocate. Without the extension (or on the classic
+        // path, which keeps its 1.0-era descriptor set) the renderer falls back
+        // to the ordinary set below.
+        impl_->pushDescriptors = impl_->path == route::Path::Dynamic && shared->caps.pushDescriptors && table.supports(route::Path::Dynamic, true);
 
         VkShaderModuleCreateInfo vertexInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         vertexInfo.codeSize = static_cast<size_t>(spv::sceneVertexWordCount) * sizeof(u32);
@@ -297,39 +313,45 @@ namespace cx::vk {
         VkDescriptorSetLayoutCreateInfo setLayoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         setLayoutInfo.bindingCount = 1;
         setLayoutInfo.pBindings = &binding;
+        if (impl_->pushDescriptors) {
+            setLayoutInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+        }
         if (!succeed(table.CreateDescriptorSetLayout(device, &setLayoutInfo, nullptr, &impl_->setLayout), "vkCreateDescriptorSetLayout")) {
             return fail(unavailableReason());
         }
 
-        VkDescriptorPoolSize poolSize{};
-        poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        poolSize.descriptorCount = 1;
-        VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        poolInfo.maxSets = 1;
-        poolInfo.poolSizeCount = 1;
-        poolInfo.pPoolSizes = &poolSize;
-        if (!succeed(table.CreateDescriptorPool(device, &poolInfo, nullptr, &impl_->descriptorPool), "vkCreateDescriptorPool")) {
-            return fail(unavailableReason());
-        }
-        VkDescriptorSetAllocateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        setInfo.descriptorPool = impl_->descriptorPool;
-        setInfo.descriptorSetCount = 1;
-        setInfo.pSetLayouts = &impl_->setLayout;
-        if (!succeed(table.AllocateDescriptorSets(device, &setInfo, &impl_->descriptorSet), "vkAllocateDescriptorSets")) {
-            return fail(unavailableReason());
-        }
+        impl_->atlasDescriptor.sampler = impl_->sampler;
+        impl_->atlasDescriptor.imageView = impl_->atlasView;
+        impl_->atlasDescriptor.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        impl_->descriptorWrite.dstSet = VK_NULL_HANDLE;
+        impl_->descriptorWrite.dstBinding = 0;
+        impl_->descriptorWrite.descriptorCount = 1;
+        impl_->descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        impl_->descriptorWrite.pImageInfo = &impl_->atlasDescriptor;
 
-        VkDescriptorImageInfo imageInfo{};
-        imageInfo.sampler = impl_->sampler;
-        imageInfo.imageView = impl_->atlasView;
-        imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstSet = impl_->descriptorSet;
-        write.dstBinding = 0;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        write.pImageInfo = &imageInfo;
-        table.UpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        if (!impl_->pushDescriptors) {
+            VkDescriptorPoolSize poolSize{};
+            poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            poolSize.descriptorCount = 1;
+            VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            poolInfo.maxSets = 1;
+            poolInfo.poolSizeCount = 1;
+            poolInfo.pPoolSizes = &poolSize;
+            if (!succeed(table.CreateDescriptorPool(device, &poolInfo, nullptr, &impl_->descriptorPool), "vkCreateDescriptorPool")) {
+                return fail(unavailableReason());
+            }
+            VkDescriptorSetAllocateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            setInfo.descriptorPool = impl_->descriptorPool;
+            setInfo.descriptorSetCount = 1;
+            setInfo.pSetLayouts = &impl_->setLayout;
+            if (!succeed(table.AllocateDescriptorSets(device, &setInfo, &impl_->descriptorSet), "vkAllocateDescriptorSets")) {
+                return fail(unavailableReason());
+            }
+
+            VkWriteDescriptorSet write = impl_->descriptorWrite;
+            write.dstSet = impl_->descriptorSet;
+            table.UpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        }
 
         VkPushConstantRange pushRange{};
         pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
@@ -422,7 +444,20 @@ namespace cx::vk {
         pipelineInfo.pColorBlendState = &blend;
         pipelineInfo.pDynamicState = &dynamic;
         pipelineInfo.layout = impl_->layout;
-        pipelineInfo.renderPass = target.renderPass();
+        // A render pass pipeline against a render pass; on the modern path the
+        // same pipeline declares the attachment format instead, and the
+        // renderPass member stays null.
+        VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, nullptr};
+        // The format has to outlive the create call: pColorAttachmentFormats is
+        // read by the driver, not copied by this scope.
+        const VkFormat colorFormat = target.colorFormat();
+        if (impl_->path == route::Path::Dynamic) {
+            rendering.colorAttachmentCount = 1;
+            rendering.pColorAttachmentFormats = &colorFormat;
+            pipelineInfo.pNext = &rendering;
+        } else {
+            pipelineInfo.renderPass = target.renderPass();
+        }
         pipelineInfo.subpass = 0;
         if (!succeed(table.CreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &impl_->pipeline), "vkCreateGraphicsPipelines")) {
             return fail(unavailableReason());
@@ -621,7 +656,14 @@ namespace cx::vk {
             // Host writes to a coherent buffer, then queue submit: the submit is the
             // host/device synchronisation point for this pattern (no barrier).
             table.CmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->pipeline);
-            table.CmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout, 0, 1, &impl_->descriptorSet, 0, nullptr);
+            if (impl_->pushDescriptors) {
+                // One immutable write per frame: the atlas never changes its
+                // sampler, view or layout, so the push carries the same bytes a
+                // bound set would.
+                table.pushDescriptorSet(commands, impl_->layout, 0, 1, &impl_->descriptorWrite);
+            } else {
+                table.CmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout, 0, 1, &impl_->descriptorSet, 0, nullptr);
+            }
             const VkDeviceSize vertexOffset = 0;
             table.CmdBindVertexBuffers(commands, 0, 1, &impl_->vertices.buffer, &vertexOffset);
             table.CmdBindIndexBuffer(commands, impl_->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
@@ -719,6 +761,10 @@ namespace cx::vk {
 
     char const* VkRenderer::backendName() const noexcept {
         return "vk";
+    }
+
+    route::Path VkRenderer::path() const noexcept {
+        return impl_->path;
     }
 
     char const* VkRenderer::deviceName() const noexcept {
