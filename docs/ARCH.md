@@ -41,7 +41,7 @@ reach into a host or renderer implementation.
         (CPU RGBA8)                 (GL 3.3 / GLES3)
              └────────────┬────────────┘
                      mol/host   (Host iface, headless, SDL3, Win32, Embed,
-                          │      Qt6, GTK4; UIA lives here too)
+                          │      Qt5, Qt6, GTK4; UIA lives here too)
              ┌────────────┴─────────────┐
         mol/mem, mol/action, mol/frame, mol/text, mol/time
 ```
@@ -64,7 +64,7 @@ everything else may depend on them, they depend on nothing in-tree.
 | `mol/text/dwrite` | Windows shaping | `DirectWriteTextBackend`: `IDWriteTextAnalyzer`, grayscale-AA A8 masks, in-memory font file |
 | `mol/host` | window/event/present seam | `Host` (`poll`, `wait`, `present`, `present(Canvas, Damage)`, size, dpi, GL hooks), `HeadlessHost`, `SDL3Host`, `Win32Host` (+`Win32UiaProvider`, `Win32WindowGlSurface`, GDI capture) |
 | `mol/host/embed` | platform-free embedding | `EmbedHost`: caller-owned canvas, thread-safe event queue, damage present |
-| `mol/host/qt6`, `mol/host/gtk4` | widget adapters | `Qt6Surface`/`Qt6Embed`, `Gtk4Surface`/`Gtk4Embed`; compiled only when pkg-config finds the toolkit |
+| `mol/host/qt6`, `mol/host/qt5`, `mol/host/gtk4` | widget adapters | `Qt6Surface`/`Qt6Embed`, `Qt5Surface`/`Qt5Embed`, `Gtk4Surface`/`Gtk4Embed`; compiled only when pkg-config finds the toolkit (Qt5 has its own test binary) |
 | `mol/gl` | GPU renderer | self-contained loader (`gl::Api`), `GlSurface` seam, one-shader SDF + R8 text atlas, batches, scissor damage, `setContentScale` |
 | `mol/layout` | flexbox subset | `FlexStyle`/`FlexItem`, `flexMeasure`/`flexArrange`, `MeasureCache` keyed by (width, version) |
 | `mol/view` | the tree | `View` (children, bounds, `measure`/`arrange`/`paintTree`, `bind`, `invalidate`, focus/scroll/clip), `ViewRoot` (`handle`, `make<T>`, `frameNeeded`, `paint`, `takeDamage`, `drawnNodes`/`skippedNodes`, `focused`/`hovered`/`cursor`, `dumpViewTree`), a11y virtuals |
@@ -313,6 +313,7 @@ Rules that hold across backends:
 | `Win32Host` | `WM_SIZE`/`WM_DPICHANGED`/`WM_PAINT`/`WM_IME_*`, DPI from `GetDpiForWindow`, idle via `MsgWaitForMultipleObjectsEx`, DIB `BitBlt` present, WGL 3.3 core, GDI `captureClientArea`/`writeBmp`, UIA provider hooks (the only Windows host that answers `WM_GETOBJECT`), `CF_UNICODETEXT` clipboard backend |
 | `EmbedHost` | platform-free: caller canvas, thread-safe event queue (queued text is copied per slot), composition helpers for toolkit IME bridges, damage present; the shape Qt/GTK adapters sit on |
 | `Qt6Embed` | `QWidget` without `Q_OBJECT`/signals; `QImage::Format_RGBA8888` matches `Canvas`, so present is a copy; `QInputMethodEvent` → `Composition*` (Cursor attribute → `textCaret`, a QString index converted to bytes), `inputMethodQuery` from `setImeState()` |
+| `Qt5Embed` | same shape as `Qt6Embed` for Qt 5.15: `QWidget` without `Q_OBJECT`/signals, `QImage::Format_RGBA8888` (byte-ordered, **not** premultiplied) present by copy, `QMouseEvent::localPos()`/`QWheelEvent::position()`/`QFlags` differences hidden in `qt5.cpp`; `QInputMethodEvent` → `Composition*` and `inputMethodQuery` from `setImeState()`; compiled and linked only into `.build/tst/test-qt5` |
 | `Gtk4Embed` | `GtkDrawingArea` + five event controllers + one `GtkIMContext` (preedit/commit → `Composition*`, a character cursor converted to bytes, keys filtered through it); cairo `ARGB32` needs a premultiply + channel swap per damaged pixel |
 
 Rule for embedding and a11y: a provider thread **queues**, the app loop
@@ -448,7 +449,7 @@ stdwin) and fails on the first red test.
 
 | Gate | Command | Proves |
 | --- | --- | --- |
-| native | `JOBS=8 ./dev/build.sh` | build + full suite, **467** tests, 0 ERR |
+| native | `JOBS=8 ./dev/build.sh` | build + full suite, **476** tests, 0 ERR, plus `.build/tst/test-qt5` with the **21** Qt5 adapter tests when pkg-config finds Qt5Widgets (otherwise an honest SKIP line) |
 | acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--bench4k`, `--gl-idle`; AT-SPI line |
 | windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **415** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL; fails unless `sdl3: windows compiled=0 uia=win32-only` is still the honest B3 line |
 | live | `./dev/live.sh` | one interactive session per platform on a real display: a visible Wayland SDL3 window through `GlRenderer` (frames, swaps, non-blank GL back buffer, BMP→PNG under `.tmp/`) plus idle CPU sampled from `/proc/<pid>/stat` (1 s settle, then 3 s; 0.00 % on WSLg/llvmpipe), and Win32+GL through WSL interop in the Console session (`--win32-idle --gl` counters, back-buffer `--win32-shot --gl` BMP→PNG); honestly SKIPs without a Wayland socket or interop |
@@ -456,7 +457,7 @@ stdwin) and fails on the first red test.
 | uia-xproc | `./dev/uia.sh` | two Windows processes: `todo --uia-provider` (pid/HWND printed) and the external `uia_client.exe`; the client walks the tree (10 nodes) and must receive focus/name/value/enabled/structure/text events, with `provider_pid != client_pid` and a value write the provider applied |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
 | matrix | `./dev/matrix.sh` | the build/accept/win/atspi/codegen gates in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2. The live gate stays separate: it needs a real display and a quiet CPU sample. |
-| embed IME | `./.build/tst/test EmbedIme` | Qt `QInputMethodEvent` and the GTK IM bridge → `Composition*` → focused `String` (preview, preedit cursor, commit, cancel), exactly **1** frame per commit, `inputMethodQuery` from the published caret; the wheel/mouse/key fields B25 left ungated run in `HostQt6` |
+| embed IME | `./.build/tst/test EmbedIme` and `./.build/tst/test-qt5 EmbedIme` | Qt6/Qt5 `QInputMethodEvent` and the GTK IM bridge → `Composition*` → focused `String` (preview, preedit cursor, commit, cancel), exactly **1** frame per commit, `inputMethodQuery` from the published caret; the wheel/mouse/key fields B25 left ungated run in `HostQt6`/`HostQt5` |
 
 Budgets: CPU 1440p scroll p95 ≤ 4500 µs (p50 ≈ 2.5 ms); 4K p95 ≤ 16 600 µs
 per renderer, 25 000 µs for the software rasterizer (llvmpipe); CPU-vs-GL
@@ -560,6 +561,18 @@ Environment facts and failure modes worth knowing before touching this code:
   `dev/uia.sh` is the gate for that, and it ignores events whose sender pid is
   not the provider (the focus handler is desktop-wide: a human moving the mouse
   during a run is otherwise a false positive).
+- **Qt5 and Qt6 cannot share a process.** They export the same C++ symbol names
+  (differing only in ELF symbol versions, `Qt_5` vs `Qt_6`) and install the same
+  `<QtCore/...>` header names, so one binary with both binds half the undefined
+  references to the wrong ABI — a probe linking a Qt5 `QString` and a Qt6
+  `QString` segfaults in `QString::arg` (Qt6 inline called into libQt5Core).
+  `mol/host/qt5` and its `_ut` are therefore the only sources of the separate
+  `.build/tst/test-qt5` program, built with Qt5 flags only and run by
+  `dev/build.sh` after the main suite; the main suite compiles `qt5_ut.cpp`
+  against the stubs (map tests + the honest skip line). Qt5's `QFlags` has no
+  `toInt()` (Qt6 added it) and `QMouseEvent` spells the local position
+  `localPos()`; `QImage::Format_RGBA8888` is already the non-premultiplied
+  Canvas layout in both.
 - **GTK4** has no offscreen backend and no public `GdkEvent` constructors, so the
   adapters expose `dispatch*` entry points and `paintToCairo` for testing;
   `CAIRO_FORMAT_ARGB32` is premultiplied BGRA, not RGBA. Qt allows one
