@@ -411,7 +411,7 @@ stdwin) and fails on the first red test.
 | Gate | Command | Proves |
 | --- | --- | --- |
 | native | `JOBS=8 ./dev/build.sh` | build + full suite, **435** tests, 0 ERR |
-| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--bench4k`, `--gl-idle`; AT-SPI line; `dev/shot.sh --selftest` |
+| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25/1.5/2.0`, `--bench4k` (with the budget lines), `--gl-idle`; AT-SPI line; `dev/shot.sh --selftest` |
 | windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **406** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
 | visual | `./dev/shot.sh <bmp> [x,y,w,h ...]` | the human visual check (B17): BMP → PNG plus one PNG per crop under `.tmp/`, with python3 `zlib`/`struct` only (no ImageMagick CLI, no netpbm, no PIL/ffmpeg — none of them is a project requirement); one `shot:` line per image with `pixels`, `differing`, `nonblank_share` and `colors`. Exits non-zero on a missing, unreadable, truncated, empty or flat BMP, and `--selftest` (run by `accept.sh`) asserts exactly those failures |
 | live | `./dev/live.sh` | one interactive session per platform on a real display: a visible Wayland SDL3 window through `GlRenderer` (frames, swaps, non-blank GL back buffer, BMP→PNG under `.tmp/`) plus idle CPU sampled from `/proc/<pid>/stat` (1 s settle, then 3 s; 0.00 % on WSLg/llvmpipe), and Win32+GL through WSL interop in the Console session (`--win32-idle --gl` counters, back-buffer `--win32-shot --gl` BMP→PNG); honestly SKIPs without a Wayland socket or interop |
@@ -420,10 +420,26 @@ stdwin) and fails on the first red test.
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
 | matrix | `./dev/matrix.sh` | the build/accept/win/atspi/codegen gates in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2. The live gate stays separate: it needs a real display and a quiet CPU sample. |
 
-Budgets: CPU 1440p scroll p95 ≤ 4500 µs (p50 ≈ 2.5 ms); 4K p95 ≤ 16 600 µs
-per renderer, 25 000 µs for the software rasterizer (llvmpipe); CPU-vs-GL
-`mean_abs_diff ≤ 4/255` and `diff_fraction(>32) ≤ 3 %` — at unit scale and at
-the display densities the acceptance gate runs (`--compare --scale=1.25|1.5|2.0`).
+Budgets live in one place — `mol/gl/budget.h` (`p95Budget60fpsUs`,
+`p95BudgetSoftwareGlUs`, `p95BudgetUs(renderer, vendor)`). `todo --bench4k`
+prints one `budget: renderer=<...> p95_limit_us=<...>` line per renderer, and
+`dev/accept.sh` asserts each result against the limit the app reported, so the
+shell has no hard-coded 16 600 and no llvmpipe special case.
+
+| Gate | p95 limit | Chosen by |
+| --- | --- | --- |
+| CPU scroll, 1440p | 4 500 µs | fixed (`TodoBenchConfig::budgetUs`) |
+| 4K, CPU rasterizer | 16 600 µs | fixed (`p95Budget60fpsUs`, 60 fps) |
+| 4K, hardware GL | 16 600 µs | `GL_RENDERER`/`GL_VENDOR` names no software rasterizer |
+| 4K, software GL | 25 000 µs | `GL_RENDERER`/`GL_VENDOR` contains `llvmpipe`, `softpipe` or `software` (ASCII case-insensitive) |
+| CPU vs GL pixels | `mean_abs_diff ≤ 4/255`, `diff_fraction(>32) ≤ 3 %` | at unit scale and at `--compare --scale=1.25/1.5/2.0` |
+
+The limit follows the renderer that actually answered, not the platform: the same
+`todo --bench4k` picks 25 000 µs under llvmpipe on WSLg and under a software
+Windows driver, and 16 600 µs on a real GPU. Only those three tokens count — a
+driver that falls back to the CPU without naming it (e.g. "Microsoft Basic
+Render Driver") is honestly gated at 16 600 µs. `mol/gl/budget_ut.cpp` covers
+both branches of the selection.
 
 The visual recipe itself is the release checklist in [README](../README.md)
 ("Release checklist"): BMP from `dev/live.sh` or `todo --win32-shot`, PNG plus

@@ -256,10 +256,14 @@ if [ -x "./$build_dir/app/todo.exe" ]; then
     fi
     printf '%s\n' "$bench4k" | while IFS= read -r line; do
         case "$line" in
-            *"todo bench ok"*) say "todo.exe: $line" ;;
+            *"todo bench ok"* | "budget: "*) say "todo.exe: $line" ;;
         esac
     done
     printf '%s\n' "$bench4k" | grep -q "renderer=win32+gl" || die "todo.exe --bench4k printed no win32+gl result"
+    # B14: the limit comes from the actual GL renderer (mol/gl/budget.h); the
+    # app must name it for the win32+gl run, and the exit code already enforces
+    # the p95 it printed.
+    printf '%s\n' "$bench4k" | grep -q '^budget: renderer=win32+gl ' || die "todo.exe --bench4k printed no win32+gl budget line"
 fi
 
 # Win32 interactive-host gates: the headless scripted sequence through a real
