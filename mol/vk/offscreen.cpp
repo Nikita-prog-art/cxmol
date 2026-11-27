@@ -69,16 +69,71 @@ namespace cx::vk {
             return shared == nullptr || api().QueueWaitIdle(shared->queue) == VK_SUCCESS;
         }
 
-        void destroyPass() noexcept {
-            Api& table = api();
+        void destroyFramebuffer() noexcept {
             if (framebuffer != VK_NULL_HANDLE) {
-                table.DestroyFramebuffer(shared->device, framebuffer, nullptr);
+                api().DestroyFramebuffer(shared->device, framebuffer, nullptr);
                 framebuffer = VK_NULL_HANDLE;
             }
+        }
+
+        void destroyRenderPass() noexcept {
             if (renderPass != VK_NULL_HANDLE) {
-                table.DestroyRenderPass(shared->device, renderPass, nullptr);
+                api().DestroyRenderPass(shared->device, renderPass, nullptr);
                 renderPass = VK_NULL_HANDLE;
             }
+        }
+
+        // Format, samples and layouts only: an extent change keeps this object, so
+        // a graphics pipeline created against it survives a resize.
+        bool createRenderPass() noexcept {
+            VkAttachmentDescription attachment{};
+            attachment.format = targetFormat;
+            attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+            attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            attachment.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+
+            VkAttachmentReference reference{};
+            reference.attachment = 0;
+            reference.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+            VkSubpassDescription subpass{};
+            subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+            subpass.colorAttachmentCount = 1;
+            subpass.pColorAttachments = &reference;
+
+            // Glyph-atlas copies are recorded before the pass and read by the
+            // fragment shader inside it; the colour pass then feeds the readback
+            // copy. Two dependencies express exactly that, and no more.
+            VkSubpassDependency dependencies[2] = {};
+            dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+            dependencies[0].dstSubpass = 0;
+            dependencies[0].srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            dependencies[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            dependencies[1].srcSubpass = 0;
+            dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+            dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            dependencies[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            dependencies[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+
+            VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+            passInfo.attachmentCount = 1;
+            passInfo.pAttachments = &attachment;
+            passInfo.subpassCount = 1;
+            passInfo.pSubpasses = &subpass;
+            passInfo.dependencyCount = 2;
+            passInfo.pDependencies = dependencies;
+            if (!succeed(api().CreateRenderPass(shared->device, &passInfo, nullptr, &renderPass), "vkCreateRenderPass")) {
+                return fail(unavailableReason());
+            }
+
+            return true;
         }
 
         void destroyImage() noexcept {
@@ -189,56 +244,6 @@ namespace cx::vk {
                 return fail(unavailableReason());
             }
 
-            // One attachment, CLEAR on load, and a final layout that is exactly the
-            // copy source: the render pass does the layout transitions, so no
-            // explicit barrier is needed around the frame.
-            VkAttachmentDescription attachment{};
-            attachment.format = targetFormat;
-            attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-            attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            attachment.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-
-            VkAttachmentReference reference{};
-            reference.attachment = 0;
-            reference.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-
-            VkSubpassDescription subpass{};
-            subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-            subpass.colorAttachmentCount = 1;
-            subpass.pColorAttachments = &reference;
-
-            // Glyph-atlas copies are recorded before the pass and read by the
-            // fragment shader inside it; the colour pass then feeds the readback
-            // copy. Two dependencies express exactly that, and no more.
-            VkSubpassDependency dependencies[2] = {};
-            dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-            dependencies[0].dstSubpass = 0;
-            dependencies[0].srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
-            dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-            dependencies[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-            dependencies[1].srcSubpass = 0;
-            dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-            dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-            dependencies[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
-            dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-            dependencies[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-
-            VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-            passInfo.attachmentCount = 1;
-            passInfo.pAttachments = &attachment;
-            passInfo.subpassCount = 1;
-            passInfo.pSubpasses = &subpass;
-            passInfo.dependencyCount = 2;
-            passInfo.pDependencies = dependencies;
-            if (!succeed(table.CreateRenderPass(device, &passInfo, nullptr, &renderPass), "vkCreateRenderPass")) {
-                return fail(unavailableReason());
-            }
-
             VkFramebufferCreateInfo framebufferInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
             framebufferInfo.renderPass = renderPass;
             framebufferInfo.attachmentCount = 1;
@@ -266,8 +271,9 @@ namespace cx::vk {
         if (impl_->shared != nullptr) {
             Api& table = api();
             impl_->idle();
-            impl_->destroyPass();
+            impl_->destroyFramebuffer();
             impl_->destroyImage();
+            impl_->destroyRenderPass();
             if (impl_->fence != VK_NULL_HANDLE) {
                 table.DestroyFence(impl_->shared->device, impl_->fence, nullptr);
                 impl_->fence = VK_NULL_HANDLE;
@@ -305,6 +311,9 @@ namespace cx::vk {
             return fail(unavailableReason());
         }
 
+        if (!impl_->createRenderPass()) {
+            return false;
+        }
         if (!impl_->createImage(width, height)) {
             return false;
         }
@@ -324,8 +333,11 @@ namespace cx::vk {
         if (width == impl_->width && height == impl_->height) {
             return;
         }
+        // The render pass (and with it every pipeline built against it) survives a
+        // resize: only the image, its view, the framebuffer and the readback buffer
+        // depend on the extent.
         impl_->idle();
-        impl_->destroyPass();
+        impl_->destroyFramebuffer();
         impl_->destroyImage();
         impl_->createImage(width, height);
     }
