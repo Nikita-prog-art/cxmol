@@ -290,6 +290,14 @@ namespace cx {
         // Default true; Button overrides it with !Disabled().
         virtual bool a11yEnabled() const noexcept;
 
+        // Whether the node and its whole subtree stay out of the accessible
+        // tree. A virtualized list parks its spare row slots outside the
+        // viewport (outside the clip, not hit-testable, not bound to data), and
+        // those are not rendered objects a reader may announce: ListRow reports
+        // true for them, so a deleted row disappears from the tree (and from
+        // the AT-SPI cache) instead of lingering with stale text. Default false.
+        virtual bool a11yIgnored() const noexcept;
+
         // Writable accessible value: called on the app thread when an
         // accessibility client writes the node (AT-SPI
         // EditableText.SetTextContents, UIA IValueProvider::SetValue). Returns
