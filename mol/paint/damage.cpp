@@ -32,6 +32,32 @@ namespace cx {
             return a.h < b.h;
         }
 
+        // Rectangles with a NaN component can never cover a pixel and would
+        // poison the ordering and the eviction areas; add() drops them.
+        bool drawable(Rect rect) noexcept {
+            return !isEmpty(rect) && !__builtin_isnan(rect.x) && !__builtin_isnan(rect.y);
+        }
+
+        // Area used only to choose which pair to merge. Capped when not finite,
+        // so an absurdly large rect cannot turn the growth of a pair into an
+        // inf - inf NaN and make the choice depend on comparison order.
+        double areaOf(Rect rect) noexcept {
+            const double area = static_cast<double>(rect.w) * static_cast<double>(rect.h);
+
+            if (!__builtin_isfinite(area)) {
+                return 1e300;
+            }
+
+            return area < 0.0 ? 0.0 : area;
+        }
+
+        // Extra area a merge would add: the bounding union minus both rects.
+        // Zero for overlapping or touching rects; the tightest pair (the least
+        // over-damage) is the one evicted at capacity.
+        double mergeGrowth(Rect a, Rect b) noexcept {
+            return areaOf(unite(a, b)) - areaOf(a) - areaOf(b);
+        }
+
         // Whole pixels covered by one rect: floor left/top, ceil right/bottom,
         // clamped to the canvas. Values are clamped to the canvas float range
         // before the integer conversion, so a huge or non-finite rect cannot
@@ -95,7 +121,7 @@ namespace cx {
     }
 
     void Damage::add(Rect rect) noexcept {
-        if (isEmpty(rect)) {
+        if (!drawable(rect)) {
             return;
         }
 
@@ -108,6 +134,20 @@ namespace cx {
             }
         }
 
+        absorb(rect);
+
+        if (count_ >= maxRects) {
+            // Capacity exhausted: keep the list local by merging the tightest
+            // stored pair instead of collapsing everything into bounds(). The
+            // grown union may now reach the pending rect, so absorb once more.
+            evictCheapestPair();
+            absorb(rect);
+        }
+
+        insert(rect);
+    }
+
+    void Damage::absorb(Rect& rect) noexcept {
         // Absorb every rect this one overlaps or touches. A merge can make the
         // union touch a rect it did not touch before, so restart after each
         // absorption until the list is stable.
@@ -133,17 +173,53 @@ namespace cx {
                 break;
             }
         }
+    }
 
-        if (count_ >= maxRects) {
-            // Capacity exhausted: one rect that covers everything added so far
-            // is exact enough and keeps the contract (bounded, no allocation).
-            rects_[0] = bounds_;
-            count_ = 1;
-            ++overflow_;
+    void Damage::evictCheapestPair() noexcept {
+        if (count_ < 2) {
             return;
         }
 
-        // Insertion keeping the canonical y/x order.
+        // Deterministic choice: the tightest pair, ties resolved by scan order
+        // (the stored list is canonically sorted, so the same adds on every
+        // host pick the same pair).
+        u32 bestI = 0;
+        u32 bestJ = 1;
+        double best = mergeGrowth(rects_[0], rects_[1]);
+
+        for (u32 i = 0; i < count_; ++i) {
+            for (u32 j = i + 1; j < count_; ++j) {
+                const double growth = mergeGrowth(rects_[i], rects_[j]);
+
+                if (growth < best) {
+                    best = growth;
+                    bestI = i;
+                    bestJ = j;
+                }
+            }
+        }
+
+        Rect merged = unite(rects_[bestI], rects_[bestJ]);
+
+        for (u32 k = bestJ; k + 1 < count_; ++k) {
+            rects_[k] = rects_[k + 1];
+        }
+        --count_;
+        for (u32 k = bestI; k + 1 < count_; ++k) {
+            rects_[k] = rects_[k + 1];
+        }
+        --count_;
+
+        // The union covers both evicted rects; if its bounding box now reaches a
+        // third one, absorbing it keeps the stored rects disjoint (and costs one
+        // more slot, never a hole).
+        absorb(merged);
+
+        insert(merged);
+        ++overflow_;
+    }
+
+    void Damage::insert(Rect rect) noexcept {
         u32 at = count_;
 
         while (at > 0 && before(rect, rects_[at - 1])) {
