@@ -361,6 +361,191 @@ namespace {
         }
     };
 
+    // ---- B18: the edit's TextPattern, read and driven from this process -----
+    //
+    // UIA has no SetCaretOffset and no InsertText: a client positions the caret
+    // by building a range and calling Select(), which the provider queues for
+    // its app thread. These helpers read the document text, the current
+    // selection, and compare the provider's selection with a range this client
+    // built from the same document.
+
+    IUIAutomationTextPattern* getTextPattern(IUIAutomationElement* element) {
+        if (element == nullptr) {
+            return nullptr;
+        }
+
+        IUnknown* unknown = nullptr;
+
+        if (element->GetCurrentPattern(UIA_TextPatternId, &unknown) != S_OK || unknown == nullptr) {
+            return nullptr;
+        }
+
+        IUIAutomationTextPattern* pattern = nullptr;
+
+        if (unknown->QueryInterface(IID_IUIAutomationTextPattern, reinterpret_cast<void**>(&pattern)) != S_OK) {
+            pattern = nullptr;
+        }
+
+        unknown->Release();
+
+        return pattern;
+    }
+
+    int documentLength(IUIAutomationTextPattern* pattern) {
+        IUIAutomationTextRange* document = nullptr;
+
+        if (pattern == nullptr || pattern->get_DocumentRange(&document) != S_OK || document == nullptr) {
+            return -1;
+        }
+
+        BSTR text = nullptr;
+        int length = -1;
+
+        if (document->GetText(-1, &text) == S_OK && text != nullptr) {
+            length = static_cast<int>(wcslen(text));
+            SysFreeString(text);
+        }
+
+        document->Release();
+
+        return length;
+    }
+
+    bool documentTextOf(IUIAutomationTextPattern* pattern, wchar_t* out, size_t capacity) {
+        out[0] = L'\0';
+
+        IUIAutomationTextRange* document = nullptr;
+
+        if (pattern == nullptr || pattern->get_DocumentRange(&document) != S_OK || document == nullptr) {
+            return false;
+        }
+
+        BSTR text = nullptr;
+        bool ok = false;
+
+        if (document->GetText(-1, &text) == S_OK && text != nullptr) {
+            wcsncpy(out, text, capacity - 1u);
+            out[capacity - 1u] = L'\0';
+            SysFreeString(text);
+            ok = true;
+        }
+
+        document->Release();
+
+        return ok;
+    }
+
+    // Text of the first (only) selection range. Our provider reports the caret
+    // as an empty range, so this is L"" with a collapsed selection.
+    bool selectionTextOf(IUIAutomationTextPattern* pattern, wchar_t* out, size_t capacity) {
+        out[0] = L'\0';
+
+        IUIAutomationTextRangeArray* selection = nullptr;
+
+        if (pattern == nullptr || pattern->GetSelection(&selection) != S_OK || selection == nullptr) {
+            return false;
+        }
+
+        bool ok = false;
+        int count = 0;
+        selection->get_Length(&count);
+
+        if (count >= 1) {
+            IUIAutomationTextRange* range = nullptr;
+
+            if (selection->GetElement(0, &range) == S_OK && range != nullptr) {
+                BSTR text = nullptr;
+
+                if (range->GetText(-1, &text) == S_OK && text != nullptr) {
+                    wcsncpy(out, text, capacity - 1u);
+                    out[capacity - 1u] = L'\0';
+                    SysFreeString(text);
+                    ok = true;
+                }
+
+                range->Release();
+            }
+        }
+
+        selection->Release();
+
+        return ok;
+    }
+
+    // A range [start, end) built from the document range, the way a client makes
+    // a caret or a selection before calling Select().
+    bool makeRange(IUIAutomationTextPattern* pattern, int start, int end, IUIAutomationTextRange** out) {
+        *out = nullptr;
+
+        const int length = documentLength(pattern);
+
+        if (length < 0 || start < 0 || end < start || end > length) {
+            return false;
+        }
+
+        IUIAutomationTextRange* document = nullptr;
+
+        if (pattern->get_DocumentRange(&document) != S_OK || document == nullptr) {
+            return false;
+        }
+
+        IUIAutomationTextRange* range = nullptr;
+        int moved = 0;
+        const bool cloned = document->Clone(&range) == S_OK && range != nullptr;
+
+        document->Release();
+
+        if (!cloned) {
+            return false;
+        }
+
+        range->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, start, &moved);
+        range->MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, end - length, &moved);
+
+        *out = range;
+
+        return true;
+    }
+
+    // True when the provider's current selection has exactly [start, end).
+    bool selectionEqualsRange(IUIAutomationTextPattern* pattern, int start, int end) {
+        IUIAutomationTextRange* expected = nullptr;
+
+        if (!makeRange(pattern, start, end, &expected)) {
+            return false;
+        }
+
+        IUIAutomationTextRangeArray* selection = nullptr;
+        bool same = false;
+
+        if (pattern->GetSelection(&selection) == S_OK && selection != nullptr) {
+            int count = 0;
+            selection->get_Length(&count);
+
+            if (count >= 1) {
+                IUIAutomationTextRange* range = nullptr;
+
+                if (selection->GetElement(0, &range) == S_OK && range != nullptr) {
+                    int startCompare = -1;
+                    int endCompare = -1;
+
+                    if (range->CompareEndpoints(TextPatternRangeEndpoint_Start, expected, TextPatternRangeEndpoint_Start, &startCompare) == S_OK
+                        && range->CompareEndpoints(TextPatternRangeEndpoint_End, expected, TextPatternRangeEndpoint_End, &endCompare) == S_OK) {
+                        same = startCompare == 0 && endCompare == 0;
+                    }
+
+                    range->Release();
+                }
+            }
+
+            selection->Release();
+        }
+
+        expected->Release();
+
+        return same;
+    }
+
     // Writes stdout once and flushes: the gate parses this line while the
     // provider process is still alive.
     void say(char const* format, ...) {
@@ -522,6 +707,17 @@ int main(int argc, char** argv) {
     bool readBackOk = false;
     wchar_t readBack[64] = {};
 
+    // B18: TextPattern readback plus a client-driven selection and caret. The
+    // provider has no other write for either (UIA has no SetCaretOffset).
+    bool textDocumentOk = false;
+    bool textSelectRequested = false;
+    bool textSelectionOk = false;
+    bool textCaretRequested = false;
+    bool textCaretOk = false;
+    wchar_t documentText[128] = {};
+    wchar_t selectionReadback[64] = {};
+    wchar_t caretReadback[64] = {};
+
     const DWORD started = GetTickCount();
     DWORD lastWriteAttempt = 0;
 
@@ -567,12 +763,78 @@ int main(int argc, char** argv) {
             }
         }
 
+        // The value write landed: read the document through the TextPattern and
+        // then position a selection and a caret from this process. Each Select()
+        // is queued by the provider and applied on its app thread.
+        if (readBackOk && !textDocumentOk) {
+            IUIAutomationTextPattern* pattern = getTextPattern(walk.edit);
+
+            if (pattern != nullptr) {
+                textDocumentOk = documentTextOf(pattern, documentText, 128) && wcscmp(documentText, written) == 0;
+                pattern->Release();
+            }
+        }
+
+        if (textDocumentOk && !textSelectRequested) {
+            IUIAutomationTextPattern* pattern = getTextPattern(walk.edit);
+
+            if (pattern != nullptr) {
+                IUIAutomationTextRange* range = nullptr;
+
+                if (makeRange(pattern, 0, 5, &range)) {
+                    range->Select();
+                    range->Release();
+                    textSelectRequested = true;
+                }
+
+                pattern->Release();
+            }
+        }
+
+        if (textSelectRequested && !textSelectionOk) {
+            IUIAutomationTextPattern* pattern = getTextPattern(walk.edit);
+
+            if (pattern != nullptr) {
+                textSelectionOk = selectionTextOf(pattern, selectionReadback, 64)
+                    && wcscmp(selectionReadback, L"hello") == 0;
+                pattern->Release();
+            }
+        }
+
+        if (textSelectionOk && !textCaretRequested) {
+            IUIAutomationTextPattern* pattern = getTextPattern(walk.edit);
+
+            if (pattern != nullptr) {
+                IUIAutomationTextRange* caret = nullptr;
+
+                if (makeRange(pattern, 4, 4, &caret)) {
+                    caret->Select();
+                    caret->Release();
+                    textCaretRequested = true;
+                }
+
+                pattern->Release();
+            }
+        }
+
+        if (textCaretRequested && !textCaretOk) {
+            IUIAutomationTextPattern* pattern = getTextPattern(walk.edit);
+
+            if (pattern != nullptr) {
+                textCaretOk = selectionTextOf(pattern, caretReadback, 64)
+                    && caretReadback[0] == L'\0'
+                    && selectionEqualsRange(pattern, 4, 4);
+                pattern->Release();
+            }
+        }
+
         const bool complete = wrote && readBackOk
             && InterlockedCompareExchange(&focusEvents, 0, 0) > 0
             && InterlockedCompareExchange(&nameEvents, 0, 0) > 0
             && InterlockedCompareExchange(&valueEvents, 0, 0) > 0
             && InterlockedCompareExchange(&enabledEvents, 0, 0) > 0
-            && InterlockedCompareExchange(&structureEvents, 0, 0) > 0;
+            && InterlockedCompareExchange(&structureEvents, 0, 0) > 0
+            && textDocumentOk && textSelectionOk && textCaretOk;
 
         if (complete) {
             break;
@@ -596,7 +858,8 @@ int main(int argc, char** argv) {
     }
 
     say(
-        "uia-xproc: provider_pid=%lu client_pid=%lu nodes=%d focus=%ld name=%ld value=%ld enabled=%ld structure=%ld\n",
+        "uia-xproc: provider_pid=%lu client_pid=%lu nodes=%d focus=%ld name=%ld value=%ld enabled=%ld structure=%ld "
+        "text=%d selection=%d caret=%d selection_text=\"%ls\" document_text=\"%ls\"\n",
         static_cast<unsigned long>(providerPid),
         static_cast<unsigned long>(clientPid),
         walk.nodes,
@@ -604,7 +867,12 @@ int main(int argc, char** argv) {
         long(name),
         long(value),
         long(enabled),
-        long(structure)
+        long(structure),
+        textDocumentOk ? 1 : 0,
+        textSelectionOk ? 1 : 0,
+        textCaretOk ? 1 : 0,
+        selectionReadback,
+        documentText
     );
 
     const bool ok = providerPid != clientPid
@@ -615,19 +883,26 @@ int main(int argc, char** argv) {
         && enabled > 0
         && structure > 0
         && wrote
-        && readBackOk;
+        && readBackOk
+        && textDocumentOk
+        && textSelectionOk
+        && textCaretOk;
 
     if (!ok) {
         fprintf(
             stderr,
-            "uia_client: incomplete (wrote=%d readback=\"%ls\" readback_ok=%d structure_type=%ld property_events=%ld focus_property=%ld foreign_events=%ld)\n",
+            "uia_client: incomplete (wrote=%d readback=\"%ls\" readback_ok=%d structure_type=%ld property_events=%ld focus_property=%ld foreign_events=%ld text=%d selection=%d caret=%d caret_readback=\"%ls\")\n",
             wrote ? 1 : 0,
             readBack,
             readBackOk ? 1 : 0,
             long(InterlockedCompareExchange(&lastStructureType, 0, 0)),
             long(InterlockedCompareExchange(&propertyEvents, 0, 0)),
             long(InterlockedCompareExchange(&focusPropertyEvents, 0, 0)),
-            long(InterlockedCompareExchange(&foreignEvents, 0, 0))
+            long(InterlockedCompareExchange(&foreignEvents, 0, 0)),
+            textDocumentOk ? 1 : 0,
+            textSelectionOk ? 1 : 0,
+            textCaretOk ? 1 : 0,
+            caretReadback
         );
     }
 

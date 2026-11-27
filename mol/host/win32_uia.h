@@ -52,6 +52,12 @@ namespace cx {
     // applies it through View::a11ySetValue().
     View const* win32UiaTakeEdit(Win32UiaProvider* provider, stl::Buffer& text) noexcept;
 
+    // App thread: one queued ITextRangeProvider::Select()/AddToSelection()/
+    // RemoveFromSelection() write, or null. `start`/`end` are UTF-8 byte
+    // offsets into the value (the provider converted the range's UTF-16 units);
+    // the caller validates the view then applies View::a11ySetSelection().
+    View const* win32UiaTakeSelection(Win32UiaProvider* provider, u32& start, u32& end) noexcept;
+
     // Borrowed IRawElementProviderSimple* for the root node, as void* so this
     // header stays free of the COM headers. Null without a snapshot. Test and
     // diagnostic hook for the direct-provider path.
