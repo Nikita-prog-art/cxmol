@@ -18,11 +18,11 @@ Debian 13 packages only, no nix for the native build:
   `libatspi2.0-dev` (AT-SPI provider and `dev/atspi.sh`), Qt5, Qt6 Widgets and
   GTK4 development packages (embedding adapters compile out when absent; Qt5
   gets its own test binary because it cannot share a process with Qt6)
-- optional, for the Vulkan renderer (`mol/vk`): `libvulkan-dev` (headers — the
-  module compiles out without them), `glslang-tools` (the GLSL→SPIR-V step at
-  build time; without it the renderer reports "no SPIR-V") and a runtime ICD such
-  as `mesa-vulkan-drivers`' lavapipe (without one, `--compare --vk` prints an
-  honest SKIP)
+- optional, for the Vulkan renderer (`mol/vk`): `libvulkan-dev` 1.3+ headers (the
+  module compiles out without them or with an older SDK), `glslang-tools` (the
+  GLSL→SPIR-V step at build time; without it the renderer reports "no SPIR-V")
+  and a runtime ICD such as `mesa-vulkan-drivers`' lavapipe (without one,
+  `--compare --vk` prints an honest SKIP)
 - optional, for the Windows gate: the nix mingw-clang 23 toolchain
   (`dev/win.sh` enters it; no apt mingw, the compiler must be clang)
 
@@ -56,6 +56,11 @@ be mixed at runtime).
 ./todo --compare        # same scene through CPU and GL, pixel comparison (cpu vs gl)
 ./todo --compare --vk   # the same scene through CPU and Vulkan (offscreen VkImage + readback,
                         # same tolerances); prints a SKIP line when no ICD is visible in-process
+                        # and names the path it ran: vk_path=classic|dynamic, vk_api=, vk_features=
+./todo --vk-identity    # one scene, two recorders: the classic render-pass path and the modern
+                        # dynamic-rendering path must read back byte-identical pixels (diff=0)
+CX_VK_PATH=classic ./todo --compare --vk   # force a path (auto|classic|dynamic); a forced path
+                                           # the device cannot run is an honest SKIP, not a fallback
 ./todo --compare --scale=1.25   # the same comparison at a display density (1.25, 1.5, 2.0):
                                 # both renderers rasterize at the physical size, so a
                                 # magnified instead of re-rasterized GL glyph atlas shows up
@@ -112,7 +117,7 @@ retries a loaded run.
 | `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`, windowed WGL `GlSurface`, UIA provider, GDI `captureClientArea`, `readGlPixels`), WGL offscreen surface |
 | `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer over the shared scene builder, R8 glyph atlas keyed by (backend, style size × content scale, shaped glyph id), scissor-based damage, `setContentScale` |
 | `mol/render` | the renderer seam (`Renderer`/`Surface`) and the backend-neutral `SceneBuilder`: shared vertex batching, clip groups, R8 glyph atlas keyed by (backend epoch, style size × content scale, shaped glyph id | code point), `GlyphSink` for the texture write |
-| `mol/vk` | Vulkan renderer behind the same seam: one pipeline (SDF fills/rounds, R8-glyph text, whole-pixel fills), classic render pass, offscreen `VkImage` target with a host-visible readback, damage-as-scissor; loader and headers are optional, no link dependency, honest SKIP reason |
+| `mol/vk` | Vulkan renderer behind the same seam: one pipeline (SDF fills/rounds, R8-glyph text, whole-pixel fills), two recorders chosen from device capabilities — classic render pass + framebuffer (Vulkan 1.0/1.2, what dzn needs) and modern dynamic rendering (`vkCmdBeginRendering`, explicit `vkCmdPipelineBarrier2` transitions, `vkQueueSubmit2`, push descriptors when available) — both byte-identical, offscreen `VkImage` target with a host-visible readback, damage-as-scissor; loader and 1.3+ headers optional, no link dependency, honest SKIP reason, `CX_VK_PATH` override |
 | `mol/a11y` | typed mirror (`dumpA11yTree`), snapshot, platform-free event diff and AT-SPI cache items, live AT-SPI2 provider (`atspi`, libdbus) with value/focus/action writes, cache (`Cache.GetItems`, Add/Remove) and events |
 | `mol/host/embed` | `EmbedHost` for Qt/GTK-style embedding: caller canvas, thread-safe event queue, damage present |
 | `mol/host/qt6`, `mol/host/qt5`, `mol/host/gtk4` | QWidget / GtkDrawingArea adapters on `EmbedHost`; compiled only when the toolkit is found, Qt5 into its own test binary |
