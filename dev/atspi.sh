@@ -62,7 +62,11 @@ log=.tmp/atspi.log
 
 # 10s is a hang detector, not a latency budget: a full run takes well under a
 # second, including the bus, registry activation and the event round trips.
-if ! XDG_RUNTIME_DIR=$runtime timeout 10 dbus-run-session -- "$todo" --atspi >"$log" 2>&1; then
+# The client sequence walks the tree, drives four granular edits, a caret move
+# and the selection calls over a private bus; measured 9.1-11.6 s on an idle
+# machine, so a 10 s bound turned the gate into a coin flip. 30 s bounds a hang
+# without racing the work.
+if ! XDG_RUNTIME_DIR=$runtime timeout 30 dbus-run-session -- "$todo" --atspi >"$log" 2>&1; then
     # Drop the dconf noise at-spi-bus-launcher prints in a bare environment.
     grep -v 'dconf-CRITICAL' "$log" >&2 || true
     fail "AT-SPI client assertions failed"

@@ -298,6 +298,31 @@ what the gate proves — the historical detail lives in the commit.
   Not covered: a disabled list does not propagate to its rows, keyboard scrolling
   does not exist yet, and a disabled list is only unit/snapshot-tested, not live.
 
+- **B6 — Full UAX#9 for mixed runs, mirroring, alignment**
+  The text layer carries its own bidi: a compact `BidiClass` table,
+  `bidiParagraphLevel()`, `bidiLevels()` (P2/P3, W1–W7, N1/N2, I1/I2, L1, no
+  allocation — the caller's level array doubles as scratch), `lineVisualOrder()`
+  and `reorderLine()` for whole-line L2, and `mirroredCodepoint()` for L4
+  (~130 bracket/quote/math pairs). Stub and `sdl_ttf` resolve levels, reorder,
+  restore logical order inside a cluster, recompute cumulative `x` and mirror
+  odd-level code points; Pango takes `PangoItem::analysis.level`, reorders items
+  through `lineVisualOrder` (falling back to `pango_reorder_items` past 64 runs)
+  and stamps `Glyph::level`. `TextAlign{Start,End,Center}` plus
+  `textAlignOffset()` is a brick property (`Label`/`String`/`Page` Start,
+  `Button` Center) where Start/End follow the paragraph direction, and the
+  `String` caret/selection map the logical byte offset through shaped
+  `glyph.x` + `glyph.level` (one `shape()` into a 128-glyph stack scratch;
+  `measure(prefix)` only remains for longer hints). Gate: 22 new tests
+  (`TextBidi`, `TextBidiRules`, `BricksBidiAlign`, `BricksStringBidi`, Pango mixed
+  runs), red before (6 ERR with the behaviour tests alone); `Glyph` is 28 bytes
+  with no padding, so the Pango cache `memcmp` and determinism tests stay green,
+  and the script compare scene is unchanged at 0.751/0.0108 and 0.588/0.0083.
+  Counts: 557 native, 493 windows. Not covered: the full Bidi_Class and
+  BidiMirroring tables (compact ranges plus a block fallback), explicit
+  embeddings/overrides/isolates (treated as BN), the N0 bracket-pair rule, and
+  DirectWrite shapes level 0, so Windows `--text=dwrite` does not reorder mixed
+  RTL.
+
 - **B2 — Qt5 embedding adapter**
   `mol/host/qt5.{h,cpp}` mirrors the Qt6 adapter on `EmbedHost`: a `QWidget`
   without `Q_OBJECT`/signals, `QImage::Format_RGBA8888` (byte-ordered, **not**
