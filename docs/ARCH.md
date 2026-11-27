@@ -763,6 +763,25 @@ Environment facts and failure modes worth knowing before touching this code:
 - **A visible window receives input.** WSLg forwards real pointer motion, so an
   idle sample can see `MouseMove` events and hover frames; `dev/live.sh` treats a
   quiet window as "zero frames" and the CPU verdict comes from `/proc/<pid>/stat`.
+- **A logical canvas is stretched, not resampled.** `Win32Host::present` BitBlts
+  when the canvas matches the client rect and `StretchBlt`s with `COLORONCOLOR`
+  (nearest neighbour) otherwise. Measuring a live window showed
+  `scale=1.25 logical=1000x700 pixels=1250x875`, so a CPU path that painted the
+  logical size and let the host stretch turned every stroke into a 1.25 px block:
+  the pixels were visible, and the cause was not antialiasing. `presentCpu` now
+  scales the display list and rasterizes through `ScaledTextBackend` into a
+  canvas of exactly `Host::pixelSize()` (the base `Host` defaults it to `size()`,
+  `Win32Host`/`SDL3Host` override it), so present is a 1:1 BitBlt.
+  `--win32-idle` prints `scale= logical= pixels= canvas=`, and `dev/win.sh` fails
+  unless `canvas == pixels` whenever `scale != 1.00`.
+- **DirectWrite grid fitting reads as chunky.** `DWRITE_RENDERING_MODE_NATURAL`
+  with the default grid-fit mode snaps stems to the pixel grid; at UI sizes that
+  looks blocky next to the FreeType/Pango ink of the other backends even though
+  the mask is grayscale. The backend now asks for
+  `DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC` with
+  `DWRITE_GRID_FIT_MODE_DISABLED` and falls back to the hinted call when a face
+  rejects it. The mingw 14 headers spell the enum
+  `DEFAULT`/`DISABLED`/`ENABLED` — there is no `NONE` or `NO_GRID_FIT`.
 - **Windows gate lines end in CRLF** when the cross-built `.exe` writes to a WSL
   pipe: strip `\r` before parsing `key=value` fields.
 - **`clang-format` 19 in this image does not reproduce the repository

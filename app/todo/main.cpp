@@ -3486,10 +3486,19 @@ namespace {
     struct GateCanvas {
         stl::Buffer pixels;
         cx::Canvas canvas{0, 0, 0, nullptr};
+        i32 lastWidth = 0;
+        i32 lastHeight = 0;
 
         void resize(cx::Size size) {
             const i32 width = static_cast<i32>(size.w);
             const i32 height = static_cast<i32>(size.h);
+
+            if (width == lastWidth && height == lastHeight) {
+                return;
+            }
+
+            lastWidth = width;
+            lastHeight = height;
             const i32 stride = width > 0 ? width * 4 : 0;
             const size_t bytes = static_cast<size_t>(stride) * static_cast<size_t>(height > 0 ? height : 0);
 
@@ -3502,6 +3511,34 @@ namespace {
             canvas = cx::Canvas{width, height, stride, static_cast<u8*>(pixels.mutData())};
         }
     };
+
+    // CPU present at the window's physical density. A logical canvas on a HiDPI
+    // window is stretched by the window system (COLORONCOLOR, i.e. nearest
+    // neighbour), so every stroke becomes a 1.25 px block and text reads as
+    // pixelated; instead the display list is scaled and rasterized into a
+    // physical canvas and presented 1:1. The 100% path is untouched: same
+    // canvas, same rasterize, same partial present.
+    void presentCpu(cx::Host& host, cx::DrawList const& list, GateCanvas& frame, cx::DrawList& scratch) {
+        const cx::f32 scale = host.dpiScale();
+        auto& backend = cx::bricksTextBackend();
+
+        if (!(scale > 1.0f)) {
+            frame.resize(host.size());
+            cx::rasterize(list, frame.canvas, &backend);
+            host.present(frame.canvas);
+            return;
+        }
+
+        // The geometry scales with the list; ScaledTextBackend asks the backend
+        // for a physical em. A backend that ignores TextStyle::size (the stub)
+        // then magnifies its logical mask, exactly like it does under the GL
+        // renderer, instead of leaving the text at its logical size.
+        scaleDisplayList(list, scale, scratch);
+        ScaledTextBackend scaled{&backend, scale};
+        frame.resize(host.pixelSize());
+        cx::rasterize(scratch, frame.canvas, &scaled);
+        host.present(frame.canvas);
+    }
 
     // Host Key -> Windows virtual-key code for the scripted sequence. Posted
     // messages go through the same translation as real keys, so the gate
@@ -3572,6 +3609,7 @@ namespace {
         TodoModel& model = scene.model();
         cx::ViewRoot& root = scene.viewRoot();
         cx::DrawList drawList;
+        cx::DrawList scaledList;
         GateCanvas frame;
 
         const auto pump = [&]() -> u64 {
@@ -3606,8 +3644,7 @@ namespace {
                         glRenderer.draw(drawList, taken.rects(), taken.count());
                         host.glSurface()->swap();
                     } else {
-                        cx::rasterize(drawList, frame.canvas, &cx::bricksTextBackend());
-                        host.present(frame.canvas);
+                        presentCpu(host, drawList, frame, scaledList);
                     }
                     ++presents;
                 } else {
@@ -3789,7 +3826,7 @@ namespace {
         }
 
         printf(
-            "todo win32-idle ok frames=%llu idle_frames=%llu idle_actions=%llu click_frames=%llu..%llu idle_pool_alloc_delta=%llu presents=%llu swaps=%llu renderer=%s\n",
+            "todo win32-idle ok frames=%llu idle_frames=%llu idle_actions=%llu click_frames=%llu..%llu idle_pool_alloc_delta=%llu presents=%llu swaps=%llu renderer=%s scale=%.2f logical=%.0fx%.0f pixels=%.0fx%.0f canvas=%dx%d\n",
             static_cast<unsigned long long>(frames),
             static_cast<unsigned long long>(idleFrames),
             static_cast<unsigned long long>(idleActions),
@@ -3798,7 +3835,14 @@ namespace {
             static_cast<unsigned long long>(idlePoolAllocDelta),
             static_cast<unsigned long long>(host.presentCount()),
             static_cast<unsigned long long>(host.glSwapCount()),
-            glReady ? "win32+gl" : "win32"
+            glReady ? "win32+gl" : "win32",
+            static_cast<double>(host.dpiScale()),
+            static_cast<double>(host.size().w),
+            static_cast<double>(host.size().h),
+            static_cast<double>(host.pixelSize().w),
+            static_cast<double>(host.pixelSize().h),
+            frame.canvas.width,
+            frame.canvas.height
         );
 
         return 0;
@@ -4274,25 +4318,10 @@ namespace {
         TodoScene scene;
         cx::ViewRoot& root = scene.viewRoot();
         cx::DrawList drawList;
-        stl::Buffer pixels;
-        cx::Canvas canvas{0, 0, 0, nullptr};
+        cx::DrawList scaledList;
+        GateCanvas canvas;
 
-        const auto resizeCanvas = [&pixels, &canvas](cx::Size size) {
-            const i32 width = static_cast<i32>(size.w);
-            const i32 height = static_cast<i32>(size.h);
-            const i32 stride = width > 0 ? width * 4 : 0;
-            const size_t bytes = static_cast<size_t>(stride) * static_cast<size_t>(height > 0 ? height : 0);
-
-            if (bytes == 0) {
-                canvas = cx::Canvas{0, 0, 0, nullptr};
-                return;
-            }
-
-            pixels.zero(bytes);
-            u8* data = static_cast<u8*>(pixels.mutData());
-
-            canvas = cx::Canvas{width, height, stride, data};
-        };
+        const auto resizeCanvas = [&canvas](cx::Size size) { canvas.resize(size); };
 
         cx::gl::GlRenderer glRenderer;
         bool glReady = false;
@@ -4359,8 +4388,7 @@ namespace {
                         glRenderer.draw(drawList, taken.rects(), taken.count());
                         host.glSurface()->swap();
                     } else {
-                        cx::rasterize(drawList, canvas, &cx::bricksTextBackend());
-                        host.present(canvas);
+                        presentCpu(host, drawList, canvas, scaledList);
                     }
                 } else {
                     // Only a pending action or deadline can get here; run it so

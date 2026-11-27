@@ -309,6 +309,18 @@ click_range=$(printf '%s\n' "$idle" | sed -n 's/.* click_frames=\([0-9][0-9]*\)\
 set -- $click_range
 [ "$1" -ge 1 ] && [ "$2" -le 2 ] && [ "$1" -le "$2" ] || die "todo.exe --win32-idle reported interaction frames outside 1..2 ($1..$2)"
 printf '%s\n' "$idle" | grep -q 'renderer=win32' || die "todo.exe --win32-idle did not name the win32 renderer"
+# HiDPI: a logical canvas presented into a bigger window is stretched by the
+# window system (COLORONCOLOR = nearest neighbour), which turns every stroke into
+# a 1.25 px block. The CPU path must therefore paint at the physical size; the
+# canvas equals pixelSize() whenever the window is scaled.
+idle_scale=$(printf '%s\n' "$idle" | sed -n 's/.* scale=\([0-9.]*\) .*/\1/p')
+idle_pixels=$(printf '%s\n' "$idle" | sed -n 's/.* pixels=\([0-9]*x[0-9]*\) .*/\1/p')
+idle_canvas=$(printf '%s\n' "$idle" | sed -n 's/.* canvas=\([0-9]*x[0-9]*\).*/\1/p')
+[ -n "$idle_scale" ] && [ -n "$idle_pixels" ] && [ -n "$idle_canvas" ] || die "todo.exe --win32-idle printed no scale/pixels/canvas fields"
+if [ "$idle_scale" != "1.00" ] && [ "$idle_canvas" != "$idle_pixels" ]; then
+    die "todo.exe --win32-idle paints a $idle_canvas canvas into $idle_pixels pixels at scale $idle_scale (the window system would stretch it)"
+fi
+say "todo.exe: dpi scale=$idle_scale canvas=$idle_canvas pixels=$idle_pixels"
 
 if ! shot=$("./$build_dir/app/todo.exe" --win32-shot="$shot_win"); then
     die "todo.exe --win32-shot failed"

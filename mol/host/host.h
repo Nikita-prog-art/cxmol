@@ -256,6 +256,12 @@ namespace cx {
         // Physical pixels per logical pixel (1.0 on a classic display).
         virtual f32 dpiScale() const noexcept = 0;
 
+        // Client area in physical pixels. A host that can report it overrides
+        // this; the default is a 100% window, where logical and physical agree.
+        virtual Size pixelSize() const noexcept {
+            return size();
+        }
+
         // Pops the next pending event. Returns false when the queue is empty
         // and leaves `event` untouched.
         virtual bool poll(Event& event) = 0;
