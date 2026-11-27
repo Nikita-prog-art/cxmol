@@ -69,6 +69,16 @@ namespace cx {
         gl::GlSurface* glSurface() noexcept override;
         bool glReady() const noexcept override;
 
+        // Applies the requested cursor shape with SetCursor and remembers it;
+        // the same shape is re-applied from WM_SETCURSOR, because Windows
+        // resets the cursor on every mouse move. A repeated identical request
+        // makes no system call. cursorApplyCount() counts SetCursor calls, so
+        // the gate can prove both paths (direct and WM_SETCURSOR) reach the
+        // window.
+        void setCursor(Cursor cursor) override;
+        Cursor appliedCursor() const noexcept;
+        u64 cursorApplyCount() const noexcept;
+
         // True when the window exists. A host whose window creation failed is
         // inert: poll/wait return false, present does nothing.
         bool available() const noexcept;
@@ -201,6 +211,11 @@ namespace cx {
         // How many times this process registered the window class: 0 before
         // the first host, 1 forever after.
         static u32 classRegistrationCount() noexcept;
+
+        // Pure virtual-key mapping used by the WndProc. Public and window-free
+        // so a suite can gate the letter/digit/punctuation table (VK_OEM_* keys
+        // included) without creating a window.
+        static Key keyFromVirtualKey(u32 vk) noexcept;
 
     private:
         struct Impl;

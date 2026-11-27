@@ -1,37 +1,90 @@
 #include <mol/bricks/string.h>
 
 #include <mol/bricks/theme.h>
+#include <mol/host/clipboard.h>
 #include <mol/host/host.h>
 #include <mol/text/text.h>
 
 namespace cx {
     namespace {
-        // ASCII for a key event, or false when the key is not a printable M1
-        // character. There is no char field on Event and no IME: letters are
-        // lowercase unless Shift is held.
-        bool keyByte(Event const& event, u8& out) noexcept {
-            if (event.key >= Key::A && event.key <= Key::Z) {
-                u8 byte = static_cast<u8>(u8'A' + static_cast<u8>(static_cast<u16>(event.key) - static_cast<u16>(Key::A)));
+        // Largest editing-cluster boundary at or before `limit`: the truncation
+        // rule for the fixed value buffer. A base character and its combining
+        // marks stay together and a multi-byte sequence is never cut in half.
+        u32 clusterFloor(cx::StringView text, u32 limit) noexcept {
+            if (limit >= text.length()) {
+                return static_cast<u32>(text.length());
+            }
 
-                if (!hasMod(event.mods, Mods::Shift)) {
-                    byte = static_cast<u8>(byte + 32u);
+            u32 boundary = 0;
+
+            for (u32 next = cx::nextClusterBoundary(text, 0); next != 0 && next <= limit; next = cx::nextClusterBoundary(text, next)) {
+                boundary = next;
+
+                if (next == limit) {
+                    break;
                 }
-
-                out = byte;
-                return true;
             }
 
-            if (event.key >= Key::Digit0 && event.key <= Key::Digit9) {
-                out = static_cast<u8>(u8'0' + static_cast<u8>(static_cast<u16>(event.key) - static_cast<u16>(Key::Digit0)));
-                return true;
+            return boundary;
+        }
+
+        // Drops a trailing UTF-8 sequence the source itself cut short, so a
+        // stored value never ends with a lead byte or a partial continuation.
+        // Malformed bytes inside the text stay untouched: they are one-byte
+        // clusters, like every decoder in mol/text.
+        u32 withoutIncompleteTail(cx::StringView text, u32 length) noexcept {
+            if (length == 0 || length > text.length()) {
+                return length;
             }
 
-            if (event.key == Key::Space) {
-                out = u8' ';
-                return true;
+            const u8 last = text[length - 1];
+
+            if ((last & 0xC0u) != 0x80u) {
+                // ASCII, or a lead byte with no continuation bytes after it.
+                return last < 0x80u ? length : length - 1;
             }
 
-            return false;
+            u32 start = length - 1;
+
+            while (start > 0 && (text[start] & 0xC0u) == 0x80u && length - start < 4u) {
+                --start;
+            }
+
+            const u8 lead = text[start];
+            u32 expected = 0;
+
+            if ((lead & 0xE0u) == 0xC0u) {
+                expected = 2;
+            } else if ((lead & 0xF0u) == 0xE0u) {
+                expected = 3;
+            } else if ((lead & 0xF8u) == 0xF0u) {
+                expected = 4;
+            }
+
+            return expected == 0 || start + expected <= length ? length : start;
+        }
+
+        // Bytes of `text` a fixed capacity can store: at most `limit`, on a
+        // cluster boundary, without an incomplete trailing sequence.
+        u32 storableLength(cx::StringView text, u32 limit) noexcept {
+            return withoutIncompleteTail(text, clusterFloor(text, limit));
+        }
+
+        // True when `text` is text a field can insert: non-empty and free of
+        // control bytes. A host may attach the layout's character to a key
+        // event (Qt6/GTK4 do); a control byte there is a chord, not text.
+        bool printableText(cx::StringView text) noexcept {
+            if (text.empty()) {
+                return false;
+            }
+
+            for (u8 byte : text) {
+                if (byte < 0x20u || byte == 0x7Fu) {
+                    return false;
+                }
+            }
+
+            return true;
         }
     }
 
@@ -43,19 +96,24 @@ namespace cx {
     String::~String() = default;
 
     void String::setValue(cx::StringView value) {
-        const size_t stored = value.length() < valueCapacity ? value.length() : valueCapacity;
+        // Truncation is cluster safe: the stored prefix never ends inside a
+        // UTF-8 sequence, so Value() is valid UTF-8 whenever the input prefix
+        // is (malformed interior bytes are one-byte clusters, as in mol/text).
+        const u32 stored = storableLength(value, valueCapacity);
 
         if (stored == valueLength_ && cx::StringView(value_, valueLength_) == value.prefix(stored)) {
             return;
         }
 
-        for (size_t i = 0; i < stored; ++i) {
+        for (u32 i = 0; i < stored; ++i) {
             value_[i] = value[i];
         }
 
-        valueLength_ = static_cast<u32>(stored);
-        // New text is edited from its end, whichever direction it reads.
+        valueLength_ = stored;
+        // New text is edited from its end, whichever direction it reads, with
+        // no selection left over from the previous value.
         caret_ = valueLength_;
+        anchor_ = caret_;
         invalidate();
     }
 
@@ -67,6 +125,103 @@ namespace cx {
         return caret_;
     }
 
+    u32 String::anchor() const noexcept {
+        return anchor_;
+    }
+
+    u32 String::selectionBegin() const noexcept {
+        return anchor_ < caret_ ? anchor_ : caret_;
+    }
+
+    u32 String::selectionEnd() const noexcept {
+        return anchor_ < caret_ ? caret_ : anchor_;
+    }
+
+    bool String::hasSelection() const noexcept {
+        return anchor_ != caret_;
+    }
+
+    cx::StringView String::selection() const noexcept {
+        const u32 begin = selectionBegin();
+
+        return cx::StringView(value_ + begin, selectionEnd() - begin);
+    }
+
+    void String::moveCaret(u32 offset, bool extend) {
+        // Collapsing a selection can change the highlight without moving the
+        // caret (Home on a field already at offset 0), so the anchor change is
+        // its own reason for a frame.
+        const bool anchorChanged = !extend && anchor_ != offset;
+
+        if (!extend) {
+            anchor_ = offset;
+        }
+        if (offset != caret_ || anchorChanged) {
+            caret_ = offset;
+            invalidate();
+        }
+    }
+
+    bool String::deleteRange(u32 begin, u32 end) {
+        if (begin >= end || end > valueLength_) {
+            return false;
+        }
+
+        for (u32 i = end; i < valueLength_; ++i) {
+            value_[begin + (i - end)] = value_[i];
+        }
+
+        valueLength_ -= end - begin;
+        caret_ = begin;
+        anchor_ = begin;
+        invalidate();
+
+        return true;
+    }
+
+    void String::selectAll() {
+        if (valueLength_ == 0 || (anchor_ == 0 && caret_ == valueLength_)) {
+            return;
+        }
+
+        anchor_ = 0;
+        caret_ = valueLength_;
+        invalidate();
+    }
+
+    void String::copySelection() {
+        if (hasSelection()) {
+            clipboard().set(selection());
+        }
+    }
+
+    void String::cutSelection() {
+        if (!hasSelection()) {
+            return;
+        }
+
+        clipboard().set(selection());
+        deleteRange(selectionBegin(), selectionEnd());
+    }
+
+    void String::paste() {
+        // Pull the system copy in first: a host with a backend may have a newer
+        // copy than the in-process one (text copied in another application).
+        clipboard().refresh();
+
+        const cx::StringView text = clipboard().text();
+
+        if (text.empty()) {
+            return;
+        }
+
+        if (hasSelection()) {
+            deleteRange(selectionBegin(), selectionEnd());
+        }
+
+        (void)insert(caret_, text);
+    }
+
     bool String::insert(u32 offset, cx::StringView text) {
         if (offset > valueLength_ || text.empty()) {
             return false;
@@ -75,11 +230,10 @@ namespace cx {
         u32 room = valueCapacity - valueLength_;
         u32 count = text.length() < room ? static_cast<u32>(text.length()) : room;
 
-        // Never cut a UTF-8 sequence at the capacity edge: drop the partial
-        // trailing cluster instead of storing continuation bytes.
-        if (count < text.length()) {
-            count = cx::prevClusterBoundary(text, count);
-        }
+        // Never cut a UTF-8 sequence at the capacity edge: stop on the last
+        // cluster boundary at or before the room left, and drop a trailing
+        // sequence the source itself cut short.
+        count = storableLength(text, count);
         if (count == 0) {
             return false;
         }
@@ -92,7 +246,10 @@ namespace cx {
         }
 
         valueLength_ += count;
+        // An insertion replaces the selection and collapses the anchor onto the
+        // caret, so nothing stays highlighted behind newly typed text.
         caret_ = offset + count;
+        anchor_ = caret_;
         invalidate();
 
         return true;
@@ -113,7 +270,10 @@ namespace cx {
     }
 
     void String::updateComposition(cx::StringView preview) {
-        const u32 length = preview.length() > valueCapacity ? valueCapacity : static_cast<u32>(preview.length());
+        // The preview lives in the same fixed buffer as the value, so it is
+        // truncated by the same cluster-safe rule: a preview never ends with
+        // half a code point, and committing it can never store one.
+        const u32 length = storableLength(preview, valueCapacity);
 
         for (u32 i = 0; i < length; ++i) {
             composition_[i] = static_cast<u8>(preview[i]);
@@ -129,9 +289,12 @@ namespace cx {
             return;
         }
 
-        // The committed bytes are inserted at the caret (the end for the
-        // default caret), so an IME commit is a paste-like edit and RTL text
-        // pasted into the todo input keeps its bytes intact.
+        // The committed bytes replace the selection and are inserted at the
+        // caret, so an IME commit is a paste-like edit and RTL text pasted into
+        // the todo input keeps its bytes intact.
+        if (hasSelection()) {
+            deleteRange(selectionBegin(), selectionEnd());
+        }
         insert(caret_, cx::StringView(composition_, compositionLength_));
         compositionLength_ = 0;
         composing_ = false;
@@ -188,20 +351,32 @@ namespace cx {
             case Key::Right: {
                 const cx::StringView value = Value();
                 const bool rtl = cx::textDirection(value) == cx::TextDirection::Rtl;
+                const bool shift = hasMod(event.mods, Mods::Shift);
 
                 // Left moves the caret's visual x left. In LTR text that is the
                 // previous logical cluster; in RTL text the text runs right to
                 // left, so it is the next logical cluster.
-                const bool forward = (event.key == Key::Left) == rtl;
+                const bool visualLeft = event.key == Key::Left;
+
+                if (hasSelection() && !shift) {
+                    // A plain arrow collapses the selection onto its visual
+                    // edge instead of moving one more cluster.
+                    moveCaret((visualLeft == rtl) ? selectionEnd() : selectionBegin(), false);
+                    return true;
+                }
+
+                const bool forward = visualLeft == rtl;
                 const u32 next = forward ? cx::nextClusterBoundary(value, caret_) : cx::prevClusterBoundary(value, caret_);
 
-                if (next != caret_) {
-                    caret_ = next;
-                    invalidate();
-                }
+                moveCaret(next, shift);
                 return true;
             }
             case Key::Backspace: {
+                if (hasSelection()) {
+                    deleteRange(selectionBegin(), selectionEnd());
+                    return true;
+                }
+
                 const u32 begin = cx::prevClusterBoundary(Value(), caret_);
 
                 if (begin < caret_) {
@@ -211,17 +386,94 @@ namespace cx {
 
                     valueLength_ -= caret_ - begin;
                     caret_ = begin;
+                    anchor_ = begin;
                     invalidate();
                 }
+                return true;
+            }
+            case Key::Delete: {
+                if (hasSelection()) {
+                    deleteRange(selectionBegin(), selectionEnd());
+                    return true;
+                }
+
+                // Deletes the cluster after the caret, mirroring Backspace. A
+                // Delete at the logical end is consumed and changes nothing.
+                const u32 end = cx::nextClusterBoundary(Value(), caret_);
+
+                if (end > caret_) {
+                    for (u32 i = end; i < valueLength_; ++i) {
+                        value_[caret_ + (i - end)] = value_[i];
+                    }
+
+                    valueLength_ -= end - caret_;
+                    invalidate();
+                }
+                return true;
+            }
+            case Key::Home:
+            case Key::End: {
+                // Logical edges of the single line: Home is the first cluster
+                // and End the last, whichever direction the value reads. In RTL
+                // text Home therefore sits at the visual right edge, exactly
+                // where the caret starts after typing. Shift keeps the anchor,
+                // so Shift+Home/End extends the selection to that edge.
+                const u32 next = event.key == Key::Home ? 0u : valueLength_;
+
+                moveCaret(next, hasMod(event.mods, Mods::Shift));
                 return true;
             }
             default:
                 break;
         }
 
-        u8 byte = 0;
+        // Ctrl chords are the field's shortcuts. Alt is left alone (a host may
+        // use it for menu access), and an unknown chord is not text: a host that
+        // reports the layout's character on the key event would otherwise type
+        // on Ctrl+C.
+        if (hasMod(event.mods, Mods::Ctrl)) {
+            if (hasMod(event.mods, Mods::Alt)) {
+                return false;
+            }
 
-        if (!keyByte(event, byte)) {
+            switch (event.key) {
+                case Key::A:
+                    selectAll();
+                    return true;
+                case Key::C:
+                    copySelection();
+                    return true;
+                case Key::X:
+                    cutSelection();
+                    return true;
+                case Key::V:
+                    paste();
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        if (hasMod(event.mods, Mods::Alt)) {
+            return false;
+        }
+
+        // A printable key replaces the selection: the highlighted range is the
+        // text the user is about to overwrite.
+        if (hasSelection()) {
+            deleteRange(selectionBegin(), selectionEnd());
+        }
+
+        // A backend-provided character wins over the key code: it is what the
+        // real layout produced (and the only source of non-ASCII typing).
+        if (printableText(event.text)) {
+            (void)insert(caret_, event.text);
+            return true;
+        }
+
+        const u8 byte = cx::keyAscii(event.key, event.mods);
+
+        if (byte == 0) {
             return false;
         }
 
@@ -274,6 +526,25 @@ namespace cx {
         const f32 displayWidth = display.empty() ? 0.0f : bricksTextBackend().measure(display, theme.textStyle);
         const f32 originX = rtl ? inner.x + inner.w - theme.insetX - displayWidth : inner.x + theme.insetX;
         const Point origin{originX, baselineY};
+
+        // Selection overlay: one translucent Rect behind the text, the same way
+        // the IME preview replaces the value instead of adding a command kind.
+        // The span follows the caret's visual mapping (prefix widths from the
+        // run's right edge in RTL text), so highlight and caret never disagree.
+        // While a composition preview is shown the preview owns the line and no
+        // highlight is drawn.
+        if (hasSelection() && !composing_ && !display.empty()) {
+            const u32 begin = selectionBegin();
+            const u32 end = selectionEnd();
+            const f32 beginWidth = bricksTextBackend().measure(cx::StringView(Value().data(), begin), theme.textStyle);
+            const f32 endWidth = bricksTextBackend().measure(cx::StringView(Value().data(), end), theme.textStyle);
+            const f32 from = rtl ? originX + displayWidth - endWidth : originX + beginWidth;
+            const f32 to = rtl ? originX + displayWidth - beginWidth : originX + endWidth;
+
+            if (to > from) {
+                out.rect(Rect{from, origin.y - metrics.ascent, to - from, metrics.ascent + metrics.descent}, theme.selection);
+            }
+        }
 
         if (!display.empty()) {
             out.text(origin, display, muted ? theme.muted : theme.text);

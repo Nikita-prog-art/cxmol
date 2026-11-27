@@ -82,15 +82,13 @@ namespace cx {
         // lowercase keysym with Shift in the state, but the uppercase range is
         // accepted too. Both physical shift keys report their own keysym, so
         // the left/right distinction survives unlike Qt's single Key_Shift.
+        // Printable keysyms are ASCII code points (GDK_KEY_comma == ','), so
+        // letters, digits and punctuation come from the shared table.
         inline Key keyFromKeyval(u32 keyval) noexcept {
-            if (keyval >= 'a' && keyval <= 'z') {
-                return static_cast<Key>(static_cast<u16>(Key::A) + static_cast<u16>(keyval - 'a'));
-            }
-            if (keyval >= 'A' && keyval <= 'Z') {
-                return static_cast<Key>(static_cast<u16>(Key::A) + static_cast<u16>(keyval - 'A'));
-            }
-            if (keyval >= '0' && keyval <= '9') {
-                return static_cast<Key>(static_cast<u16>(Key::Digit0) + static_cast<u16>(keyval - '0'));
+            const Key printable = keyFromAscii(keyval);
+
+            if (printable != Key::Unknown) {
+                return printable;
             }
             if (keyval >= keyF1 && keyval <= keyF12) {
                 return static_cast<Key>(static_cast<u16>(Key::F1) + static_cast<u16>(keyval - keyF1));

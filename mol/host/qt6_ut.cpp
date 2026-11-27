@@ -66,6 +66,25 @@ STD_TEST_SUITE(HostQt6Map) {
         STD_INSIST(cx::qt6::keyFromKeyCode(0u) == cx::Key::Unknown);
     }
 
+    // Qt::Key values for printable characters are their ASCII code points, so
+    // punctuation maps through the same table as letters and digits; a shifted
+    // symbol maps back to its physical key.
+    STD_TEST(PunctuationMapsThroughTheAsciiTable) {
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8';')) == cx::Key::Semicolon);
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8',')) == cx::Key::Comma);
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8'.')) == cx::Key::Period);
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8'/')) == cx::Key::Slash);
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8'-')) == cx::Key::Minus);
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8'=')) == cx::Key::Equal);
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8'`')) == cx::Key::Grave);
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8'[')) == cx::Key::LeftBracket);
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8'\\')) == cx::Key::Backslash);
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8']')) == cx::Key::RightBracket);
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8'\'')) == cx::Key::Apostrophe);
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8':')) == cx::Key::Semicolon);
+        STD_INSIST(cx::qt6::keyFromKeyCode(static_cast<u32>(u8'?')) == cx::Key::Slash);
+    }
+
     STD_TEST(ModifierBitsBecomeTheCxMask) {
         STD_INSIST(cx::qt6::modsFromModifierBits(0u) == cx::Mods::None);
         STD_INSIST(cx::qt6::modsFromModifierBits(cx::qt6::shiftModifier) == cx::Mods::Shift);

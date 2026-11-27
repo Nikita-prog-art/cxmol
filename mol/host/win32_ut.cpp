@@ -105,6 +105,73 @@ STD_TEST_SUITE(HostWin32) {
         }
     }
 
+    // Every printable key of a US layout maps to a logical key, punctuation
+    // included: the OEM virtual keys are not ASCII, so they have their own
+    // cases, and the shared keyAscii() turns them into ';' / ':'.
+    STD_TEST(VirtualKeysMapPrintablePunctuation) {
+        STD_INSIST(Win32Host::keyFromVirtualKey('A') == Key::A);
+        STD_INSIST(Win32Host::keyFromVirtualKey('Z') == Key::Z);
+        STD_INSIST(Win32Host::keyFromVirtualKey('7') == Key::Digit7);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_SPACE) == Key::Space);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_1) == Key::Semicolon);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_PLUS) == Key::Equal);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_COMMA) == Key::Comma);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_MINUS) == Key::Minus);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_PERIOD) == Key::Period);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_2) == Key::Slash);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_3) == Key::Grave);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_4) == Key::LeftBracket);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_5) == Key::Backslash);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_6) == Key::RightBracket);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_7) == Key::Apostrophe);
+        // The virtual-key range overlaps ASCII (VK_DELETE is 0x2E, VK_RIGHT is
+        // 0x27), so named keys are resolved before the printable fallback.
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_DELETE) == Key::Delete);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_INSERT) == Key::Insert);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_RIGHT) == Key::Right);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_END) == Key::End);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_NEXT) == Key::PageDown);
+        // A punctuation virtual key still types both of its symbols.
+        STD_INSIST(keyAscii(Key::Semicolon, Mods::Shift) == u8':');
+        STD_INSIST(keyAscii(Key::Equal, Mods::None) == u8'=');
+    }
+
+    // The requested shape really reaches the window: setCursor applies it once
+    // and WM_SETCURSOR re-applies it (Windows resets the cursor on every mouse
+    // move), which the counter proves without a visible window.
+    STD_TEST(CursorRequestReachesTheWindow) {
+        Win32Host host(HostConfig{u8"win32 cursor", Size{320.0f, 200.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+
+        HWND hwnd = nativeWindow(host);
+
+        STD_INSIST(hwnd != nullptr);
+        STD_INSIST(host.appliedCursor() == Cursor::Arrow);
+        STD_INSIST(host.cursorApplyCount() == 0);
+
+        host.setCursor(Cursor::Text);
+        STD_INSIST(host.appliedCursor() == Cursor::Text);
+        STD_INSIST(host.cursorApplyCount() == 1);
+
+        // The same shape makes no system call: the app loop forwards the
+        // request after every event.
+        host.setCursor(Cursor::Text);
+        STD_INSIST(host.cursorApplyCount() == 1);
+
+        // Windows asks on every mouse move; the message path re-applies the
+        // requested shape and answers for the client area.
+        const LRESULT answered = SendMessageW(hwnd, WM_SETCURSOR, reinterpret_cast<WPARAM>(hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+
+        STD_INSIST(answered == TRUE);
+        STD_INSIST(host.cursorApplyCount() == 2);
+        STD_INSIST(host.appliedCursor() == Cursor::Text);
+
+        host.setCursor(Cursor::Hand);
+        STD_INSIST(host.appliedCursor() == Cursor::Hand);
+        STD_INSIST(host.cursorApplyCount() == 3);
+    }
+
     // A hidden window with the requested logical size: the client rectangle is
     // size() * dpiScale() physical pixels, and the window was never shown.
     STD_TEST(HiddenWindowReportsSaneSizeAndDpi) {

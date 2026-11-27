@@ -1,4 +1,5 @@
 #include <mol/host/win32.h>
+#include <mol/host/clipboard.h>
 #include <mol/host/win32_gl.h>
 #include <mol/host/win32_uia.h>
 
@@ -19,7 +20,175 @@
 #include <imm.h>
 
 namespace cx {
+    Key Win32Host::keyFromVirtualKey(u32 vk) noexcept {
+        // Special keys first: the Windows virtual-key range overlaps ASCII
+        // (VK_DELETE is 0x2E, which is '.'), so a printable fallback must never
+        // see them. Letters and digits are their ASCII codes and fall through.
+        if (vk >= VK_F1 && vk <= VK_F12) {
+            return static_cast<Key>(static_cast<u16>(Key::F1) + static_cast<u16>(vk - VK_F1));
+        }
+
+        switch (vk) {
+            case VK_ESCAPE:
+                return Key::Escape;
+            case VK_RETURN:
+                return Key::Enter;
+            case VK_TAB:
+                return Key::Tab;
+            case VK_BACK:
+                return Key::Backspace;
+            case VK_SPACE:
+                return Key::Space;
+            case VK_DELETE:
+                return Key::Delete;
+            case VK_INSERT:
+                return Key::Insert;
+            case VK_LEFT:
+                return Key::Left;
+            case VK_RIGHT:
+                return Key::Right;
+            case VK_UP:
+                return Key::Up;
+            case VK_DOWN:
+                return Key::Down;
+            case VK_HOME:
+                return Key::Home;
+            case VK_END:
+                return Key::End;
+            case VK_PRIOR:
+                return Key::PageUp;
+            case VK_NEXT:
+                return Key::PageDown;
+            case VK_LSHIFT:
+                return Key::ShiftLeft;
+            case VK_RSHIFT:
+                return Key::ShiftRight;
+            case VK_LCONTROL:
+                return Key::CtrlLeft;
+            case VK_RCONTROL:
+                return Key::CtrlRight;
+            case VK_LMENU:
+                return Key::AltLeft;
+            case VK_RMENU:
+                return Key::AltRight;
+            // Printable punctuation of a US layout (the OEM keys). The shifted
+            // symbol of each comes from cx::keyAscii(), so a Win32 key event
+            // types ';' and ':' from the same VK.
+            case VK_OEM_1:
+                return Key::Semicolon;
+            case VK_OEM_PLUS:
+                return Key::Equal;
+            case VK_OEM_COMMA:
+                return Key::Comma;
+            case VK_OEM_MINUS:
+                return Key::Minus;
+            case VK_OEM_PERIOD:
+                return Key::Period;
+            case VK_OEM_2:
+                return Key::Slash;
+            case VK_OEM_3:
+                return Key::Grave;
+            case VK_OEM_4:
+                return Key::LeftBracket;
+            case VK_OEM_5:
+                return Key::Backslash;
+            case VK_OEM_6:
+                return Key::RightBracket;
+            case VK_OEM_7:
+                return Key::Apostrophe;
+            default:
+                return keyFromAscii(vk);
+        }
+    }
+
     namespace {
+        // Clipboard backend over CF_UNICODETEXT: the seam holds UTF-8, the OS
+        // copy is UTF-16, so Hebrew/Arabic values round-trip through another
+        // application. `user` is the host's HWND. A failure (no clipboard owner
+        // in the session, an allocation error) returns false and the seam keeps
+        // its in-process copy.
+        bool clipboardWrite(void* user, stl::StringView text) noexcept {
+            HWND hwnd = static_cast<HWND>(user);
+
+            if (!OpenClipboard(hwnd)) {
+                return false;
+            }
+            if (!EmptyClipboard()) {
+                CloseClipboard();
+                return false;
+            }
+
+            const auto source = reinterpret_cast<const char*>(text.data());
+            const int wideLength = MultiByteToWideChar(CP_UTF8, 0, source, static_cast<int>(text.length()), nullptr, 0);
+            HGLOBAL handle = wideLength > 0 ? GlobalAlloc(GMEM_MOVEABLE, (static_cast<size_t>(wideLength) + 1u) * sizeof(wchar_t)) : nullptr;
+            bool written = false;
+
+            if (handle != nullptr) {
+                auto* wide = static_cast<wchar_t*>(GlobalLock(handle));
+
+                if (wide != nullptr) {
+                    const int converted = MultiByteToWideChar(CP_UTF8, 0, source, static_cast<int>(text.length()), wide, wideLength);
+
+                    wide[wideLength] = L'\0';
+                    GlobalUnlock(handle);
+
+                    if (converted == wideLength) {
+                        // Ownership transfers to the clipboard only on success.
+                        written = SetClipboardData(CF_UNICODETEXT, handle) != nullptr;
+                    }
+                }
+
+                if (!written) {
+                    GlobalFree(handle);
+                }
+            }
+
+            CloseClipboard();
+
+            return written;
+        }
+
+        bool clipboardRead(void* user, stl::Buffer& out) noexcept {
+            HWND hwnd = static_cast<HWND>(user);
+
+            if (!OpenClipboard(hwnd)) {
+                return false;
+            }
+
+            HANDLE handle = GetClipboardData(CF_UNICODETEXT);
+            bool read = false;
+
+            if (handle != nullptr) {
+                const auto* wide = static_cast<const wchar_t*>(GlobalLock(handle));
+
+                if (wide != nullptr) {
+                    size_t wideLength = 0;
+
+                    while (wide[wideLength] != L'\0') {
+                        ++wideLength;
+                    }
+
+                    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(wideLength), nullptr, 0, nullptr, nullptr);
+
+                    if (bytes > 0) {
+                        stl::Buffer utf8(static_cast<size_t>(bytes));
+                        const int converted = WideCharToMultiByte(CP_UTF8, 0, wide, static_cast<int>(wideLength), static_cast<char*>(utf8.mutData()), bytes, nullptr, nullptr);
+
+                        if (converted == bytes) {
+                            out.append(utf8.data(), static_cast<size_t>(bytes));
+                            read = true;
+                        }
+                    }
+
+                    GlobalUnlock(handle);
+                }
+            }
+
+            CloseClipboard();
+
+            return read;
+        }
+
     u32 utf8Encode(u32 codepoint, u8* out) noexcept {
         if (codepoint < 0x80u) {
             out[0] = static_cast<u8>(codepoint);
@@ -207,64 +376,6 @@ namespace cx {
             return res;
         }
 
-        Key keyFromVirtualKey(WPARAM vk) noexcept {
-            if (vk >= 'A' && vk <= 'Z') {
-                return (Key)((u16)Key::A + (u16)(vk - 'A'));
-            }
-            if (vk >= '0' && vk <= '9') {
-                return (Key)((u16)Key::Digit0 + (u16)(vk - '0'));
-            }
-            if (vk >= VK_F1 && vk <= VK_F12) {
-                return (Key)((u16)Key::F1 + (u16)(vk - VK_F1));
-            }
-
-            switch (vk) {
-                case VK_ESCAPE:
-                    return Key::Escape;
-                case VK_RETURN:
-                    return Key::Enter;
-                case VK_TAB:
-                    return Key::Tab;
-                case VK_BACK:
-                    return Key::Backspace;
-                case VK_SPACE:
-                    return Key::Space;
-                case VK_DELETE:
-                    return Key::Delete;
-                case VK_INSERT:
-                    return Key::Insert;
-                case VK_LEFT:
-                    return Key::Left;
-                case VK_RIGHT:
-                    return Key::Right;
-                case VK_UP:
-                    return Key::Up;
-                case VK_DOWN:
-                    return Key::Down;
-                case VK_HOME:
-                    return Key::Home;
-                case VK_END:
-                    return Key::End;
-                case VK_PRIOR:
-                    return Key::PageUp;
-                case VK_NEXT:
-                    return Key::PageDown;
-                case VK_LSHIFT:
-                    return Key::ShiftLeft;
-                case VK_RSHIFT:
-                    return Key::ShiftRight;
-                case VK_LCONTROL:
-                    return Key::CtrlLeft;
-                case VK_RCONTROL:
-                    return Key::CtrlRight;
-                case VK_LMENU:
-                    return Key::AltLeft;
-                case VK_RMENU:
-                    return Key::AltRight;
-                default:
-                    return Key::Unknown;
-            }
-        }
 
         MouseButton buttonFromMessage(UINT msg, WPARAM wParam) noexcept {
             switch (msg) {
@@ -325,6 +436,11 @@ namespace cx {
     struct Win32Host::Impl {
         // Window state.
         HWND hwnd = nullptr;
+        // Cursor the view tree asked for, the shape last pushed to the window,
+        // and how many SetCursor calls the two paths made.
+        Cursor requestedCursor = Cursor::Arrow;
+        Cursor appliedCursor = Cursor::Arrow;
+        u64 cursorApplies = 0;
         HDC windowDc = nullptr;
         UINT dpi = 96;
         Size logical{1024.0f, 768.0f};
@@ -395,6 +511,30 @@ namespace cx {
 
         static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
         static bool ensureClass() noexcept;
+
+        // Pushes requestedCursor to the window. Both the direct path
+        // (Host::setCursor) and WM_SETCURSOR use it; Windows resets the cursor
+        // on a mouse move, so the message handler must re-apply it.
+        void applyCursor() noexcept {
+            // IDC_* are MAKEINTRESOURCE values, not strings: the wide API needs
+            // the same cast the window class registration uses.
+            HCURSOR shape = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
+
+            switch (requestedCursor) {
+                case Cursor::Text:
+                    shape = LoadCursorW(nullptr, (LPCWSTR)IDC_IBEAM);
+                    break;
+                case Cursor::Hand:
+                    shape = LoadCursorW(nullptr, (LPCWSTR)IDC_HAND);
+                    break;
+                default:
+                    break;
+            }
+
+            ++cursorApplies;
+            SetCursor(shape);
+            appliedCursor = requestedCursor;
+        }
         static BOOL CALLBACK registerClassOnce(PINIT_ONCE, PVOID, PVOID*) noexcept;
     };
 
@@ -739,6 +879,17 @@ namespace cx {
                 destroyed = true;
                 emit(Event{EventType::Quit});
                 return 0;
+            case WM_SETCURSOR:
+                // Windows asks the window which cursor to show; answer for the
+                // client area with the shape the view tree requested and
+                // re-apply it, because it resets the cursor on every mouse
+                // move. Non-client areas keep the class cursor.
+                if (LOWORD(lParam) == HTCLIENT) {
+                    applyCursor();
+                    return TRUE;
+                }
+
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
             case WM_MOUSEMOVE: {
                 Event event;
 
@@ -795,7 +946,7 @@ namespace cx {
                 Event event;
 
                 event.type = EventType::KeyDown;
-                event.key = keyFromVirtualKey(wParam);
+                event.key = Win32Host::keyFromVirtualKey(static_cast<u32>(wParam));
                 event.mods = modsNow();
                 emit(event);
                 return 0;
@@ -805,7 +956,7 @@ namespace cx {
                 Event event;
 
                 event.type = EventType::KeyUp;
-                event.key = keyFromVirtualKey(wParam);
+                event.key = Win32Host::keyFromVirtualKey(static_cast<u32>(wParam));
                 event.mods = modsNow();
                 emit(event);
                 return 0;
@@ -1129,12 +1280,17 @@ namespace cx {
         impl_->resizeToLogical(requested);
         impl_->refreshClient();
         impl_->frameNeeded = true;
+        // A real system clipboard is available now: Ctrl+C/X/V cross
+        // applications instead of staying in-process.
+        clipboard().install(&clipboardRead, &clipboardWrite, hwnd);
     }
 
     Win32Host::~Win32Host() {
         if (!impl_) {
             return;
         }
+
+        clipboard().uninstall(impl_->hwnd);
 
         if (impl_->uia != nullptr) {
             win32UiaDestroy(impl_->uia);
@@ -1166,6 +1322,28 @@ namespace cx {
 
         delete impl_;
         impl_ = nullptr;
+    }
+
+    void Win32Host::setCursor(Cursor cursor) {
+        if (!impl_) {
+            return;
+        }
+
+        impl_->requestedCursor = cursor;
+
+        // Apply immediately so the change is visible before the next mouse
+        // move; a repeated identical request makes no system call.
+        if (impl_->hwnd != nullptr && impl_->appliedCursor != cursor) {
+            impl_->applyCursor();
+        }
+    }
+
+    Cursor Win32Host::appliedCursor() const noexcept {
+        return impl_ ? impl_->appliedCursor : Cursor::Arrow;
+    }
+
+    u64 Win32Host::cursorApplyCount() const noexcept {
+        return impl_ ? impl_->cursorApplies : 0;
     }
 
     bool Win32Host::available() const noexcept {

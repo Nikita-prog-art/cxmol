@@ -147,9 +147,26 @@ and empty lists are no-ops.
   → next/previous focusable in tree order, mouse down on a focusable view → focus.
   Painting clips children when `clipsChildren()` is set and offsets them by
   `scrollOffset()`.
+- Cursor: a view overrides `cursor()` (String → Text, Button → Hand),
+  `ViewRoot::cursor()` reports the first non-Arrow request of the hover chain,
+  and the app loop forwards it to `Host::setCursor()`. A host applies it only
+  when the shape changed: `HeadlessHost` records and counts it, `SDL3Host`
+  caches system cursors and calls `SDL_SetCursor`, `Win32Host` calls
+  `SetCursor` and re-applies from `WM_SETCURSOR` (Windows resets the cursor on
+  every mouse move).
 - IME composition lives on the focused `String`: `startComposition`,
   `updateComposition`, `commitComposition` (one frame), `cancelComposition`.
   Preview text is an overlay on the value — no new draw commands.
+- Selection lives on the focused `String` as well: a caret and an anchor, both
+  on cluster boundaries. Shift+arrows and Shift+Home/End extend it, a plain
+  arrow collapses it, Ctrl+A/C/X/V go through `cx::clipboard()`, and typing,
+  pasting or an IME commit replaces it. The highlight is one translucent `Rect`
+  behind the text (`Theme::selection`), again no new draw command kind.
+- `cx::clipboard()` (`mol/host/clipboard.h`) is the process-wide seam: a fixed
+  in-process copy that always works, plus an optional system backend a host
+  installs (`SDL3Host` → `SDL_SetClipboardText`, `Win32Host` →
+  `CF_UNICODETEXT`). `set()` writes through, `refresh()` pulls the system copy in
+  before a paste; a failure keeps the in-process copy.
 - Introspection: `viewKind()` and `dumpProps()` feed `cx::dumpViewTree`, a
   deterministic pre-order dump with bounds and flags, used by `todo --inspector`.
 
@@ -213,7 +230,7 @@ Rules that hold across backends:
 - Direction: `textDirection()` applies UAX#9 P2/P3 (first strong character,
   `Neutral` when there is none), Pango sets the paragraph level from it and
   reorders mixed runs visually; `String` aligns RTL values to the inner right
-  edge. Caret and Backspace move by editing cluster, never by byte.
+  edge. Caret, Delete and Backspace move by editing cluster, never by byte.
 - Line breaking is inherited by every backend (`TextBackend::breakLines`) and is
   the pairwise subset of UAX#14: opportunity after a space, ZWSP and hyphen,
   glue on both sides of NBSP/WJ, no break before a closer or after an opener, no
@@ -221,6 +238,20 @@ Rules that hold across backends:
   on cluster boundaries (base + marks, whole ZWJ sequence), never starting a line
   with a combining mark; `advance` per code point is the width, so a proportional
   face breaks approximately while `shape()` stays exact.
+- Keys carry printable punctuation, not just letters/digits: `cx::keyAscii(key,
+  mods)` is the one table (US layout, Shift gives `!` / `:` / `?` …) and
+  `cx::keyFromAscii(code)` is its inverse, which every ASCII-keyed backend maps
+  through. A host that knows the layout's character (Qt6, GTK4) also fills
+  `Event::text` on a key down and the widget prefers it over the key code.
+- `String` state is fixed-size: `setValue()`, the composition preview and
+  insertions truncate on an editing-cluster boundary and never store half a
+  code point, so `Value()` is valid UTF-8 whenever its input prefix is.
+- Selection is an anchor plus the caret, drawn as one translucent `Rect` behind
+  the text (`Theme::selection`, no new draw command); `Ctrl+A/C/X/V` go through
+  the process-wide `mol/host/clipboard.h` seam (4096 bytes, system backend when
+  the host has one) and typing, paste or an IME commit replace the selection.
+- The cursor shape the view asks for is applied by the host (`Host::setCursor`,
+  a no-op default; SDL3 caches `SDL_Cursor`, Win32 re-applies on `WM_SETCURSOR`).
 - No text backend keeps caret/selection state: it is view-level, which is why
   the stub can drive the same editing tests as Pango.
 
@@ -258,8 +289,8 @@ Rules that hold across backends:
 | Host | Notes |
 | --- | --- |
 | `HeadlessHost` | scriptable events, in-memory presents, counters; drives every UI test without a display |
-| `SDL3Host` | SDL3 window + `Sdl3GlSurface`; `SDL_VIDEODRIVER=offscreen` for headless GL; compiles out under `__has_include` |
-| `Win32Host` | `WM_SIZE`/`WM_DPICHANGED`/`WM_PAINT`/`WM_IME_*`, DPI from `GetDpiForWindow`, idle via `MsgWaitForMultipleObjectsEx`, DIB `BitBlt` present, WGL 3.3 core, GDI `captureClientArea`/`writeBmp`, UIA provider hooks |
+| `SDL3Host` | SDL3 window + `Sdl3GlSurface`; `SDL_VIDEODRIVER=offscreen` for headless GL; compiles out under `__has_include`; installs the SDL clipboard backend |
+| `Win32Host` | `WM_SIZE`/`WM_DPICHANGED`/`WM_PAINT`/`WM_IME_*`, DPI from `GetDpiForWindow`, idle via `MsgWaitForMultipleObjectsEx`, DIB `BitBlt` present, WGL 3.3 core, GDI `captureClientArea`/`writeBmp`, UIA provider hooks, `CF_UNICODETEXT` clipboard backend |
 | `EmbedHost` | platform-free: caller canvas, thread-safe event queue, damage present; the shape Qt/GTK adapters sit on |
 | `Qt6Embed` | `QWidget` without `Q_OBJECT`/signals; `QImage::Format_RGBA8888` matches `Canvas`, so present is a copy |
 | `Gtk4Embed` | `GtkDrawingArea` + five event controllers; cairo `ARGB32` needs a premultiply + channel swap per damaged pixel |
@@ -433,6 +464,14 @@ Environment facts and failure modes worth knowing before touching this code:
   adapters expose `dispatch*` entry points and `paintToCairo` for testing;
   `CAIRO_FORMAT_ARGB32` is premultiplied BGRA, not RGBA. Qt allows one
   `QApplication` per process.
+- **SDL3 reports one keystroke twice**: `SDL_EVENT_KEY_DOWN` (which maps to a
+  logical `Key` and types) and `SDL_EVENT_TEXT_INPUT` (which commits at the
+  caret). `SDL3Host` drops the text event when it is exactly the single ASCII
+  byte of the printable key it just delivered; composed/multi-byte input has no
+  matching printable key and still commits.
+- **Windows virtual keys overlap ASCII**: `VK_DELETE` is `0x2E` (`'.'`) and
+  `VK_RIGHT` is `0x27` (`'\''`), so `Win32Host::keyFromVirtualKey` resolves the
+  named keys first and only then falls back to the printable table.
 - **`stl::Buffer::grow()` keeps `used()`, not `length()`** — raw storage must be
   bounded by `capacity()`, or presents silently do nothing.
 - **`u8` is `char8_t`**: casts to `BYTE*`/`char*` are explicit.

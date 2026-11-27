@@ -20,14 +20,9 @@ namespace cx {
 
     class ViewRoot;
 
-    // Mouse cursor a view asks the host to show while the view is hovered.
-    // M1 keeps this view-side only: mol/host has no cursor API yet, so the app
-    // reads ViewRoot::cursor() and decides what to do with it.
-    enum class Cursor : u8 {
-        Arrow,
-        Text,
-        Hand,
-    };
+    // Cursor is defined by mol/host (host.h): a view requests a shape while it
+    // is hovered, ViewRoot::cursor() reports the request of the hover chain and
+    // the app loop forwards it to Host::setCursor().
 
     // Logical pixels scrolled by one wheel notch. A wheel event carries notches
     // (see cx::Event::wheel), so ViewRoot::handle() multiplies by this value.
@@ -552,8 +547,9 @@ namespace cx {
         View* hovered() const noexcept;
 
         // Cursor requested by the hover chain: the first non-Arrow cursor from
-        // the hovered view up to the root, or Arrow. mol/host has no cursor
-        // API in M1, so nothing applies this to a real window yet.
+        // the hovered view up to the root, or Arrow. The app loop forwards it to
+        // Host::setCursor() (see mol/host/host.h), which is the only place that
+        // touches a window.
         Cursor cursor() const noexcept;
 
         const stl::ObjPool::Ref& pool() const noexcept;
