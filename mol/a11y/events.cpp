@@ -63,6 +63,22 @@ namespace cx {
             return at;
         }
 
+        // Character offset of byte offset `byte`; a byte inside a sequence is
+        // pulled back to the character that starts at or before it.
+        u32 charOfByte(stl::StringView text, u32 byte) noexcept {
+            const u32 limit = byte > text.length() ? static_cast<u32>(text.length()) : byte;
+            const u8* bytes = text.data();
+            u32 count = 0;
+
+            for (u32 i = 0; i < limit; ++i) {
+                if (!isContinuationByte(bytes[i])) {
+                    ++count;
+                }
+            }
+
+            return count;
+        }
+
         // First byte that differs, pulled back onto a code point boundary of
         // `before` so a UTF-8 sequence is never split across an inserted and a
         // deleted span.
@@ -79,6 +95,29 @@ namespace cx {
             }
 
             return prefix;
+        }
+
+        // Bytes at the end that are identical after `prefix`. Trimming them is
+        // what turns "insert at 4" into a 5-character TextChanged span instead
+        // of a span over the whole moved suffix ("cold milk"): atk-adaptor's
+        // text-changed (start, length) reports the edited range, and a screen
+        // reader announces exactly that. Never starts inside a UTF-8 sequence.
+        u32 commonSuffix(stl::StringView before, stl::StringView after, u32 prefix) noexcept {
+            const u32 beforeRoom = static_cast<u32>(before.length()) - prefix;
+            const u32 afterRoom = static_cast<u32>(after.length()) - prefix;
+            const u32 limit = beforeRoom < afterRoom ? beforeRoom : afterRoom;
+            u32 suffix = 0;
+
+            while (suffix < limit
+                   && before.data()[before.length() - 1u - suffix] == after.data()[after.length() - 1u - suffix]) {
+                ++suffix;
+            }
+
+            while (suffix > 0u && isContinuationByte(after.data()[after.length() - suffix])) {
+                --suffix;
+            }
+
+            return suffix;
         }
 
         struct DiffState {
@@ -105,8 +144,11 @@ namespace cx {
                 const stl::StringView oldText = before.valueOf(oldIndex);
                 const stl::StringView newText = after.valueOf(node);
                 const u32 prefix = commonPrefix(oldText, newText);
-                const u32 oldChars = charCount(stl::StringView(oldText.data() + prefix, oldText.length() - prefix));
-                const u32 newChars = charCount(stl::StringView(newText.data() + prefix, newText.length() - prefix));
+                const u32 suffix = commonSuffix(oldText, newText, prefix);
+                const u32 oldChangedBytes = static_cast<u32>(oldText.length()) - prefix - suffix;
+                const u32 newChangedBytes = static_cast<u32>(newText.length()) - prefix - suffix;
+                const u32 oldChars = charCount(stl::StringView(oldText.data() + prefix, oldChangedBytes));
+                const u32 newChars = charCount(stl::StringView(newText.data() + prefix, newChangedBytes));
                 const u32 start = charCount(stl::StringView(newText.data(), prefix));
 
                 if (oldChars != 0u) {
@@ -186,6 +228,23 @@ namespace cx {
 
             if (old.enabled != node.enabled) {
                 state.add(node.enabled ? A11yEventKind::EnabledChanged : A11yEventKind::DisabledChanged, i);
+            }
+
+            if (old.caret != node.caret) {
+                state.add(A11yEventKind::TextCaretMoved, i, a11yNoNode, charOfByte(after.valueOf(i), node.caret));
+            }
+
+            const bool oldSelected = old.selectionStart != a11yNoOffset && old.selectionEnd != a11yNoOffset
+                && old.selectionEnd > old.selectionStart;
+            const bool newSelected = node.selectionStart != a11yNoOffset && node.selectionEnd != a11yNoOffset
+                && node.selectionEnd > node.selectionStart;
+
+            if (oldSelected != newSelected
+                || (newSelected && (old.selectionStart != node.selectionStart || old.selectionEnd != node.selectionEnd))) {
+                const u32 start = newSelected ? charOfByte(after.valueOf(i), node.selectionStart) : 0;
+                const u32 end = newSelected ? charOfByte(after.valueOf(i), node.selectionEnd) : 0;
+
+                state.add(A11yEventKind::TextSelectionChanged, i, a11yNoNode, start, end > start ? end - start : 0);
             }
 
             if (old.childCount != node.childCount) {
