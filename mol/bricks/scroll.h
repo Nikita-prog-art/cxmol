@@ -23,6 +23,13 @@ namespace cx {
     //
     // A scroll container grows in a flex container: its viewport, not its
     // content, has the size its parent gives it.
+    //
+    // `Disabled` is the View-level state source (see view.h) and this brick (and
+    // its List subclass) gives it meaning: View::scrollable() is false while
+    // disabled, so ViewRoot::handleWheel() passes the notch to an enabled
+    // scrollable ancestor instead of consuming it, and no scroll indicator is
+    // painted. The content, the offset and the place in the tree stay as they
+    // are, and the a11y snapshot reports enabled=false.
     class Scroll: public View {
     public:
         Scroll() noexcept;

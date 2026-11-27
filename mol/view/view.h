@@ -179,9 +179,43 @@ namespace cx {
         // content size. Default false.
         virtual bool growsInFlex() const;
 
+        // ---- enabled -----------------------------------------------------
+
+        // Whether this node is disabled. This is the one state source behind
+        // every "enabled" question: a disabled node is not focusable (see
+        // canFocus()), is not a wheel target (see scrollable()), ignores the
+        // input its subclass implements, and reports a11yEnabled() false, which
+        // the snapshot publishes as AT-SPI !ENABLED/!SENSITIVE and UIA
+        // IsEnabled=false. It stays in the tree and in the a11y snapshot, so a
+        // reader can still announce it.
+        //
+        // Spelled here by hand rather than with CX_PROP(bool, Disabled) because
+        // disabling is a state change with one extra rule: the focused view
+        // blurs immediately, so a disabled node never keeps the keyboard (its
+        // a11y state says it is not focusable). The rest is exactly CX_PROP:
+        // `setDisabled(value)` is a no-op on an equal value and invalidates once.
+        void setDisabled(bool disabled) {
+            if (disabled_ == disabled) {
+                return;
+            }
+
+            disabled_ = disabled;
+
+            if (disabled_) {
+                blur();
+            }
+
+            invalidate();
+        }
+
+        bool Disabled() const noexcept {
+            return disabled_;
+        }
+
         // ---- focus -------------------------------------------------------
 
-        // Focusability is opt-in: a plain container is not focusable. A
+        // Focusability is opt-in: a plain container is not focusable, and a
+        // disabled view is never focusable even when its class opted in. A
         // focusable view can take focus with focus(), a mouse press on it (or
         // on a non-focusable descendant of it) and Tab / Shift+Tab.
         bool canFocus() const noexcept;
@@ -228,7 +262,8 @@ namespace cx {
 
         // True when contentSize() is larger than the viewport, i.e. when
         // scrollBy() can move in at least one axis. Only such a view is a
-        // wheel target.
+        // wheel target. A disabled container is never a wheel target: the notch
+        // bubbles to an enabled scrollable ancestor instead of being consumed.
         bool scrollable() const noexcept;
 
         // Largest reachable offset: max(0, contentSize() - viewport) per axis.
@@ -292,7 +327,9 @@ namespace cx {
         // Whether the node accepts interaction. A disabled node still appears
         // in the tree (a screen reader must be able to read it) but is reported
         // as not ENABLED/SENSITIVE by AT-SPI and IsEnabled=false by UIA.
-        // Default true; Button overrides it with !Disabled().
+        // Default: !Disabled(), so every brick and every plain View shares one
+        // enabled state source; a subclass may override it only when it has a
+        // different state to report (none does today).
         virtual bool a11yEnabled() const noexcept;
 
         // Writable accessible value: called on the app thread when an
@@ -364,6 +401,7 @@ namespace cx {
         Cursor cursor_ = Cursor::Arrow;
         bool arranged_ = false;
         bool dirty_ = true;
+        bool disabled_ = false;
         bool canFocus_ = false;
         bool clipsChildren_ = false;
         bool hasContentSize_ = false;

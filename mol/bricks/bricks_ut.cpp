@@ -593,6 +593,89 @@ STD_TEST_SUITE(BricksString) {
         STD_INSIST(hasText(bench.dump(), u8"typed"));
         STD_INSIST(!hasText(bench.dump(), u8"hint"));
     }
+
+    // `Disabled` is the View state source (see view.h), and a text field gives
+    // it its editing meaning: a disabled field does not focus (a press leaves
+    // focus alone, Tab steps over it), ignores typing, IME and accessible
+    // writes, advertises the arrow cursor instead of the text cursor, paints no
+    // caret, and keeps its value and its place in the tree.
+    STD_TEST(DisabledIsNotEditableAndTabSkipsIt) {
+        Bench bench;
+        auto* page = bench.root.make<cx::Page>();
+        auto* field = bench.root.make<cx::String>();
+        auto* button = bench.root.make<cx::Button>();
+
+        field->setHint(StringView(u8"hint"));
+        field->setValue(StringView(u8"keep"));
+        field->setDisabled(true);
+        button->setLabel(StringView(u8"go"));
+        page->setPadding(0.0f);
+        page->setGap(0.0f);
+        page->addChild(field);
+        page->addChild(button);
+        bench.attach(page);
+        bench.layout(cx::Rect{0.0f, 0.0f, 200.0f, 100.0f});
+        bench.paint();
+
+        STD_INSIST(field->Disabled());
+        STD_INSIST(!field->a11yEnabled());
+        STD_INSIST(!field->canFocus());
+        STD_INSIST(!field->focus());
+        STD_INSIST(bench.root.focused() == nullptr);
+        STD_INSIST(field->cursor() == cx::Cursor::Arrow);
+
+        // A press lands on the field but must not focus it, and the event is not
+        // swallowed either (nothing handled it).
+        STD_INSIST(!bench.handle(mouseDownEvent(field->bounds().center())));
+        STD_INSIST(!field->focused());
+        STD_INSIST(bench.root.focused() == nullptr);
+
+        // Typing with no focused view changes nothing and costs no frame.
+        const u64 frames = bench.frames();
+        STD_INSIST(!bench.handle(keyEvent(cx::Key::A)));
+        STD_INSIST(field->Value() == StringView(u8"keep"));
+        STD_INSIST(bench.frames() == frames);
+
+        // IME composition and the accessible write are closed paths too.
+        cx::Event ime;
+        ime.type = cx::EventType::CompositionStart;
+        ime.text = cx::StringView(u8"x");
+        STD_INSIST(!field->onEvent(ime));
+        STD_INSIST(!field->composing());
+        STD_INSIST(!field->a11ySetValue(StringView(u8"nope")));
+        STD_INSIST(field->Value() == StringView(u8"keep"));
+
+        // Tab starts at the button: the disabled field is not in the cycle.
+        STD_INSIST(bench.handle(keyEvent(cx::Key::Tab)));
+        STD_INSIST(bench.root.focused() == button);
+
+        // Repaint the whole scene: the damage-aware walk prunes the clean field
+        // after a focus-only change, and the assertions below inspect the list.
+        bench.root.invalidate();
+        bench.paint();
+
+        // The paint shows the value but no caret (a disabled field is not an
+        // editing surface).
+        u32 carets = 0;
+        for (const cx::DrawCommand& command : bench.list.commands()) {
+            if (command.kind == cx::DrawCommandKind::Rect && command.rect.w == 1.0f) {
+                ++carets;
+            }
+        }
+        STD_INSIST(carets == 0);
+        STD_INSIST(hasText(bench.dump(), u8"keep"));
+
+        // Re-enabling restores focusability and editing, and Tab now reaches it
+        // first in tree order.
+        field->setDisabled(false);
+        STD_INSIST(field->a11yEnabled());
+        STD_INSIST(field->canFocus());
+        bench.paint();
+        STD_INSIST(bench.handle(keyEvent(cx::Key::Tab)));
+        STD_INSIST(bench.root.focused() == field);
+        STD_INSIST(bench.handle(keyEvent(cx::Key::Z)));
+        STD_INSIST(field->Value() == StringView(u8"keepz"));
+    }
 }
 
 STD_TEST_SUITE(BricksRow) {
@@ -816,5 +899,65 @@ STD_TEST_SUITE(BricksList) {
         bench.paint();
         STD_INSIST(bench.list.commands().length() >= 1);
         STD_INSIST(!bench.paint());
+    }
+
+    // List inherits the Scroll/View disabled state: a disabled list keeps its
+    // rows, its offset and its place, but ViewRoot routes the wheel past it
+    // (View::scrollable() is false), nothing is scrolled and no frame is spent.
+    // The rows stay in the tree, so the a11y snapshot still walks them.
+    STD_TEST(DisabledListIgnoresTheWheelAndKeepsItsRows) {
+        Bench bench;
+        auto* list = bench.root.make<cx::List>();
+        auto* rows = bench.mem.atom<u32>(10'000u);
+        RowPool pool;
+
+        list->setRowHeight(16.0f);
+        list->setRowFactory(&makeTestRow, &pool);
+        list->bindRows(rows);
+        bench.attach(list);
+        bench.layout(cx::Rect{0.0f, 0.0f, 200.0f, 160.0f});
+        bench.paint();
+        STD_INSIST(list->scrollable());
+        STD_INSIST(pool.created == 11u);
+
+        list->setDisabled(true);
+        STD_INSIST(bench.paint());
+        STD_INSIST(!list->a11yEnabled());
+        STD_INSIST(!list->scrollable());
+
+        // The visible window, the pooled rows and the painted content are
+        // untouched; only the scroll indicator is gone (it would advertise a
+        // gesture the list no longer accepts).
+        STD_INSIST(pool.created == 11u);
+        STD_INSIST(list->childCount() == 11u);
+        STD_INSIST(list->visibleRows() == 10u);
+
+        u32 minIndex = 0;
+        u32 maxIndex = 0;
+        u32 rounds = 0;
+
+        for (const cx::DrawCommand& command : bench.list.commands()) {
+            if (command.kind == cx::DrawCommandKind::Round) {
+                ++rounds;
+            }
+        }
+
+        STD_INSIST(rounds == 0u);
+        STD_INSIST(paintedRows(bench.list, 0.0f, 160.0f, minIndex, maxIndex) == 10u);
+        STD_INSIST(minIndex == 0u);
+
+        // A wheel notch is not swallowed by the disabled list: nothing scrolls,
+        // nothing is invalidated, and the next paint is the clean no-op frame.
+        const u64 frames = bench.frames();
+        STD_INSIST(!bench.handle(wheelEvent(cx::Point{100.0f, 80.0f}, 0.0f, -1.0f)));
+        STD_INSIST(list->scrollOffset().y == 0.0f);
+        STD_INSIST(!bench.paint());
+        STD_INSIST(bench.frames() == frames);
+
+        // Re-enabling restores the wheel path; the offset starts where it was.
+        list->setDisabled(false);
+        bench.paint();
+        STD_INSIST(bench.handle(wheelEvent(cx::Point{100.0f, 80.0f}, 0.0f, -1.0f)));
+        STD_INSIST(list->scrollOffset().y == cx::wheelScrollStep);
     }
 }

@@ -108,8 +108,4 @@ namespace cx {
         stl::StringView text = Label();
         out.append(text.data(), text.length());
     }
-
-    bool Button::a11yEnabled() const noexcept {
-        return !Disabled();
-    }
 }

@@ -80,7 +80,12 @@ namespace cx {
 
     void Scroll::paint(DrawList& out) const {
         out.rect(bounds(), bricksTheme().surface);
-        paintIndicators(out);
+
+        // A disabled container cannot be scrolled, so it does not advertise a
+        // scrollbar; the surface still paints and the children keep their place.
+        if (!Disabled()) {
+            paintIndicators(out);
+        }
     }
 
     char const* Scroll::viewKind() const noexcept {

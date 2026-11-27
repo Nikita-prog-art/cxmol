@@ -31,6 +31,14 @@ namespace cx {
     // before the caret, Enter invokes Submit, Escape blurs. Keys still produce
     // ASCII only; non-ASCII text arrives through setValue() or the IME
     // composition events (which commit arbitrary UTF-8 at the caret).
+    //
+    // `Disabled` is the View-level state source (see view.h) and this brick
+    // gives it meaning: a disabled field is not a Tab stop (View::canFocus()
+    // consults a11yEnabled()), ignores typing, IME composition and accessible
+    // writes, asks for the arrow cursor instead of the text cursor, and paints
+    // muted with no caret. It stays in the tree, keeps its value and its place,
+    // and the a11y snapshot reports enabled=false — a reader can still announce
+    // it. Disabling a focused field blurs it.
     class String: public View {
     public:
         static constexpr u32 valueCapacity = 64;
