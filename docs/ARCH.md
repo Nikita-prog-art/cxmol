@@ -58,7 +58,7 @@ everything else may depend on them, they depend on nothing in-tree.
 | `mol/action`, `mol/frame` | side effects and the frame queue | `Action`, `Frame::schedule(deadline)`, `request_frame()`, frame/action counters |
 | `mol/paint` | frozen vocabulary and the display list | `Size/Point/Rect/Color`, `Canvas`, `DrawList` (`rect`, `round`, `clip`, `text`, `image`, `toText()`), `Damage` |
 | `mol/raster` | CPU RGBA8 rasterizer | `rasterize(DrawList, Canvas, Damage?, TextBackend*)`; AA rects/rounds, clip, text via backend, opaque-rect fast paths |
-| `mol/text` | the text contract | `TextBackend` (`match`/`shape`/`rasterize`/`metrics`), deterministic `stub`, `breakLines`, `textDirection`, `nextClusterBoundary`/`prevClusterBoundary` |
+| `mol/text` | the text contract | `TextBackend` (`match`/`shape`/`rasterize`/`metrics`), deterministic `stub`, UAX#14 `breakLines`, `textDirection`, `nextClusterBoundary`/`prevClusterBoundary` |
 | `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend | `SdlTtfBackend`, `GlyphAtlas` keyed by (font, size, dpi), committed DejaVuSans |
 | `mol/text/pango` | native Linux shaping | `PangoTextBackend`: itemize + `pango_reorder_items`, FreeType A8 ink, bounded LRU shape/metrics cache |
 | `mol/text/dwrite` | Windows shaping | `DirectWriteTextBackend`: `IDWriteTextAnalyzer`, grayscale-AA A8 masks, in-memory font file |
@@ -191,6 +191,13 @@ Rules that hold across backends:
   `Neutral` when there is none), Pango sets the paragraph level from it and
   reorders mixed runs visually; `String` aligns RTL values to the inner right
   edge. Caret and Backspace move by editing cluster, never by byte.
+- Line breaking is inherited by every backend (`TextBackend::breakLines`) and is
+  the pairwise subset of UAX#14: opportunity after a space, ZWSP and hyphen,
+  glue on both sides of NBSP/WJ, no break before a closer or after an opener, no
+  break before a mark or after a ZWJ. A word with no opportunity at all is split
+  on cluster boundaries (base + marks, whole ZWJ sequence), never starting a line
+  with a combining mark; `advance` per code point is the width, so a proportional
+  face breaks approximately while `shape()` stays exact.
 - No text backend keeps caret/selection state: it is view-level, which is why
   the stub can drive the same editing tests as Pango.
 

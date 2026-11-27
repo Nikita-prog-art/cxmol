@@ -154,17 +154,40 @@ namespace cx {
         // Shaped width of the whole text, without storing glyphs.
         f32 measure(stl::StringView text, TextStyle style) const noexcept;
 
-        // Deterministic greedy line breaking. Only ASCII space (U+0020) is a
-        // delimiter; runs of spaces are skipped at a break, all other bytes
-        // (including tabs and newlines) are ordinary characters. A word that is
-        // wider than the line is split at code point boundaries and a line always
-        // takes at least one character, so even maxWidth <= 0 terminates with one
-        // character per line. There is no hyphenation and no locale rule.
+        // Deterministic greedy line breaking with the break opportunities of
+        // UAX#14 that the widgets need:
         //
-        // Empty or all-space text is one empty line {0, 0}. Lines never start or
-        // end with a delimiter space; the first byte of the next line follows the
-        // skipped spaces. Spans are written in order into `spans[0..capacity)`;
-        // the returned count and height always cover the whole text.
+        //  - a break is allowed after a run of ASCII spaces (U+0020) and after a
+        //    zero width space (U+200B), and after a hyphen or dash (U+002D,
+        //    U+00AD, U+2010..U+2015, U+2E17), but never *before* a hyphen;
+        //  - NBSP, the figure and narrow NBSP, the word joiner and U+FEFF glue
+        //    their neighbours: no opportunity on either side;
+        //  - opening punctuation (brackets, guillemets, opening quotes) is never
+        //    left at the end of a line and closing punctuation (brackets,
+        //    guillemets, quotes, comma, full stop, ellipsis, CJK stops) never
+        //    starts one;
+        //  - a base and its combining marks (Mn/Me), variation selectors and
+        //    emoji modifiers are one cluster, as is a whole ZWJ sequence, so no
+        //    line starts with an extending code point and no ZWJ sequence is cut;
+        //  - glue characters do not break, but a word with no opportunity at all
+        //    is still split when it is wider than the line (a line always takes
+        //    at least one cluster, so even maxWidth <= 0 terminates with one
+        //    cluster per line).
+        //
+        // A forced split cuts on a cluster boundary and keeps a closer or a
+        // hyphen on the preceding line, so "base + marks" is never separated and
+        // a line never starts with a closer. A delimiter space and the marks
+        // that follow it belong to neither line: the next line starts at the
+        // first cluster after the run. Tabs, newlines and all other bytes are
+        // ordinary characters. There is no hyphenation, no dictionary and no
+        // locale rule; the rules above are the pairwise subset of UAX#14, not
+        // the full table (numbers, Indic and Thai dictionaries are out of scope).
+        //
+        // Empty or all-space text is one empty line {0, 0}. Spans are written in
+        // order into `spans[0..capacity)`; the returned count and height always
+        // cover the whole text. Widths are measured with TextMetrics::advance per
+        // code point, so a proportional backend breaks approximately (shape()
+        // has the exact widths).
         LineLayout breakLines(stl::StringView text, TextStyle style, f32 maxWidth, LineSpan* spans = nullptr, size_t capacity = 0) const noexcept;
 
         // Total number of lines for the same layout, without a span buffer.

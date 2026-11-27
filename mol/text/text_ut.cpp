@@ -49,6 +49,85 @@ namespace {
 
         return count;
     }
+
+    // First code point of the UTF-8 sequence at `offset`. Malformed bytes and a
+    // truncated tail map to the byte itself, like every decoder in mol/text.
+    u32 codepointAt(StringView text, size_t offset) {
+        if (offset >= text.length()) {
+            return 0;
+        }
+
+        const u32 b0 = text[offset];
+
+        if (b0 < 0x80) {
+            return b0;
+        }
+
+        size_t length = 0;
+
+        if ((b0 & 0xE0u) == 0xC0u) {
+            length = 2;
+        } else if ((b0 & 0xF0u) == 0xE0u) {
+            length = 3;
+        } else if ((b0 & 0xF8u) == 0xF0u) {
+            length = 4;
+        }
+
+        if (length == 0 || offset + length > text.length()) {
+            return b0;
+        }
+
+        u32 value = b0 & (0x7Fu >> length);
+
+        for (size_t i = 1; i < length; ++i) {
+            value = (value << 6) | (text[offset + i] & 0x3Fu);
+        }
+
+        return value;
+    }
+
+    // Code points that must never start a line: combining marks (Mn/Me),
+    // variation selectors and the zero-width joiner. Mirrors what the split
+    // logic in mol/text calls an extending code point.
+    bool isExtending(u32 codepoint) {
+        return (codepoint >= 0x0300u && codepoint <= 0x036Fu) || (codepoint >= 0x0483u && codepoint <= 0x0489u) || (codepoint >= 0x0591u && codepoint <= 0x05BDu) || (codepoint >= 0x0610u && codepoint <= 0x061Au) ||
+            (codepoint >= 0x064Bu && codepoint <= 0x065Fu) || (codepoint >= 0x1AB0u && codepoint <= 0x1AFFu) || (codepoint >= 0x20D0u && codepoint <= 0x20FFu) || (codepoint >= 0xFE00u && codepoint <= 0xFE0Fu) ||
+            (codepoint >= 0xFE20u && codepoint <= 0xFE2Fu) || codepoint == 0x200Du;
+    }
+
+    // True when `offset` starts a whole UTF-8 sequence (a continuation byte
+    // never starts a line).
+    bool startsCodepoint(StringView text, size_t offset) {
+        return offset >= text.length() || (text[offset] & 0xC0u) != 0x80u;
+    }
+
+    // Every invariant a layout must satisfy whatever the text and the width:
+    // spans are ordered, never empty, never cut a code point or a cluster, and
+    // never start or end with a delimiter space.
+    void insistLayoutInvariants(StringView text, const cx::LineLayout& layout, const cx::LineSpan* spans) {
+        STD_INSIST(layout.count > 0);
+        STD_INSIST(layout.height == static_cast<cx::f32>(layout.count) * cx::stubTextMetrics.lineHeight);
+
+        u32 previousEnd = 0;
+
+        for (size_t i = 0; i < layout.stored; ++i) {
+            const cx::LineSpan& span = spans[i];
+
+            STD_INSIST(span.begin < span.end || (span.begin == 0 && span.end == 0));
+            STD_INSIST(span.end <= text.length());
+            STD_INSIST(span.begin >= previousEnd);
+            STD_INSIST(startsCodepoint(text, span.begin));
+            STD_INSIST(startsCodepoint(text, span.end));
+            STD_INSIST(!isExtending(codepointAt(text, span.begin)));
+
+            if (span.begin < span.end) {
+                STD_INSIST(text[span.begin] != u8' ');
+                STD_INSIST(text[span.end - 1] != u8' ');
+            }
+
+            previousEnd = span.end;
+        }
+    }
 }
 
 STD_TEST_SUITE(TextStub) {
@@ -584,6 +663,337 @@ STD_TEST_SUITE(TextDirection) {
         STD_INSIST(repeat.count == layout.count && repeat.height == layout.height);
         for (size_t i = 0; i < 4; ++i) {
             STD_INSIST(again[i].begin == spans[i].begin && again[i].end == spans[i].end);
+        }
+    }
+}
+
+// B7: UAX#14 line breaking. The stub's fixed 8 px advance makes every offset
+// predictable, so the expectations are whole spans - never a stored image.
+STD_TEST_SUITE(TextBreak) {
+    STD_TEST(CombiningMarkNeverStartsALine) {
+        // Three clusters of "e" + U+0301; each is 16 px wide (two code points).
+        const StringView marked = u8"e\u0301e\u0301e\u0301";
+
+        STD_INSIST(marked.length() == 9);
+
+        cx::LineSpan spans[8]{};
+
+        // Two clusters fit exactly into 32 px, a third one does not.
+        const cx::LineLayout wide = backend.breakLines(marked, style, 32.0f, spans, 8);
+
+        STD_INSIST(wide.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 6);
+        STD_INSIST(spans[1].begin == 6 && spans[1].end == 9);
+
+        // One cluster does not fit into 8 px; the forced split still keeps base
+        // and mark together instead of starting a line with U+0301.
+        const cx::LineLayout narrow = backend.breakLines(marked, style, 8.0f, spans, 8);
+
+        STD_INSIST(narrow.count == 3);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 3);
+        STD_INSIST(spans[1].begin == 3 && spans[1].end == 6);
+        STD_INSIST(spans[2].begin == 6 && spans[2].end == 9);
+
+        // Hebrew shin + qamats: same rule, another script.
+        const StringView hebrew = u8"\u05E9\u05B8\u05DC\u05D5\u05DD";
+
+        const cx::LineLayout rtl = backend.breakLines(hebrew, style, 16.0f, spans, 8);
+
+        STD_INSIST(rtl.count == 3);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 4);
+        STD_INSIST(spans[1].begin == 4 && spans[1].end == 8);
+        STD_INSIST(spans[2].begin == 8 && spans[2].end == 10);
+    }
+
+    STD_TEST(HyphenGivesABreakOpportunity) {
+        cx::LineSpan spans[8]{};
+
+        // "word-" is exactly 40 px, so the hyphen itself ends the first line.
+        const cx::LineLayout split = backend.breakLines(u8"word-word", style, 40.0f, spans, 8);
+
+        STD_INSIST(split.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 5);
+        STD_INSIST(spans[1].begin == 5 && spans[1].end == 9);
+
+        // At 32 px the base word fills the line; the hyphen may not start the
+        // next one, so the forced split absorbs it.
+        const cx::LineLayout forced = backend.breakLines(u8"word-word", style, 32.0f, spans, 8);
+
+        STD_INSIST(forced.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 5);
+        STD_INSIST(spans[1].begin == 5 && spans[1].end == 9);
+
+        // An em dash (3 bytes) is the same class as the hyphen-minus.
+        const cx::LineLayout dash = backend.breakLines(u8"aa\u2014bb", style, 16.0f, spans, 8);
+
+        STD_INSIST(dash.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 5);
+        STD_INSIST(spans[1].begin == 5 && spans[1].end == 7);
+
+        for (size_t i = 0; i < forced.stored; ++i) {
+            STD_INSIST(codepointAt(u8"word-word", spans[i].begin) != 0x002Du || spans[i].begin == 0);
+        }
+    }
+
+    STD_TEST(ClosingPunctuationNeverStartsALine) {
+        cx::LineSpan spans[8]{};
+
+        // The closer sticks to the word it follows; the opportunity is after it.
+        const cx::LineLayout after = backend.breakLines(u8"abc)def", style, 32.0f, spans, 8);
+
+        STD_INSIST(after.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 4);
+        STD_INSIST(spans[1].begin == 4 && spans[1].end == 7);
+
+        // Forced: the closer is pulled onto the full line rather than opening
+        // the next one.
+        const cx::LineLayout forced = backend.breakLines(u8"abcd)ef", style, 32.0f, spans, 8);
+
+        STD_INSIST(forced.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 5);
+        STD_INSIST(spans[1].begin == 5 && spans[1].end == 7);
+
+        // A closer after a space run belongs to the text before it too.
+        const cx::LineLayout spaced = backend.breakLines(u8"aa  )bb", style, 24.0f, spans, 8);
+
+        STD_INSIST(spaced.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 5);
+        STD_INSIST(spans[1].begin == 5 && spans[1].end == 7);
+    }
+
+    STD_TEST(OpeningPunctuationNeverEndsALine) {
+        cx::LineSpan spans[8]{};
+        const StringView text = u8"a (bc";
+
+        // 8 px per line: "a", then "(b" - the opener drags the next cluster
+        // onto its line instead of dangling at the end of it.
+        const cx::LineLayout layout = backend.breakLines(text, style, 8.0f, spans, 8);
+
+        STD_INSIST(layout.count == 3);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 1);
+        STD_INSIST(spans[1].begin == 2 && spans[1].end == 4);
+        STD_INSIST(spans[2].begin == 4 && spans[2].end == 5);
+
+        for (size_t i = 0; i < layout.stored; ++i) {
+            STD_INSIST(text[spans[i].end - 1] != u8'(');
+        }
+
+        // A break before an opener is allowed, so "(bc" can move down whole.
+        const cx::LineLayout moved = backend.breakLines(u8"xx (bc", style, 24.0f, spans, 8);
+
+        STD_INSIST(moved.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 2);
+        STD_INSIST(spans[1].begin == 3 && spans[1].end == 6);
+    }
+
+    STD_TEST(NbspGluesItsNeighbours) {
+        cx::LineSpan spans[8]{};
+
+        // The same word shape twice. The ASCII space is an opportunity, so the
+        // break drops it; NBSP is glue, so no opportunity exists there at all.
+        const cx::LineLayout space = backend.breakLines(u8"aa bb", style, 32.0f, spans, 8);
+
+        STD_INSIST(space.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 2);
+        STD_INSIST(spans[1].begin == 3 && spans[1].end == 5);
+
+        const StringView glued = u8"aa\u00A0bb";
+
+        STD_INSIST(glued.length() == 6);
+
+        // Five code points of 8 px: exactly one line, and the second half of the
+        // line is not a break opportunity either (no break after glue).
+        const cx::LineLayout whole = backend.breakLines(glued, style, 40.0f, spans, 8);
+
+        STD_INSIST(whole.count == 1);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 6);
+
+        // Too wide for one line: the emergency split cuts at a cluster
+        // boundary and never at the NBSP itself, so the pair never starts a
+        // line and no span boundary lands inside the two-byte NBSP.
+        const cx::LineLayout tight = backend.breakLines(glued, style, 32.0f, spans, 8);
+
+        STD_INSIST(tight.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 5);
+        STD_INSIST(spans[1].begin == 5 && spans[1].end == 6);
+
+        for (size_t i = 0; i < tight.stored; ++i) {
+            STD_INSIST(startsCodepoint(glued, spans[i].begin));
+            STD_INSIST(startsCodepoint(glued, spans[i].end));
+        }
+
+        // Four clusters fit into 24 px, so the cut is right before the last
+        // letter and still outside the NBSP.
+        const cx::LineLayout narrower = backend.breakLines(glued, style, 24.0f, spans, 8);
+
+        STD_INSIST(narrower.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 4);
+        STD_INSIST(spans[1].begin == 4 && spans[1].end == 6);
+    }
+
+    STD_TEST(ZeroWidthSpaceGivesABreakOpportunity) {
+        cx::LineSpan spans[8]{};
+        const StringView text = u8"aa\u200Bbb";
+
+        STD_INSIST(text.length() == 7);
+
+        const cx::LineLayout layout = backend.breakLines(text, style, 32.0f, spans, 8);
+
+        STD_INSIST(layout.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 5);
+        STD_INSIST(spans[1].begin == 5 && spans[1].end == 7);
+    }
+
+    STD_TEST(ZwjSequenceIsNotSplit) {
+        // man + ZWJ + woman: one unbreakable sequence of three code points.
+        const StringView family = u8"\U0001F468\u200D\U0001F469x";
+
+        STD_INSIST(family.length() == 12);
+
+        cx::LineSpan spans[8]{};
+        const cx::LineLayout layout = backend.breakLines(family, style, 24.0f, spans, 8);
+
+        STD_INSIST(layout.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 11);
+        STD_INSIST(spans[1].begin == 11 && spans[1].end == 12);
+
+        // Not even a zero width may cut into the sequence.
+        const cx::LineLayout tight = backend.breakLines(family, style, 8.0f, spans, 8);
+
+        STD_INSIST(tight.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 11);
+        STD_INSIST(spans[1].begin == 11 && spans[1].end == 12);
+    }
+
+    STD_TEST(OverlongWordSplitsAtClusterBoundaries) {
+        // A word with no opportunity: "café" written as base + combining acute.
+        const StringView word = u8"cafe\u0301cafe\u0301";
+
+        STD_INSIST(word.length() == 12);
+
+        cx::LineSpan spans[8]{};
+        const cx::LineLayout layout = backend.breakLines(word, style, 32.0f, spans, 8);
+
+        // "caf" fits (24 px), the accented "e" needs 16 px more, so the first
+        // line takes three letters and the other lines start on a base letter.
+        STD_INSIST(layout.count == 3);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 3);
+        STD_INSIST(spans[1].begin == 3 && spans[1].end == 8);
+        STD_INSIST(spans[2].begin == 8 && spans[2].end == 12);
+
+        for (size_t i = 0; i < layout.stored; ++i) {
+            STD_INSIST(startsCodepoint(word, spans[i].begin));
+            STD_INSIST(!isExtending(codepointAt(word, spans[i].begin)));
+        }
+
+        // The shaped widths are untouched: measure() still equals shape().width.
+        const StringView line(word.data() + spans[0].begin, spans[0].end - spans[0].begin);
+
+        STD_INSIST(backend.measure(line, style) == backend.shape(line, style).width);
+    }
+
+    STD_TEST(LayoutInvariantsHoldForMixedText) {
+        static const StringView samples[] = {
+            u8"hello world",
+            u8"e\u0301e\u0301e\u0301",
+            u8"word-word word",
+            u8"aa\u00A0bb cc\u200Bdd",
+            u8"\U0001F468\u200D\U0001F469 ok",
+            u8"a (bc) def)",
+            u8"\u05E9\u05DC\u05D5\u05DD \u05E9\u05DC\u05D5\u05DD",
+            u8"\u0633\u0644\u0627\u0645 \u0633\u0644\u0627\u0645",
+            u8"((((x",
+            u8"\u00AB\u00BB\u00AB\u00BB",
+            u8"   ",
+            u8"",
+        };
+        static const cx::f32 widths[] = {-4.0f, 0.0f, 8.0f, 16.0f, 24.0f, 40.0f, 1000.0f};
+
+        for (const StringView& sample : samples) {
+            for (const cx::f32 maxWidth : widths) {
+                cx::LineSpan first[64]{};
+                cx::LineSpan second[64]{};
+                const cx::LineLayout a = backend.breakLines(sample, style, maxWidth, first, 64);
+                const cx::LineLayout b = backend.breakLines(sample, style, maxWidth, second, 64);
+
+                STD_INSIST(a.count == b.count);
+                STD_INSIST(a.height == b.height);
+                STD_INSIST(a.stored == b.stored);
+                STD_INSIST(a.stored == 64 || a.stored == a.count);
+                insistLayoutInvariants(sample, a, first);
+
+                for (size_t i = 0; i < a.stored; ++i) {
+                    STD_INSIST(first[i].begin == second[i].begin);
+                    STD_INSIST(first[i].end == second[i].end);
+                }
+
+                // The whole text is covered in order: spans only skip the
+                // delimiter spaces they were allowed to drop.
+                u32 covered = 0;
+
+                for (size_t i = 0; i < a.stored; ++i) {
+                    for (u32 offset = covered; offset < first[i].begin; ++offset) {
+                        STD_INSIST(sample[offset] == u8' ');
+                    }
+
+                    covered = first[i].end;
+                }
+
+                for (size_t offset = covered; offset < sample.length(); ++offset) {
+                    STD_INSIST(sample[offset] == u8' ');
+                }
+
+                STD_INSIST(backend.lineCount(sample, style, maxWidth) == a.count);
+                STD_INSIST(backend.textHeight(sample, style, maxWidth) == a.height);
+            }
+        }
+    }
+
+    STD_TEST(DelimiterRunsNeverStartALineWithAMark) {
+        cx::LineSpan spans[16]{};
+
+        // A mark that follows a delimiter space belongs to the dropped run: it
+        // may not be left over at the start of the next line.
+        const cx::LineLayout short_ = backend.breakLines(u8"a \u0301b", style, 8.0f, spans, 16);
+
+        STD_INSIST(short_.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 1);
+        STD_INSIST(spans[1].begin == 4 && spans[1].end == 5);
+
+        // Same with a whole word before the delimiter run: the run is skipped
+        // as clusters, so the caret never lands on the orphan mark.
+        const StringView text = u8"aaaaaaaa \u0301b";
+
+        STD_INSIST(text.length() == 12);
+
+        const cx::LineLayout word = backend.breakLines(text, style, 8.0f, spans, 16);
+
+        STD_INSIST(word.count == 9);
+        STD_INSIST(spans[7].begin == 7 && spans[7].end == 8);
+        STD_INSIST(spans[8].begin == 11 && spans[8].end == 12);
+        STD_INSIST(!isExtending(codepointAt(text, spans[8].begin)));
+
+        // A ZWJ sequence never swallows the delimiter space that follows it, so
+        // a line never ends with a space because of a joiner.
+        const cx::LineLayout joiner = backend.breakLines(u8"a\u200D b", style, 8.0f, spans, 16);
+
+        STD_INSIST(joiner.count == 2);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 4);
+        STD_INSIST(spans[1].begin == 5 && spans[1].end == 6);
+    }
+
+    STD_TEST(EmptyAndAllSpaceTextIsOneEmptyLine) {
+        cx::LineSpan spans[2]{};
+
+        static const StringView samples[] = {u8"", u8"   "};
+
+        for (const StringView& sample : samples) {
+            const cx::LineLayout layout = backend.breakLines(sample, style, 8.0f, spans, 2);
+
+            STD_INSIST(layout.count == 1);
+            STD_INSIST(layout.stored == 1);
+            STD_INSIST(layout.height == 16.0f);
+            STD_INSIST(spans[0].begin == 0 && spans[0].end == 0);
         }
     }
 }

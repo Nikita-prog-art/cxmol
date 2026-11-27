@@ -891,5 +891,91 @@ STD_TEST_SUITE(TextPango) {
         STD_INSIST(stats.hits == 1 && stats.misses == 0 && stats.allocations == 0);
         STD_INSIST(backend.measure(rtlLongText(), style16) == cold.width);
     }
+
+    // B7: line breaking is inherited from TextBackend, so the UAX#14 rules and
+    // the cluster-aware splits must hold for a proportional RTL font too.
+    STD_TEST(BreakLinesHandlesArabicWordsAndClusters) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        const cx::TextMetrics metrics = backend.metrics(style16);
+
+        STD_INSIST(metrics.advance > 0.0f);
+        STD_INSIST(cx::textDirection(arabicSalam) == cx::TextDirection::Rtl);
+
+        // measure() still reports the shaped width of the whole word.
+        const cx::ShapedText shaped = backend.shape(arabicSalam, style16);
+
+        STD_INSIST(shaped.width > 0.0f);
+        STD_INSIST(backend.measure(arabicSalam, style16) == shaped.width);
+
+        // Two words at a width that holds one word (the inherited breakLines()
+        // counts one nominal advance per code point): the only opportunity is
+        // the space, so the break lands there.
+        const StringView words = u8"\u0633\u0644\u0627\u0645 \u0633\u0644\u0627\u0645";
+
+        STD_INSIST(words.length() == 17);
+
+        cx::LineSpan spans[8]{};
+        const cx::LineLayout layout = backend.breakLines(words, style16, 4.5f * metrics.advance, spans, 8);
+
+        STD_INSIST(layout.count == 2);
+        STD_INSIST(layout.stored == 2);
+        STD_INSIST(!layout.truncated);
+        STD_INSIST(layout.height == 2.0f * metrics.lineHeight);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 8);
+        STD_INSIST(spans[1].begin == 9 && spans[1].end == 17);
+
+        for (size_t i = 0; i < layout.stored; ++i) {
+            const StringView line(words.data() + spans[i].begin, spans[i].end - spans[i].begin);
+
+            STD_INSIST(cx::textDirection(line) == cx::TextDirection::Rtl);
+
+            cx::Glyph glyphs[8];
+            const cx::ShapedText lineShape = backend.shape(line, style16, glyphs, 8);
+
+            STD_INSIST(lineShape.count > 0);
+            STD_INSIST(near(backend.measure(line, style16), lineShape.width, 0.01f));
+        }
+
+        // A vocalized "salam" (each letter carries a fatha) in a line too
+        // narrow for anything: the forced split yields one cluster per line and
+        // never starts a line with the combining mark U+064E.
+        const StringView vocalized = u8"\u0633\u064E\u0644\u064E\u0627\u0645";
+
+        STD_INSIST(vocalized.length() == 12);
+
+        const cx::LineLayout narrow = backend.breakLines(vocalized, style16, 1.0f, spans, 8);
+
+        STD_INSIST(narrow.count == 4);
+        STD_INSIST(spans[0].begin == 0 && spans[0].end == 4);
+        STD_INSIST(spans[1].begin == 4 && spans[1].end == 8);
+        STD_INSIST(spans[2].begin == 8 && spans[2].end == 10);
+        STD_INSIST(spans[3].begin == 10 && spans[3].end == 12);
+
+        for (size_t i = 0; i < narrow.stored; ++i) {
+            const u32 first = codepointAt(vocalized, spans[i].begin);
+
+            STD_INSIST(isCodePointStart(vocalized, spans[i].begin));
+            STD_INSIST(first < 0x064Bu || first > 0x065Fu);
+            STD_INSIST(spans[i].end == vocalized.length() || isCodePointStart(vocalized, spans[i].end));
+        }
+
+        // Cluster boundaries are a property of the text, not of the font: the
+        // stub backend cuts the same spans.
+        cx::StubTextBackend stub;
+        cx::LineSpan stubSpans[8]{};
+        const cx::LineLayout stubLayout = stub.breakLines(vocalized, cx::TextStyle{cx::stubTextMetrics.advance}, 1.0f, stubSpans, 8);
+
+        STD_INSIST(stubLayout.count == narrow.count);
+
+        for (size_t i = 0; i < narrow.stored; ++i) {
+            STD_INSIST(stubSpans[i].begin == spans[i].begin);
+            STD_INSIST(stubSpans[i].end == spans[i].end);
+        }
+    }
 }
 #endif
