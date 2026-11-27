@@ -64,6 +64,7 @@
 #include <app/todo/todo_harness.h>
 
 #include <mol/bricks/theme.h>
+#include <mol/gl/budget.h>
 #include <mol/host/headless.h>
 #include <mol/host/host.h>
 #include <mol/host/sdl3.h>
@@ -2256,7 +2257,10 @@ namespace {
 
         if (fourK) {
             config.canvas = cx::Size{3840.0f, 2160.0f};
-            config.budgetUs = 16600;
+            // B14: the limits and the software-GL rule live in mol/gl/budget.h;
+            // the CPU rasterizer shares the hardware 60 fps budget at 4K.
+            config.budgetUs = cx::gl::p95Budget60fpsUs;
+            printf("budget: renderer=cpu p95_limit_us=%llu\n", static_cast<unsigned long long>(config.budgetUs));
         }
 
         int status = 0;
@@ -2277,14 +2281,30 @@ namespace {
             }
             target.renderer.setTextBackend(&cx::bricksTextBackend());
 
-            // llvmpipe is a software rasterizer: 4K fill on the CPU has a
-            // different budget than a real GPU, which is covered by the Win32+GL
-            // cross-check. Gate software GL at 60 fps of 25 ms, hardware at 16.6.
+            // B14: the budget comes from the renderer that actually answered,
+            // not from the platform: llvmpipe/softpipe/software fill 4K on the
+            // CPU and are gated at 25 ms, a real GPU at 16.6 ms (60 fps). This
+            // is the only place the decision is made; dev/accept.sh asserts the
+            // limit printed here instead of hard-coding one.
             TodoBenchConfig glConfig = config;
-            const bool software = stl::StringView(target.surface.rendererString()).search(u8"llvmpipe") != nullptr;
-            if (software) {
-                glConfig.budgetUs = 25000;
+            char const* glRenderer = target.surface.rendererString();
+            char const* glVendor = reinterpret_cast<char const*>(cx::gl::api().GetString(cx::gl::Vendor));
+
+            if (glRenderer == nullptr) {
+                glRenderer = "";
             }
+            if (glVendor == nullptr) {
+                glVendor = "";
+            }
+
+            glConfig.budgetUs = cx::gl::p95BudgetUs(glRenderer, glVendor);
+            printf(
+                "budget: renderer=%s p95_limit_us=%llu gl_renderer=\"%s\" gl_vendor=\"%s\"\n",
+                todo_gl::rendererName(),
+                static_cast<unsigned long long>(glConfig.budgetUs),
+                glRenderer,
+                glVendor
+            );
 
             const TodoBenchResult glResult = runTodoBench(glConfig, TodoBenchPresenter{&glBenchPresent, &target});
             if (!reportBench(todo_gl::rendererName(), glResult)) {

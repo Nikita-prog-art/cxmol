@@ -317,8 +317,12 @@ if [ -f "$win_log" ]; then
 fi
 
 bench1440_default= bench1440_pango= bench4k= compare_line= compare_source= scaled_compare=
+budget4k=
 gl_idle=
 if [ -f "$accept_log" ]; then
+    # B14: the app prints the 4K limits it used; report them instead of a
+    # hard-coded "16600/25000" in the heading.
+    budget4k=$(grep 'accept: budget: ' "$accept_log" | sed 's/^accept: budget: //')
     bench1440_default=$(grep 'accept: ok: renderer=' "$accept_log" | grep 'canvas=2560x1440' | sed -n '1p')
     bench1440_pango=$(grep 'accept: ok: renderer=' "$accept_log" | grep 'canvas=2560x1440' | sed -n '2p')
     bench4k=$(grep 'accept: ok: renderer=' "$accept_log" | grep -v 'canvas=')
@@ -413,7 +417,15 @@ fi
     fi
     printf '\n'
 
-    printf '### Bench 4K (3840x2160, budget p95 <= 16600 us, software GL 25000 us)\n\n'
+    printf '### Bench 4K (3840x2160, p95 limits from the app)\n\n'
+    if [ -n "$budget4k" ]; then
+        printf '%s\n' "$budget4k" | while IFS= read -r line; do
+            printf -- '- budget: %s\n' "$line"
+        done
+        printf '\n'
+    else
+        printf -- '- budget: n/a (the app printed no budget line)\n\n'
+    fi
     if [ -n "$bench4k" ]; then
         printf '%s\n' "$bench4k" | while IFS= read -r line; do
             printf -- '- %s: p95 **%s**\n' \
@@ -540,6 +552,11 @@ fi
     if [ -n "$bench4k" ]; then
         printf '%s\n' "$bench4k" | while IFS= read -r line; do
             printf '  bench 4k     %s p95 %s\n' "$(kv "$line" renderer)" "$(us_text "$(kv "$line" p95)")"
+        done
+    fi
+    if [ -n "$budget4k" ]; then
+        printf '%s\n' "$budget4k" | while IFS= read -r line; do
+            printf '  budget       %s\n' "$line"
         done
     fi
     if [ -n "$win_bench4k" ]; then
