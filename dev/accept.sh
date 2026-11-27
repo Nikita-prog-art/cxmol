@@ -184,6 +184,17 @@ if [ -x ./todo ]; then
     # dev/matrix.sh reports the mean/fraction the gate actually saw.
     compare=$(./todo --compare) || fail "todo --compare failed (renderer mismatch or tolerance)"
     say "compare: $(printf '%s\n' "$compare" | tail -n 1)"
+
+    # B5: the same scene at a non-unit display density. Both halves render at
+    # the physical size — the CPU display list is scaled and its text backend
+    # shapes at style.size * scale, the GPU keeps the logical scene and scales
+    # its viewport/scissor and its glyph atlas — so a magnified (not
+    # re-rasterized) GL glyph mask shows up as a larger mean/fraction here.
+    for scale in 1.25 1.5 2.0; do
+        say "todo compare at scale=$scale"
+        line=$(./todo --compare --scale=$scale) || fail "todo --compare --scale=$scale failed (renderer mismatch or tolerance)"
+        say "compare scale=$scale: $(printf '%s\n' "$line" | tail -n 1)"
+    done
 fi
 
 say "todo GL idle (SDL offscreen window + GlRenderer: no idle frames/actions/allocs)"

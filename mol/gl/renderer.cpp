@@ -7,11 +7,28 @@
 #include <std/str/view.h>
 #include <std/sys/types.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
 namespace cx::gl {
     GlSurface::~GlSurface() noexcept = default;
+
+    bool scalesWithStyleSize(cx::TextBackend const& backend, f32 scale) noexcept {
+        const cx::TextStyle logical = cx::defaultTextStyle();
+        cx::TextStyle scaled = logical;
+        scaled.size = logical.size * (scale > 0.0f ? scale : 1.0f);
+        const cx::TextMetrics before = backend.metrics(logical);
+        const cx::TextMetrics after = backend.metrics(scaled);
+        const f32 boxBefore = before.ascent + before.descent;
+        const f32 boxAfter = after.ascent + after.descent;
+
+        // A scalable backend reports a different line box for a different style
+        // size (it grows with `scale`, shrinks below 1); the stub returns the
+        // same fixed box. Half a pixel absorbs hinting/rounding — the smallest
+        // real response at these sizes is more than a pixel.
+        return boxBefore > 0.0f && (boxAfter - boxBefore > 0.5f || boxBefore - boxAfter > 0.5f);
+    }
 }
 
 namespace cx::gl {
@@ -96,8 +113,14 @@ void main() {
         };
 
         struct AtlasEntry {
-            u32 key = 0;
+            u32 codepoint = 0;
+            // Physical em size in 1/64 px: the "style size x content scale"
+            // component of the key, so a DPI change is a cache miss and the
+            // glyph is re-rasterized at the new density.
             u32 sizeKey = 0;
+            // Text backend identity: setTextBackend() bumps the renderer's
+            // epoch, so masks rasterized by a previous backend never serve.
+            u32 fontKey = 0;
             bool used = false;
             f32 u0 = 0.0f;
             f32 v0 = 0.0f;
@@ -158,6 +181,11 @@ void main() {
         i32 width = 0;
         i32 height = 0;
         f32 contentScale = 1.0f;
+        // Effective em scale used to rasterize glyph masks: `contentScale` when
+        // the installed backend scales its metrics with TextStyle::size, 1
+        // otherwise (see emScaleFor()). Cached; 0 means "recompute".
+        f32 emScale = 0.0f;
+        u32 fontEpoch = 1;
 
         stl::Vector<Vertex> vertices;
         stl::Vector<u32> indices;
@@ -176,6 +204,36 @@ void main() {
 
         u32 calls = 0;
 
+        // The atlas key's "font x style size x content scale" part, in 1/64 px
+        // of the physical em: finer than any hinting grid, so every scale the
+        // renderer accepts gets its own rasterization.
+        static u32 emKey(f32 em) noexcept {
+            return em > 0.0f && em < 1.0e6f ? static_cast<u32>(em * 64.0f + 0.5f) : 0u;
+        }
+
+        // The em scale to rasterize at: the display density when the backend
+        // honours the larger style size, 1 when it does not. Only the stub
+        // ignores `TextStyle::size` by contract; asking it for a 32 px glyph
+        // would return the same 8 px box, which would then be letter-spaced
+        // against logical advances, so its fixed mask is magnified instead.
+        // Detected once per backend/content scale from the backend's own
+        // metrics (no contract change, no per-glyph branching).
+        f32 emScaleFor() noexcept {
+            if (emScale > 0.0f) {
+                return emScale;
+            }
+            emScale = (text != nullptr && scalesWithStyleSize(*text, contentScale)) ? contentScale : 1.0f;
+
+            return emScale;
+        }
+
+        cx::TextStyle emStyle() noexcept {
+            cx::TextStyle style = cx::defaultTextStyle();
+            style.size *= emScaleFor();
+
+            return style;
+        }
+
         void resetAtlas() noexcept {
             for (u32 i = 0; i < atlasCapacity; ++i) {
                 atlas[i] = AtlasEntry{};
@@ -187,14 +245,14 @@ void main() {
         }
 
         AtlasEntry* findEntry(u32 codepoint, u32 sizeKey) noexcept {
-            const u32 start = mixKey(codepoint ^ (sizeKey * 2654435761u)) % atlasCapacity;
+            const u32 start = mixKey(codepoint ^ (sizeKey * 2654435761u) ^ (fontEpoch * 2246822519u)) % atlasCapacity;
 
             for (u32 step = 0; step < atlasCapacity; ++step) {
                 AtlasEntry& entry = atlas[(start + step) % atlasCapacity];
                 if (!entry.used) {
                     return &entry;
                 }
-                if (entry.key == codepoint && entry.sizeKey == sizeKey) {
+                if (entry.codepoint == codepoint && entry.sizeKey == sizeKey && entry.fontKey == fontEpoch) {
                     return &entry;
                 }
             }
@@ -202,9 +260,8 @@ void main() {
             return nullptr;
         }
 
-        bool uploadGlyph(AtlasEntry& entry, u32 codepoint) noexcept {
+        bool uploadGlyph(AtlasEntry& entry, u32 codepoint, u32 sizeKey, cx::TextStyle style) noexcept {
             Api& gl = api();
-            const cx::TextStyle style = cx::defaultTextStyle();
             char utf8[4] = {};
             u32 length = 0;
             if (codepoint < 0x80u) {
@@ -264,8 +321,9 @@ void main() {
             gl.PixelStorei(UnpackAlignment, 1);
             gl.TexSubImage2D(Texture2D, 0, static_cast<GLint>(atlasX), static_cast<GLint>(atlasY), glyphWidth, glyphHeight, Red, UnsignedByte, mask.mutData());
 
-            entry.key = codepoint;
-            entry.sizeKey = static_cast<u32>(style.size * 16.0f);
+            entry.codepoint = codepoint;
+            entry.sizeKey = sizeKey;
+            entry.fontKey = fontEpoch;
             entry.used = true;
             entry.width = glyphWidth;
             entry.height = glyphHeight;
@@ -290,8 +348,7 @@ void main() {
             (void)glyphHeight;
         }
 
-        AtlasEntry* entryFor(u32 codepoint) noexcept {
-            const u32 sizeKey = static_cast<u32>(cx::defaultTextStyle().size * 16.0f);
+        AtlasEntry* entryFor(u32 codepoint, u32 sizeKey, cx::TextStyle style) noexcept {
             AtlasEntry* entry = findEntry(codepoint, sizeKey);
             if (entry == nullptr) {
                 resetAtlas();
@@ -303,7 +360,7 @@ void main() {
             if (entry->used) {
                 return entry;
             }
-            if (!uploadGlyph(*entry, codepoint)) {
+            if (!uploadGlyph(*entry, codepoint, sizeKey, style)) {
                 return nullptr;
             }
 
@@ -355,7 +412,16 @@ void main() {
                     if (command.text.length() == 0u || text == nullptr) {
                         break;
                     }
-                    const cx::TextStyle style = cx::defaultTextStyle();
+                    // Shape the run at the rasterization em: the physical size on
+                    // a scalable backend, the logical size when the backend
+                    // ignores TextStyle::size (emScaleFor). Glyph advances,
+                    // ascent and the ink masks then all describe the same em.
+                    const f32 emScale = emScaleFor();
+                    const cx::TextStyle style = emStyle();
+                    // The key carries the *display* density, not the effective
+                    // raster density, so a backend that cannot re-rasterize still
+                    // records one entry per scale (the acceptance contract).
+                    const u32 sizeKey = emKey(cx::defaultTextStyle().size * contentScale);
                     if (glyphs.capacity() < command.text.length()) {
                         glyphs.grow(command.text.length());
                     }
@@ -364,21 +430,26 @@ void main() {
                         glyphs.grow(shaped.clusters);
                         shaped = text->shape(command.text, style, glyphs.mutData(), glyphs.capacity());
                     }
-                    const f32 top = command.point.y - shaped.ascent;
+                    // Em-space origin snapped to the physical pixel grid: the CPU
+                    // rasterizer places the run mask at floor(origin), and a
+                    // whole-pixel quad keeps bilinear atlas sampling on texel
+                    // centres instead of smearing each glyph over two pixels.
+                    const f32 left = std::floor(command.point.x * emScale);
+                    const f32 top = std::floor(command.point.y * emScale - shaped.ascent);
                     for (size_t i = 0; i < shaped.count; ++i) {
                         const cx::Glyph& glyph = shaped.glyphs[i];
                         if (glyph.codepoint == static_cast<u32>(' ')) {
                             continue;
                         }
-                        const AtlasEntry* entry = entryFor(glyph.codepoint);
+                        const AtlasEntry* entry = entryFor(glyph.codepoint, sizeKey, style);
                         if (entry == nullptr) {
                             continue;
                         }
                         pushQuad(
-                            command.point.x + glyph.x,
-                            top,
-                            static_cast<f32>(entry->width),
-                            static_cast<f32>(entry->height),
+                            (left + glyph.x) / emScale,
+                            top / emScale,
+                            static_cast<f32>(entry->width) / emScale,
+                            static_cast<f32>(entry->height) / emScale,
                             entry->u0,
                             entry->v0,
                             entry->u1,
@@ -553,7 +624,14 @@ void main() {
     }
 
     void GlRenderer::setContentScale(f32 scale) noexcept {
-        impl_->contentScale = (scale > 0.0f && scale <= 8.0f) ? scale : 1.0f;
+        const f32 next = (scale > 0.0f && scale <= 8.0f) ? scale : 1.0f;
+        if (next == impl_->contentScale) {
+            return;
+        }
+        impl_->contentScale = next;
+        // Re-detect the effective em scale: the atlas key changes with the
+        // scale, so the next frame rasterizes fresh masks for the new density.
+        impl_->emScale = 0.0f;
     }
 
     f32 GlRenderer::contentScale() const noexcept {
@@ -561,7 +639,16 @@ void main() {
     }
 
     void GlRenderer::setTextBackend(cx::TextBackend* backend) noexcept {
-        impl_->text = backend != nullptr ? backend : &impl_->stub;
+        cx::TextBackend* next = backend != nullptr ? backend : &impl_->stub;
+        if (next == impl_->text) {
+            return;
+        }
+        impl_->text = next;
+        // A different backend means different font bytes: bump the cache key's
+        // backend component and reclaim the old masks.
+        impl_->fontEpoch++;
+        impl_->emScale = 0.0f;
+        impl_->resetAtlas();
     }
 
     cx::TextBackend* GlRenderer::textBackend() const noexcept {
@@ -686,5 +773,33 @@ void main() {
 
     u32 GlRenderer::atlasSize() const noexcept {
         return atlasDimension;
+    }
+
+    i32 GlRenderer::atlasGlyphWidth(u32 codepoint) const noexcept {
+        // Same key as the draw path for the current backend and display
+        // density; a glyph cached for another scale does not answer.
+        const u32 sizeKey = Impl::emKey(cx::defaultTextStyle().size * impl_->contentScale);
+
+        for (u32 i = 0; i < atlasCapacity; ++i) {
+            const AtlasEntry& entry = impl_->atlas[i];
+            if (entry.used && entry.codepoint == codepoint && entry.sizeKey == sizeKey && entry.fontKey == impl_->fontEpoch) {
+                return entry.width;
+            }
+        }
+
+        return 0;
+    }
+
+    i32 GlRenderer::atlasGlyphHeight(u32 codepoint) const noexcept {
+        const u32 sizeKey = Impl::emKey(cx::defaultTextStyle().size * impl_->contentScale);
+
+        for (u32 i = 0; i < atlasCapacity; ++i) {
+            const AtlasEntry& entry = impl_->atlas[i];
+            if (entry.used && entry.codepoint == codepoint && entry.sizeKey == sizeKey && entry.fontKey == impl_->fontEpoch) {
+                return entry.height;
+            }
+        }
+
+        return 0;
     }
 }
