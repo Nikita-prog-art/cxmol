@@ -3640,7 +3640,22 @@ namespace {
     // physical canvas and presented 1:1. The 100% path is untouched: same
     // canvas, same rasterize, same partial present.
     void presentCpu(cx::Host& host, cx::DrawList const& list, GateCanvas& frame, cx::DrawList& scratch) {
-        const cx::f32 scale = host.dpiScale();
+        // The ratio the host actually presents at, not a cached DPI hint: a
+        // hidden or just-shown window can report 96 for a moment, and the pixels
+        // are the ground truth.
+        const cx::Size pixels = host.pixelSize();
+        const cx::Size logical = host.size();
+        cx::f32 scale = host.dpiScale();
+
+        if (logical.w > 0.0f && pixels.w > 0.0f && logical.h > 0.0f && pixels.h > 0.0f) {
+            const cx::f32 ratioW = pixels.w / logical.w;
+            const cx::f32 ratioH = pixels.h / logical.h;
+
+            if (ratioW > 1.0f || ratioH > 1.0f) {
+                scale = ratioW > ratioH ? ratioW : ratioH;
+            }
+        }
+
         auto& backend = cx::bricksTextBackend();
 
         if (!(scale > 1.0f)) {
@@ -3656,9 +3671,76 @@ namespace {
         // renderer, instead of leaving the text at its logical size.
         scaleDisplayList(list, scale, scratch);
         ScaledTextBackend scaled{&backend, scale};
-        frame.resize(host.pixelSize());
+        frame.resize(pixels);
         cx::rasterize(scratch, frame.canvas, &scaled);
         host.present(frame.canvas);
+    }
+
+    // `--shot=<path>`: the same todo scene, painted by the CPU rasterizer through
+    // the platform's text backend, written as a BMP. Portable on purpose: it is
+    // the cross-platform screenshot (Linux Pango/FreeType vs Windows DirectWrite)
+    // and it needs no window, no display and no GPU. `--scale` renders it at a
+    // display density, exactly like the comparison gate does.
+    int runShot(stl::StringView path, cx::f32 scale) {
+        constexpr i32 width = 1000;
+        constexpr i32 height = 700;
+        const i32 pixelWidth = static_cast<i32>(static_cast<cx::f32>(width) * scale + 0.5f);
+        const i32 pixelHeight = static_cast<i32>(static_cast<cx::f32>(height) * scale + 0.5f);
+        const cx::Size logical{static_cast<float>(width), static_cast<float>(height)};
+
+        TodoScene scene;
+
+        for (u32 i = 0; i < 6u; ++i) {
+            u8 text[24];
+            const int length = snprintf(reinterpret_cast<char*>(text), sizeof(text), "item %u", static_cast<unsigned>(i));
+
+            scene.model().add(stl::StringView(text, static_cast<size_t>(length)));
+        }
+        scene.model().toggle(1u);
+        scene.arrange(logical);
+
+        cx::ViewRoot& root = scene.viewRoot();
+        root.invalidate();
+
+        cx::DrawList list;
+
+        if (!root.paint(list)) {
+            fprintf(stderr, "todo: --shot could not paint a frame\n");
+            return 1;
+        }
+
+        cx::DrawList scaled;
+        scaleDisplayList(list, scale, scaled);
+
+        stl::Buffer pixels;
+        pixels.grow(static_cast<size_t>(pixelWidth) * static_cast<size_t>(pixelHeight) * 4u);
+        std::memset(pixels.mutData(), 0, pixels.length());
+        cx::Canvas canvas{pixelWidth, pixelHeight, pixelWidth * 4, static_cast<u8*>(pixels.mutData())};
+        ScaledTextBackend backend{&cx::bricksTextBackend(), scale};
+
+        cx::rasterize(scaled, canvas, &backend);
+
+#if defined(_WIN32)
+        const bool written = cx::Win32Host::writeBmp(path, canvas);
+#else
+        const bool written = writeBmpFile(path, canvas);
+#endif
+
+        if (!written) {
+            fprintf(stderr, "todo: --shot could not write the BMP to %.*s\n", static_cast<int>(path.length()), reinterpret_cast<char const*>(path.data()));
+            return 1;
+        }
+
+        printf(
+            "todo shot ok path=%.*s canvas=%dx%d scale=%.2f\n",
+            static_cast<int>(path.length()),
+            reinterpret_cast<char const*>(path.data()),
+            canvas.width,
+            canvas.height,
+            static_cast<double>(scale)
+        );
+
+        return 0;
     }
 
 #if defined(_WIN32)
@@ -4379,15 +4461,25 @@ namespace {
             return 1;
         }
 
-        cx::rasterize(drawList, frame.canvas, &cx::bricksTextBackend());
-        host.present(frame.canvas);
-
+        // Show the window BEFORE painting: a hidden window reports the system DPI
+        // (96 here) instead of the monitor's, so presentCpu would take its 100%
+        // branch and the capture would be a nearest-neighbour stretch of a
+        // logical canvas rather than a frame rasterized at the display density.
         host.showNoActivate();
 
-        // The show queues a WM_PAINT; drain it, then present again so the
-        // window DC holds the frame that is captured.
         cx::Event event;
 
+        while (host.poll(event)) {
+        }
+
+        // The capture must be what the window actually shows: presentCpu paints a
+        // physical canvas at the display density, so the window DC holds a 1:1
+        // frame.
+        cx::DrawList scaledList;
+        presentCpu(host, drawList, frame, scaledList);
+
+        // The show queues a WM_PAINT; drain it, then present again so the window
+        // DC holds the frame that is captured.
         while (host.poll(event)) {
         }
 
@@ -4555,6 +4647,7 @@ int main(int argc, char** argv) {
     bool win32Idle = false;
     bool win32Shot = false;
     bool uiaProvider = false;
+    stl::StringView shotPath;
     stl::StringView win32ShotPath;
     bool liveIdle = false;
     stl::StringView liveShotPath;
@@ -4660,6 +4753,11 @@ int main(int argc, char** argv) {
             uiaProvider = true;
             continue;
         }
+        if (arg.startsWith(u8"--shot=")) {
+            // --shot= is 7 bytes; the rest is the BMP path.
+            shotPath = arg.suffix(arg.length() - 7u);
+            continue;
+        }
         if (arg.startsWith(u8"--win32-shot=")) {
             // --win32-shot= is 13 bytes; the rest is the Windows path.
             win32Shot = true;
@@ -4690,15 +4788,15 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --script-scene, --vk, --vk-dump=<path>, --vk-identity, --scale=<1..4>, --gl-idle, --gl, --live-idle, --live-shot=<path>, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --script-scene, --vk, --vk-dump=<path>, --vk-identity, --scale=<1..4>, --gl-idle, --gl, --live-idle, --live-shot=<path>, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>, --shot=<path>)\n");
         return 2;
     }
 
     // Only the reproducible comparison takes a density: every other mode either
     // has no display (headless/bench) or reads it from the host. Reject it
     // instead of silently ignoring it.
-    if (compareScale != 1.0f && !compare) {
-        fprintf(stderr, "todo: --scale only applies to --compare\n");
+    if (compareScale != 1.0f && !compare && shotPath.empty()) {
+        fprintf(stderr, "todo: --scale only applies to --compare and --shot\n");
         return 2;
     }
 
@@ -4765,6 +4863,12 @@ int main(int argc, char** argv) {
     } else {
         fprintf(stderr, "todo: --text must be ttf, pango, dwrite or stub\n");
         return 2;
+    }
+
+    // After the theme and the text backend: the shot must show the same fonts and
+    // colours the windowed app would, so it cannot run earlier.
+    if (!shotPath.empty()) {
+        return runShot(shotPath, compareScale);
     }
 
     if (inspector) {
