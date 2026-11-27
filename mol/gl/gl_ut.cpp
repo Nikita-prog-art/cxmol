@@ -52,6 +52,14 @@ namespace {
             surface.readPixels(static_cast<u8*>(pixels.mutData()));
         }
 
+        // Keeps the surface (physical pixels) fixed and shrinks the logical
+        // scene, which is exactly the windowed HiDPI arrangement: the draw list
+        // is in points, the viewport/scissor and the glyph masks are physical.
+        void setScale(cx::f32 scale) {
+            renderer.setContentScale(scale);
+            renderer.resize(static_cast<i32>(static_cast<cx::f32>(width) / scale), static_cast<i32>(static_cast<cx::f32>(height) / scale));
+        }
+
         // Top-left coordinates: GL reads bottom-up, so flip the row.
         cx::Color at(i32 x, i32 y) const {
             const u8* row = static_cast<const u8*>(pixels.data()) + static_cast<size_t>(height - 1 - y) * static_cast<size_t>(width) * 4u;
@@ -215,6 +223,126 @@ STD_TEST(GlTextTtfPaintsInk) {
     fixture.draw(list);
 
     STD_INSIST(fixture.countInk(0, 16, 60, 48) > 10);
+    STD_INSIST(fixture.renderer.atlasGlyphs() >= 1u);
+}
+
+STD_TEST(GlAtlasKeyIncludesContentScale) {
+    Fixture fixture;
+    requireContext(fixture);
+
+    cx::DrawList list;
+    list.text(cx::Point{8.0f, 40.0f}, u8"Hxo", cx::rgb(255, 255, 255));
+
+    // The key is (text backend, style size x content scale, code point). The
+    // stub ignores TextStyle::size by contract, so the masks are identical at
+    // every scale — but each scale is a separate cache record, which is what
+    // makes the scalable backends re-rasterize instead of magnify.
+    fixture.setScale(1.0f);
+    fixture.draw(list);
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 3u);
+
+    fixture.setScale(1.25f);
+    fixture.draw(list);
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 6u);
+
+    // The same scale again is a cache hit: no growth.
+    fixture.draw(list);
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 6u);
+
+    fixture.setScale(1.5f);
+    fixture.draw(list);
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 9u);
+
+    fixture.setScale(2.0f);
+    fixture.draw(list);
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 12u);
+
+    // Coming back hits the 1.0 record instead of uploading a thirteenth.
+    fixture.setScale(1.0f);
+    fixture.draw(list);
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 12u);
+}
+
+STD_TEST(GlAtlasRasterizesGlyphsAtPhysicalSize) {
+    Fixture fixture;
+    requireContext(fixture);
+
+    cx::SdlTtfBackend backend;
+
+    if (!backend.valid()) {
+        return;
+    }
+    fixture.renderer.setTextBackend(&backend);
+
+    cx::DrawList list;
+    list.text(cx::Point{4.0f, 24.0f}, u8"H", cx::rgb(255, 255, 255));
+
+    fixture.setScale(1.0f);
+    fixture.draw(list);
+    const i32 logicalHeight = fixture.renderer.atlasGlyphHeight(static_cast<u32>('H'));
+    STD_INSIST(logicalHeight > 0);
+
+    // 1.25 is its own record with its own mask: taller than the 1.0 mask, and
+    // both entries live in the cache at once.
+    fixture.setScale(1.25f);
+    fixture.draw(list);
+    const i32 fractionalHeight = fixture.renderer.atlasGlyphHeight(static_cast<u32>('H'));
+    STD_INSIST(fractionalHeight > logicalHeight);
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 2u);
+
+    fixture.setScale(2.0f);
+    fixture.draw(list);
+    const i32 physicalHeight = fixture.renderer.atlasGlyphHeight(static_cast<u32>('H'));
+
+    // A mask rasterized at 16 px * 2 is twice as tall (rounding/hinting allows a
+    // pixel); a magnified 1x mask would still measure 16 px.
+    STD_INSIST(physicalHeight >= logicalHeight * 2 - 2);
+    STD_INSIST(physicalHeight <= logicalHeight * 2 + 2);
+    STD_INSIST(physicalHeight > fractionalHeight);
+    // All three densities coexist in the cache.
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 3u);
+}
+
+STD_TEST(GlAtlasMagnifiesSizeInvariantBackend) {
+    // The stub's metrics are fixed by contract, so a larger style cannot yield a
+    // larger glyph. The renderer keeps the logical mask and lets the viewport
+    // magnify it, instead of shrinking the fixed 8 px box inside the line box.
+    Fixture fixture;
+    requireContext(fixture);
+
+    cx::DrawList list;
+    list.text(cx::Point{4.0f, 40.0f}, u8"H", cx::rgb(255, 255, 255));
+    fixture.setScale(1.0f);
+    fixture.draw(list);
+    const i32 logicalHeight = fixture.renderer.atlasGlyphHeight(static_cast<u32>('H'));
+    STD_INSIST(logicalHeight == 14);
+
+    fixture.setScale(2.0f);
+    fixture.draw(list);
+    STD_INSIST(fixture.renderer.atlasGlyphHeight(static_cast<u32>('H')) == logicalHeight);
+
+    // Magnified by the viewport: the ink now covers twice the physical height,
+    // so it reaches rows a 1x box could not.
+    STD_INSIST(fixture.countInk(0, 52, 40, 92) > 10);
+}
+
+STD_TEST(GlAtlasDropsMasksWhenTheBackendChanges) {
+    Fixture fixture;
+    requireContext(fixture);
+
+    cx::DrawList list;
+    list.text(cx::Point{8.0f, 40.0f}, u8"ok", cx::rgb(255, 255, 255));
+    fixture.draw(list);
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 2u);
+
+    cx::SdlTtfBackend backend;
+
+    if (!backend.valid()) {
+        return;
+    }
+    fixture.renderer.setTextBackend(&backend);
+    STD_INSIST(fixture.renderer.atlasGlyphs() == 0u);
+    fixture.draw(list);
     STD_INSIST(fixture.renderer.atlasGlyphs() >= 1u);
 }
 

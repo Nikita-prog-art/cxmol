@@ -43,6 +43,7 @@
 // It flushes one summary line and exits non-zero when p95 exceeds the M1 gate
 // (4000 us) or the row-view pool exceeds the visible window + 2.
 
+#include <cstdlib>
 #include <cstring>
 
 #if defined(__GLIBC__)
@@ -1189,12 +1190,97 @@ namespace {
         return status;
     }
 
-    int runCompare() {
+    // ---- scaled CPU/GL comparison (B5) -----------------------------------
+    //
+    // The CPU rasterizer has no transform: it paints canvas pixels. A comparison
+    // at a display density therefore needs both halves at that density — a
+    // display list with its geometry multiplied by `scale` for the CPU, and the
+    // logical list plus setContentScale(scale) + a physical FBO for the GPU. If
+    // only the GPU is scaled, the comparison is "logical CPU vs magnified GPU",
+    // which is exactly the state B5 removes.
+#if CX_TODO_GL
+
+    // Replays `source` into `out` with every coordinate multiplied by `scale`.
+    // Clip commands are replayed as commands (the recorded effective clip is
+    // recomputed by DrawList from the scaled stack), text spans stay borrowed.
+    void scaleDisplayList(cx::DrawList const& source, cx::f32 scale, cx::DrawList& out) {
+        out.clear();
+
+        const auto scaledRect = [scale](cx::Rect value) noexcept {
+            return cx::Rect{value.x * scale, value.y * scale, value.w * scale, value.h * scale};
+        };
+        const auto scaledPoint = [scale](cx::Point value) noexcept {
+            return cx::Point{value.x * scale, value.y * scale};
+        };
+
+        for (size_t i = 0; i < source.size(); ++i) {
+            const cx::DrawCommand& command = source.commands()[i];
+            switch (command.kind) {
+                case cx::DrawCommandKind::Rect:
+                    out.rect(scaledRect(command.rect), command.color);
+                    break;
+                case cx::DrawCommandKind::Round:
+                    out.round(scaledRect(command.rect), command.radius * scale, command.color);
+                    break;
+                case cx::DrawCommandKind::Text:
+                    out.text(scaledPoint(command.point), command.text, command.color);
+                    break;
+                case cx::DrawCommandKind::Clip:
+                    out.clip(scaledRect(command.rect));
+                    break;
+                case cx::DrawCommandKind::Unclip:
+                    out.unclip();
+                    break;
+                case cx::DrawCommandKind::Image:
+                    out.image(scaledRect(command.rect), command.image);
+                    break;
+            }
+        }
+    }
+
+    // The CPU half of a density-aware comparison: the rasterizer always asks for
+    // `defaultTextStyle()`, so the backend is wrapped to shape and measure at
+    // `style.size * scale` — the same physical em the GL renderer rasterizes its
+    // atlas at. `rasterize()` takes the already-shaped run, so it forwards.
+    struct ScaledTextBackend final: cx::TextBackend {
+        cx::TextBackend const* inner = nullptr;
+        cx::f32 scale = 1.0f;
+
+        ScaledTextBackend(cx::TextBackend const* source, cx::f32 density)
+            : inner(source)
+            , scale(density) {
+        }
+
+        bool match(stl::StringView family) const noexcept override {
+            return inner->match(family);
+        }
+
+        cx::ShapedText shape(stl::StringView text, cx::TextStyle style, cx::Glyph* glyphs = nullptr, size_t capacity = 0) const noexcept override {
+            style.size *= scale;
+
+            return inner->shape(text, style, glyphs, capacity);
+        }
+
+        bool rasterize(const cx::ShapedText& shaped, cx::Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept override {
+            return inner->rasterize(shaped, origin, mask, width, height, stride);
+        }
+
+        cx::TextMetrics metrics(cx::TextStyle style) const noexcept override {
+            style.size *= scale;
+
+            return inner->metrics(style);
+        }
+    };
+#endif
+
+    int runCompare(cx::f32 scale) {
 #if CX_TODO_GL
         // Offscreen video: headless pixel comparison must not touch a desktop.
         cx::sdl3glPreferOffscreen();
         constexpr i32 width = 800;
         constexpr i32 height = 600;
+        const i32 pixelWidth = static_cast<i32>(static_cast<cx::f32>(width) * scale + 0.5f);
+        const i32 pixelHeight = static_cast<i32>(static_cast<cx::f32>(height) * scale + 0.5f);
         const cx::Size size{static_cast<float>(width), static_cast<float>(height)};
 
         TodoHarness harness(size, 20);
@@ -1218,16 +1304,37 @@ namespace {
         list.clear();
         harness.viewRoot().paint(list);
 
-        cx::Canvas canvas = harness.canvas();
-        std::memset(canvas.pixels, 0, static_cast<size_t>(canvas.stride) * static_cast<size_t>(canvas.height));
-        cx::rasterize(list, canvas, &cx::bricksTextBackend());
+        cx::TextBackend& backend = cx::bricksTextBackend();
+        if (scale != 1.0f && !cx::gl::scalesWithStyleSize(backend, scale)) {
+            fprintf(
+                stderr,
+                "todo: --compare --scale=%g needs a text backend that scales with TextStyle::size (the installed one is size-invariant, so the CPU side cannot render at that density)\n",
+                static_cast<double>(scale)
+            );
+            return 2;
+        }
+
+        // CPU: a physical-size canvas, the same list at physical geometry and the
+        // backend at the same physical em.
+        stl::Buffer pixels;
+        pixels.grow(static_cast<size_t>(pixelWidth) * static_cast<size_t>(pixelHeight) * 4u);
+        std::memset(pixels.mutData(), 0, pixels.length());
+        cx::Canvas canvas{pixelWidth, pixelHeight, pixelWidth * 4, static_cast<u8*>(pixels.mutData())};
+        cx::DrawList scaledList;
+        scaleDisplayList(list, scale, scaledList);
+        ScaledTextBackend scaledBackend{&backend, scale};
+        cx::rasterize(scaledList, canvas, &scaledBackend);
 
         todo_gl::GlTarget target;
-        if (!target.init(width, height)) {
+        if (!target.init(pixelWidth, pixelHeight)) {
             fprintf(stderr, "todo: --compare could not create the GL target\n");
             return 1;
         }
-        target.renderer.setTextBackend(&cx::bricksTextBackend());
+        target.renderer.setTextBackend(&backend);
+        // The renderer keeps the logical point size; only its viewport, scissor
+        // and glyph rasterization follow the density.
+        target.renderer.resize(width, height);
+        target.renderer.setContentScale(scale);
         target.clear(cx::rgb(0, 0, 0));
         target.draw(list);
         target.finish();
@@ -1238,12 +1345,12 @@ namespace {
 
         double sum = 0.0;
         size_t differing = 0;
-        const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+        const size_t pixelsCount = static_cast<size_t>(pixelWidth) * static_cast<size_t>(pixelHeight);
 
-        for (i32 y = 0; y < height; ++y) {
+        for (i32 y = 0; y < pixelHeight; ++y) {
             const u8* row = canvas.row(y);
 
-            for (i32 x = 0; x < width; ++x) {
+            for (i32 x = 0; x < pixelWidth; ++x) {
                 const u8* cpu = row + static_cast<size_t>(x) * 4u;
                 const cx::Color gl = target.pixel(x, y);
                 const int dr = static_cast<int>(cpu[0]) - static_cast<int>(gl.r);
@@ -1262,14 +1369,15 @@ namespace {
             }
         }
 
-        const double mean = sum / (static_cast<double>(pixels) * 4.0);
-        const double fraction = static_cast<double>(differing) / static_cast<double>(pixels);
+        const double mean = sum / (static_cast<double>(pixelsCount) * 4.0);
+        const double fraction = static_cast<double>(differing) / static_cast<double>(pixelsCount);
         printf(
-            "todo compare ok renderer=cpu,%s canvas=%dx%d pixels=%zu mean_abs_diff=%.3f diff_fraction=%.4f gl=%s\n",
+            "todo compare ok renderer=cpu,%s canvas=%dx%d scale=%.2f pixels=%zu mean_abs_diff=%.3f diff_fraction=%.4f gl=%s\n",
             todo_gl::rendererName(),
-            width,
-            height,
-            pixels,
+            pixelWidth,
+            pixelHeight,
+            static_cast<double>(scale),
+            pixelsCount,
             mean,
             fraction,
             target.surface.versionString()
@@ -1279,7 +1387,7 @@ namespace {
         // one-pixel SDF; glyph edges therefore differ by design. The gate is on
         // the bulk: near-zero mean error and at most 3% edge pixels beyond 32.
         if (mean > 4.0 || fraction > 0.03) {
-            fprintf(stderr, "todo: --compare outside tolerance: mean=%.3f (max 4) fraction=%.4f (max 0.03)\n", mean, fraction);
+            fprintf(stderr, "todo: --compare outside tolerance: scale=%.2f mean=%.3f (max 4) fraction=%.4f (max 0.03)\n", static_cast<double>(scale), mean, fraction);
             return 1;
         }
 
@@ -2281,6 +2389,7 @@ int main(int argc, char** argv) {
     bool bench = false;
     bool bench4k = false;
     bool compare = false;
+    cx::f32 compareScale = 1.0f;
     bool glIdle = false;
     bool gl = false;
     bool a11y = false;
@@ -2332,6 +2441,27 @@ int main(int argc, char** argv) {
             compare = true;
             continue;
         }
+        if (arg.startsWith(u8"--scale=")) {
+            // A plain decimal density for the reproducible CPU/GL comparison:
+            // 1.0, 1.25, 1.5 and 2.0 are the gates. Anything in [1, 4] is
+            // accepted; the value is parsed here so a typo is an error, not a
+            // silent 1.0.
+            const stl::StringView value = arg.suffix(arg.length() - 8u);
+            char buffer[32] = {};
+            if (value.length() == 0u || value.length() >= sizeof(buffer)) {
+                fprintf(stderr, "todo: --scale needs a number in [1, 4]\n");
+                return 2;
+            }
+            std::memcpy(buffer, value.data(), value.length());
+            char* end = nullptr;
+            const float parsed = std::strtof(buffer, &end);
+            if (end == buffer || *end != '\0' || !(parsed >= 1.0f && parsed <= 4.0f)) {
+                fprintf(stderr, "todo: --scale needs a number in [1, 4]\n");
+                return 2;
+            }
+            compareScale = parsed;
+            continue;
+        }
         if (arg == u8"--gl-idle") {
             glIdle = true;
             continue;
@@ -2368,7 +2498,15 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --gl-idle, --gl, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --scale=<1..4>, --gl-idle, --gl, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>)\n");
+        return 2;
+    }
+
+    // Only the reproducible comparison takes a density: every other mode either
+    // has no display (headless/bench) or reads it from the host. Reject it
+    // instead of silently ignoring it.
+    if (compareScale != 1.0f && !compare) {
+        fprintf(stderr, "todo: --scale only applies to --compare\n");
         return 2;
     }
 
@@ -2475,7 +2613,7 @@ int main(int argc, char** argv) {
     }
 
     if (compare) {
-        return runCompare();
+        return runCompare(compareScale);
     }
 
     if (bench || bench4k) {
