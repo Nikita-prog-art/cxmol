@@ -298,6 +298,31 @@ if [ -x "./$build_dir/app/todo.exe" ]; then
         *) die "todo.exe --compare --vk printed neither a comparison nor a SKIP: $vk_compare" ;;
     esac
 
+    # B27: both Vulkan paths on the vendor driver. `--vk-identity` records one
+    # scene with the classic render pass and with dynamic rendering in one
+    # process (one device) and compares the readback bytes: a difference is a
+    # transition/clear/blend bug, not a tolerance. The auto choice must be the
+    # modern path wherever the driver supports it (the Intel driver reports
+    # Vulkan 1.4); a driver that only has the classic path stays honest.
+    case "$vk_compare" in
+        *"vk_path=dynamic"*)
+            if ! vk_identity=$("./$build_dir/app/todo.exe" --vk-identity 2>&1); then
+                die "todo.exe --vk-identity failed (classic and modern readbacks differ)"
+            fi
+            case "$vk_identity" in
+                *"diff=0"*) say "todo.exe: $vk_identity" ;;
+                *) die "todo.exe --vk-identity reported a byte diff: $vk_identity" ;;
+            esac
+            ;;
+        *"vk_path=classic"*)
+            vk_minor=$(printf '%s\n' "$vk_compare" | sed -n 's/.* vk_api=1\.\([0-9]*\)\..*/\1/p')
+            if [ -n "$vk_minor" ] && [ "$vk_minor" -ge 3 ]; then
+                die "the Windows driver reports Vulkan 1.$vk_minor but only the classic path ran"
+            fi
+            say "todo.exe: classic Vulkan path only (driver reports Vulkan 1.${vk_minor:-?}: no dynamic rendering)"
+            ;;
+    esac
+
     if ! bench4k=$("./$build_dir/app/todo.exe" --bench4k); then
         die "todo.exe --bench4k failed (4K renderer gate)"
     fi

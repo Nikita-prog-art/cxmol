@@ -2937,7 +2937,7 @@ namespace {
     // pixels changes between `--compare` and `--compare --vk`. The scene is the
     // todo UI by default and the B13 shaped-run panel under `--script-scene`.
     template <typename Target>
-    int runCompareWith(cx::f32 scale, bool scriptScene, Target& target) {
+    int runCompareWith(cx::f32 scale, bool scriptScene, Target& target, stl::StringView dumpPath = {}) {
         constexpr i32 width = 800;
         constexpr i32 height = 600;
         const i32 pixelWidth = static_cast<i32>(static_cast<cx::f32>(width) * scale + 0.5f);
@@ -3010,6 +3010,13 @@ namespace {
 
             return 1;
         }
+        // Optional raw readback, so `dev/accept.sh` can `cmp` the classic and the
+        // modern Vulkan path instead of trusting two tolerance statistics.
+        if (!dumpPath.empty() && !target.writePixels(dumpPath)) {
+            fprintf(stderr, "todo: --vk-dump could not write %.*s\n", static_cast<int>(dumpPath.length()), reinterpret_cast<char const*>(dumpPath.data()));
+
+            return 1;
+        }
 
         double sum = 0.0;
         size_t differing = 0;
@@ -3041,7 +3048,7 @@ namespace {
         const double fraction = static_cast<double>(differing) / static_cast<double>(pixelsCount);
         const char* backendName = target.renderer.backendName();
         printf(
-            "todo compare ok renderer=cpu,%s canvas=%dx%d scale=%.2f pixels=%zu mean_abs_diff=%.3f diff_fraction=%.4f %s=%s atlas_glyphs=%u atlas_size=%u scene=%s\n",
+            "todo compare ok renderer=cpu,%s canvas=%dx%d scale=%.2f pixels=%zu mean_abs_diff=%.3f diff_fraction=%.4f %s=%s atlas_glyphs=%u atlas_size=%u scene=%s%s\n",
             target.rendererName(),
             pixelWidth,
             pixelHeight,
@@ -3053,7 +3060,8 @@ namespace {
             target.versionString(),
             target.renderer.atlasGlyphs(),
             target.renderer.atlasSize(),
-            scriptScene ? "script" : "ui"
+            scriptScene ? "script" : "ui",
+            target.extraSummary()
         );
 
         // The CPU rasterizer antialiases with exact area coverage, the GPU with a
@@ -3068,13 +3076,13 @@ namespace {
         return 0;
     }
 
-    int runCompare(cx::f32 scale, bool scriptScene) {
+    int runCompare(cx::f32 scale, bool scriptScene, stl::StringView dumpPath = {}) {
 #if CX_TODO_GL
         // Offscreen video: headless pixel comparison must not touch a desktop.
         cx::sdl3glPreferOffscreen();
         todo_gl::GlTarget target;
 
-        return runCompareWith(scale, scriptScene, target);
+        return runCompareWith(scale, scriptScene, target, dumpPath);
 #else
         fprintf(stderr, "todo: --compare needs a GL build (EGL headers not compiled in)\n");
         return 2;
@@ -3088,7 +3096,7 @@ namespace {
     // gate records "skip: ..." instead of going red on a host that simply has no
     // Vulkan. Windowed present is out of scope: this is the offscreen target plus
     // its readback.
-    int runCompareVk(cx::f32 scale, bool scriptScene) {
+    int runCompareVk(cx::f32 scale, bool scriptScene, stl::StringView dumpPath = {}) {
 #if CX_TODO_VK
         if (!cx::vk::available()) {
             printf("todo compare skip renderer=cpu,vk reason=%s\n", cx::vk::unavailableReason());
@@ -3097,11 +3105,129 @@ namespace {
         }
         todo_vk::VkTarget target;
 
-        return runCompareWith(scale, scriptScene, target);
+        return runCompareWith(scale, scriptScene, target, dumpPath);
 #else
         (void)scale;
         (void)scriptScene;
         printf("todo compare skip renderer=cpu,vk reason=this build has no Vulkan headers\n");
+
+        return 0;
+#endif
+    }
+
+    // B27: one scene, one process-wide device, two recorders. The classic
+    // render pass and the modern dynamic-rendering path must produce the same
+    // readback bytes — not the same statistics. A missing transition, a
+    // different clear or a different blend shows up as a byte diff here, and
+    // the gate treats any diff as a bug.
+    int runVkIdentity() {
+#if CX_TODO_VK
+        if (!cx::vk::available()) {
+            printf("todo vk identity skip renderer=cpu,vk reason=%s\n", cx::vk::unavailableReason());
+
+            return 0;
+        }
+        // A device without dynamic rendering (dzn is Vulkan 1.2) has nothing to
+        // compare: the classic path is the only one there, and that SKIP is
+        // honest rather than a fabricated pass.
+        const cx::vk::route::Caps caps = cx::vk::deviceCaps();
+        if (!cx::vk::route::supported(cx::vk::route::Path::Dynamic, caps)) {
+            printf(
+                "todo vk identity skip renderer=cpu,vk reason=device is Vulkan %s without dynamic rendering: %s\n",
+                cx::vk::apiVersionText(),
+                cx::vk::route::unsupportedReason(cx::vk::route::Path::Dynamic, caps)
+            );
+
+            return 0;
+        }
+
+        constexpr i32 width = 320;
+        constexpr i32 height = 240;
+        const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+        cx::TextBackend& backend = cx::bricksTextBackend();
+
+        // One list, painted twice: rectangles, an SDF round, a translucent fill
+        // and text (the atlas upload path), so the comparison covers the clear,
+        // the blend, the scissor and the texture binding.
+        cx::DrawList list;
+        list.rect(cx::Rect{0.0f, 0.0f, 320.0f, 32.0f}, cx::rgb(40, 44, 52));
+        list.round(cx::Rect{20.0f, 56.0f, 80.0f, 56.0f}, 12.0f, cx::rgb(90, 160, 220));
+        list.rect(cx::Rect{140.0f, 64.0f, 120.0f, 40.0f}, cx::rgba(200, 120, 60, 160));
+        list.text(cx::Point{20.0f, 150.0f}, u8"identity classic vs dynamic", cx::rgb(255, 255, 255));
+        list.text(cx::Point{20.0f, 190.0f}, u8"same bytes, one device", cx::rgb(120, 200, 120));
+
+        stl::Buffer classicPixels;
+        {
+            todo_vk::VkTarget target;
+            if (!target.init(width, height, cx::vk::route::Request::Classic)) {
+                fprintf(stderr, "todo: --vk-identity could not create the classic target: %s\n", target.reason());
+
+                return 1;
+            }
+            target.renderer.setTextBackend(&backend);
+            target.clear(cx::rgb(16, 18, 24));
+            target.draw(list);
+            target.finish();
+            if (!target.read()) {
+                fprintf(stderr, "todo: --vk-identity could not read the classic framebuffer\n");
+
+                return 1;
+            }
+            classicPixels.grow(bytes);
+            std::memcpy(classicPixels.mutData(), target.target.pixels(), bytes);
+        }
+
+        todo_vk::VkTarget modern;
+        if (!modern.init(width, height, cx::vk::route::Request::Dynamic)) {
+            fprintf(stderr, "todo: --vk-identity could not create the dynamic target: %s\n", modern.reason());
+
+            return 1;
+        }
+        modern.renderer.setTextBackend(&backend);
+        modern.clear(cx::rgb(16, 18, 24));
+        modern.draw(list);
+        modern.finish();
+        if (!modern.read()) {
+            fprintf(stderr, "todo: --vk-identity could not read the dynamic framebuffer\n");
+
+            return 1;
+        }
+
+        const auto* classicBytes = static_cast<const u8*>(classicPixels.data());
+        const auto* modernBytes = static_cast<const u8*>(modern.target.pixels());
+        size_t diff = 0;
+        int maxDiff = 0;
+
+        for (size_t i = 0; i < bytes; ++i) {
+            if (classicBytes[i] != modernBytes[i]) {
+                ++diff;
+                const int delta = static_cast<int>(classicBytes[i]) - static_cast<int>(modernBytes[i]);
+                const int magnitude = delta < 0 ? -delta : delta;
+
+                if (magnitude > maxDiff) {
+                    maxDiff = magnitude;
+                }
+            }
+        }
+
+        printf(
+            "todo vk identity ok renderer=cpu,vk bytes=%zu diff=%zu max_diff=%d path=classic,dynamic vk_api=%s vk_features=%s\n",
+            bytes,
+            diff,
+            maxDiff,
+            cx::vk::apiVersionText(),
+            cx::vk::featureText(cx::vk::route::Path::Dynamic)
+        );
+
+        if (diff != 0u) {
+            fprintf(stderr, "todo: --vk-identity classic and dynamic readbacks differ (%zu of %zu bytes)\n", diff, bytes);
+
+            return 1;
+        }
+
+        return 0;
+#else
+        printf("todo vk identity skip renderer=cpu,vk reason=this build has no Vulkan headers\n");
 
         return 0;
 #endif
@@ -4414,6 +4540,11 @@ int main(int argc, char** argv) {
     bool compare = false;
     // B11: compare against the Vulkan renderer instead of the GL one.
     bool compareVk = false;
+    // B27: classic-vs-dynamic byte identity, the gate's second Vulkan claim.
+    bool vkIdentity = false;
+    // --vk-dump=<path>: the compared Vulkan readback as raw RGBA, for the shell
+    // gate's classic-vs-dynamic byte comparison.
+    stl::StringView vkDumpPath;
     cx::f32 compareScale = 1.0f;
     // B13: the comparison scene is the shaped-run sample panel instead of the
     // todo tree; it implies --compare.
@@ -4469,6 +4600,18 @@ int main(int argc, char** argv) {
         }
         if (arg == u8"--compare") {
             compare = true;
+            continue;
+        }
+        if (arg.startsWith(u8"--vk-dump=")) {
+            // --vk-dump= is 10 bytes; the rest is the file path.
+            vkDumpPath = arg.suffix(arg.length() - 10u);
+            continue;
+        }
+        if (arg == u8"--vk-identity") {
+            // One scene, two recorders: the classic and the modern Vulkan path
+            // must read back the same bytes.
+            vkIdentity = true;
+
             continue;
         }
         if (arg == u8"--vk") {
@@ -4547,7 +4690,7 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --script-scene, --vk, --scale=<1..4>, --gl-idle, --gl, --live-idle, --live-shot=<path>, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --script-scene, --vk, --vk-dump=<path>, --vk-identity, --scale=<1..4>, --gl-idle, --gl, --live-idle, --live-shot=<path>, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>)\n");
         return 2;
     }
 
@@ -4675,16 +4818,20 @@ int main(int argc, char** argv) {
         return runGlIdle();
     }
 
+    if (vkIdentity) {
+        return runVkIdentity();
+    }
+
     if (compareVk) {
         if (!compare) {
             fprintf(stderr, "todo: --vk only applies to --compare\n");
             return 2;
         }
-        return runCompareVk(compareScale, scriptScene);
+        return runCompareVk(compareScale, scriptScene, vkDumpPath);
     }
 
     if (compare) {
-        return runCompare(compareScale, scriptScene);
+        return runCompare(compareScale, scriptScene, vkDumpPath);
     }
 
     if (bench || bench4k) {

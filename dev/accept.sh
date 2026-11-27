@@ -242,6 +242,48 @@ if [ -x ./todo ]; then
     say "compare vk: $(printf '%s\n' "$vk_compare" | tail -n 1)"
     vk_scaled=$(./todo --compare --vk --scale=1.5) || fail "todo --compare --vk --scale=1.5 failed (density mismatch or tolerance)"
     say "compare vk scale=1.5: $(printf '%s\n' "$vk_scaled" | tail -n 1)"
+
+    # B27: the path is chosen from the device, and the gate must see the modern
+    # one wherever the device can record it. The line carries `vk_path=` (and
+    # `vk_api=`/`vk_features=`) after the pre-B27 fields, so nothing above
+    # changes for the older parsers.
+    vk_line=$(printf '%s\n' "$vk_compare" | tail -n 1)
+
+    case "$vk_line" in
+        *"vk_path=dynamic"*)
+            # The two recorders must agree byte for byte on the same scene: a
+            # diff is a transition/clear/blend bug, not a tolerance question.
+            vk_classic=$(CX_VK_PATH=classic ./todo --compare --vk --vk-dump=.tmp/vk-classic.rgba) || fail "CX_VK_PATH=classic todo --compare --vk failed"
+            case "$vk_classic" in
+                *"vk_path=classic"*) ;;
+                *) fail "CX_VK_PATH=classic did not record the classic path: $(printf '%s\n' "$vk_classic" | tail -n 1)" ;;
+            esac
+            vk_dynamic=$(CX_VK_PATH=dynamic ./todo --compare --vk --vk-dump=.tmp/vk-dynamic.rgba) || fail "CX_VK_PATH=dynamic todo --compare --vk failed"
+            case "$vk_dynamic" in
+                *"vk_path=dynamic"*) ;;
+                *) fail "CX_VK_PATH=dynamic did not record the modern path: $(printf '%s\n' "$vk_dynamic" | tail -n 1)" ;;
+            esac
+            cmp -s .tmp/vk-classic.rgba .tmp/vk-dynamic.rgba || fail "the classic and the modern Vulkan path read back different bytes for the same scene"
+            say "ok: vk classic/dynamic readback byte-identical ($(wc -c < .tmp/vk-classic.rgba) bytes)"
+
+            vk_identity=$(./todo --vk-identity) || fail "todo --vk-identity failed (classic and dynamic readbacks differ)"
+            case "$vk_identity" in
+                *"diff=0"*) say "vk identity: $(printf '%s\n' "$vk_identity" | tail -n 1)" ;;
+                *) fail "todo --vk-identity reported a byte diff: $(printf '%s\n' "$vk_identity" | tail -n 1)" ;;
+            esac
+            ;;
+        *"vk_path=classic"*)
+            # A device without dynamic rendering (dzn is Vulkan 1.2) legitimately
+            # runs only the render pass path; a 1.3+ device must not.
+            vk_minor=$(printf '%s\n' "$vk_line" | sed -n 's/.* vk_api=1\.\([0-9]*\)\..*/\1/p')
+            if [ -n "$vk_minor" ] && [ "$vk_minor" -ge 3 ]; then
+                fail "the device reports Vulkan 1.$vk_minor but only the classic path ran: the modern path did not engage"
+            fi
+            say "vk: classic path only (device reports Vulkan 1.${vk_minor:-?}: no dynamic rendering)"
+            ;;
+        *"skip"*) say "vk: SKIP, no ICD visible in-process (classic/dynamic identity not applicable)" ;;
+        *) fail "todo --compare --vk printed neither a path nor a SKIP: $vk_line" ;;
+    esac
 fi
 
 say "todo GL idle (SDL offscreen window + GlRenderer: no idle frames/actions/allocs)"

@@ -113,6 +113,18 @@ namespace todo_gl {
             return "no GL context";
         }
 
+        // GL has no path choice, so the shared comparison line gains nothing:
+        // the field is appended unconditionally by the shared body.
+        char const* extraSummary() const noexcept {
+            return "";
+        }
+
+        // The dump is a Vulkan-path tool (the two-path byte comparison); the GL
+        // target has no such second path.
+        bool writePixels(stl::StringView) const noexcept {
+            return false;
+        }
+
         // Top-left window coordinates; the FBO is read bottom-up.
         cx::Color pixel(i32 x, i32 y) const noexcept {
             const u8* row = static_cast<const u8*>(rgba.data()) + static_cast<size_t>(height - 1 - y) * static_cast<size_t>(width) * 4u;
