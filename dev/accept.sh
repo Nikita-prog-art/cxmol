@@ -286,6 +286,37 @@ if [ -x ./todo ]; then
     esac
 fi
 
+# The one real Vulkan 1.2 device here is Mesa's dzn (Vulkan over D3D12): its ICD
+# lives in /usr/local/share/vulkan/icd.d, outside the loader's default search
+# path, and its /dev/dxg is only visible to a process started through wsl.exe, so
+# the in-process gate above cannot reach it. It is the configuration that proves
+# both recorders on 1.2 hardware, so it gets its own step with an honest SKIP.
+dzn_icd=/usr/local/share/vulkan/icd.d/dzn_icd.x86_64.json
+
+if [ -f "$dzn_icd" ] && command -v wsl.exe >/dev/null 2>&1 && wsl.exe ls /dev/dxg >/dev/null 2>&1; then
+    say "Vulkan on the D3D12 device (dzn): 1.2 with KHR dynamic rendering, classic and modern"
+    repo=$(pwd)
+    dzn_auto=$(wsl.exe -e sh -lc "cd '$repo' && VK_ICD_FILENAMES=$dzn_icd ./todo --compare --vk" 2>/dev/null | tr -d '\r' | grep '^todo compare' | tail -n 1) || fail "dzn: todo --compare --vk failed"
+    case "$dzn_auto" in
+        *"vk_path=dynamic"*) say "dzn auto: $(printf '%s\n' "$dzn_auto" | sed 's/.*mean_abs_diff/mean_abs_diff/')" ;;
+        *"vk_path=classic"*) say "dzn auto: classic path ($(printf '%s\n' "$dzn_auto" | sed 's/.*vk_api/vk_api/'))" ;;
+        "") fail "dzn: todo --compare --vk printed nothing" ;;
+        *) fail "dzn: unexpected compare line: $dzn_auto" ;;
+    esac
+    dzn_classic=$(wsl.exe -e sh -lc "cd '$repo' && VK_ICD_FILENAMES=$dzn_icd CX_VK_PATH=classic ./todo --compare --vk" 2>/dev/null | tr -d '\r' | grep '^todo compare' | tail -n 1) || fail "dzn: CX_VK_PATH=classic todo --compare --vk failed"
+    case "$dzn_classic" in
+        *"vk_path=classic"*) say "dzn forced classic: $(printf '%s\n' "$dzn_classic" | sed 's/.*vk_path/vk_path/')" ;;
+        *) fail "dzn: CX_VK_PATH=classic did not force the render pass path: $dzn_classic" ;;
+    esac
+    dzn_identity=$(wsl.exe -e sh -lc "cd '$repo' && VK_ICD_FILENAMES=$dzn_icd ./todo --vk-identity" 2>/dev/null | tr -d '\r' | grep '^todo vk identity' | tail -n 1) || fail "dzn: todo --vk-identity failed"
+    case "$dzn_identity" in
+        *"diff=0"*) say "dzn identity: $(printf '%s\n' "$dzn_identity" | sed 's/.*bytes/bytes/')" ;;
+        *) fail "dzn: the two Vulkan paths read back different bytes on 1.2 hardware: $dzn_identity" ;;
+    esac
+else
+    say "dzn: SKIP (no dzn ICD at $dzn_icd or /dev/dxg not reachable)"
+fi
+
 say "todo GL idle (SDL offscreen window + GlRenderer: no idle frames/actions/allocs)"
 if ./todo --gl-idle > .tmp/gl-idle.log 2>&1; then
     say "ok: $(cat .tmp/gl-idle.log)"
