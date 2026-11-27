@@ -1670,6 +1670,11 @@ namespace {
                 break;
             }
 
+            // One blocking wait for the rest of the window, like the interactive
+            // loop's Host::wait(nextDeadline()): a quiet window wakes once at the
+            // end instead of every 100 ms, so the /proc sample can only see the
+            // idle path, not a polling loop of our own.
+            const bool eventReady = host.wait(idleStart + liveIdleMicros);
             cx::Event event;
 
             while (host.poll(event)) {
@@ -1694,10 +1699,9 @@ namespace {
                 }
             }
 
-            const u64 left = liveIdleMicros - elapsed;
-            const u64 slice = left < 100000u ? left : 100000u;
-
-            host.wait(cx::nowUs() + slice);
+            if (!eventReady) {
+                break;
+            }
         }
 
         const u64 idleMicros = cx::nowUs() - idleStart;
@@ -2123,6 +2127,12 @@ namespace {
             }
 
             renderer.draw(drawList);
+
+            // B15: put the rendered frame on the desktop for the capture, the
+            // same non-activating show the CPU path uses just below. The back
+            // buffer is read before SwapBuffers either way, and no focus is
+            // stolen, so the hidden-gate determinism rule still holds.
+            host.showNoActivate();
 
             stl::Buffer rgba;
 
