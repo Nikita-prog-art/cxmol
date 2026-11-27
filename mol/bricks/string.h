@@ -92,6 +92,21 @@ namespace cx {
         void a11yValue(stl::Buffer& out) const override;
         bool a11ySetValue(stl::StringView text) override;
 
+        // Accessible granular edits (AT-SPI EditableText/Text, UIA text
+        // provider). Offsets are UTF-8 byte offsets into Value(); the provider
+        // adapters convert their own character/UTF-16 offsets at the wire
+        // boundary. Each call is one state change and at most one frame, and
+        // every offset clamps to a cluster boundary: an insert before the
+        // cluster, a caret on the cluster's start, a delete or a selection
+        // covering whole clusters. See View's a11y text seam.
+        u32 a11yCaretOffset() const noexcept override;
+        u32 a11ySelectionStart() const noexcept override;
+        u32 a11ySelectionEnd() const noexcept override;
+        bool a11yInsertText(u32 offset, cx::StringView text) override;
+        bool a11yDeleteText(u32 start, u32 end) override;
+        bool a11ySetCaretOffset(u32 offset) override;
+        bool a11ySetSelection(u32 start, u32 end) override;
+
         Cursor cursor() const override;
         bool onKeyDown(Event const& event) override;
         bool onEvent(Event const& event) override;

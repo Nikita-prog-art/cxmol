@@ -28,6 +28,15 @@ namespace cx {
             return boundary;
         }
 
+        // Smallest editing-cluster boundary at or after `offset`: the outward
+        // edge an accessible delete/selection uses, so a partial cluster is
+        // covered whole instead of split. An exact boundary stays put.
+        u32 clusterCeil(cx::StringView text, u32 offset) noexcept {
+            const u32 floor = clusterFloor(text, offset);
+
+            return floor == offset ? offset : cx::nextClusterBoundary(text, floor);
+        }
+
         // Drops a trailing UTF-8 sequence the source itself cut short, so a
         // stored value never ends with a lead byte or a partial continuation.
         // Malformed bytes inside the text stay untouched: they are one-byte
@@ -595,5 +604,76 @@ namespace cx {
         setValue(text);
 
         return !same;
+    }
+
+    u32 String::a11yCaretOffset() const noexcept {
+        return caret_;
+    }
+
+    u32 String::a11ySelectionStart() const noexcept {
+        return hasSelection() ? selectionBegin() : a11yNoOffset;
+    }
+
+    u32 String::a11ySelectionEnd() const noexcept {
+        return hasSelection() ? selectionEnd() : a11yNoOffset;
+    }
+
+    bool String::a11yInsertText(u32 offset, cx::StringView text) {
+        // Insertion before the cluster that holds `offset`: a client offset
+        // can point between a base character and its combining mark, and this
+        // field never stores half a cluster.
+        const u32 limit = offset > valueLength_ ? valueLength_ : offset;
+
+        return insert(clusterFloor(Value(), limit), text);
+    }
+
+    bool String::a11yDeleteText(u32 start, u32 end) {
+        u32 begin = start > valueLength_ ? valueLength_ : start;
+        u32 finish = end > valueLength_ ? valueLength_ : end;
+
+        if (finish <= begin) {
+            return false;
+        }
+
+        // Deleting part of a cluster deletes the whole cluster: both edges
+        // expand outward, so the value never ends up inside a grapheme.
+        begin = clusterFloor(Value(), begin);
+        finish = clusterCeil(Value(), finish);
+
+        return deleteRange(begin, finish);
+    }
+
+    bool String::a11ySetCaretOffset(u32 offset) {
+        const u32 limit = offset > valueLength_ ? valueLength_ : offset;
+
+        moveCaret(clusterFloor(Value(), limit), false);
+
+        return true;
+    }
+
+    bool String::a11ySetSelection(u32 start, u32 end) {
+        u32 begin = start > valueLength_ ? valueLength_ : start;
+        u32 finish = end > valueLength_ ? valueLength_ : end;
+
+        if (finish < begin) {
+            const u32 swap = begin;
+            begin = finish;
+            finish = swap;
+        }
+
+        // Both edges land on cluster boundaries; a partial cluster at either
+        // end is included whole (see a11yDeleteText).
+        begin = clusterFloor(Value(), begin);
+        finish = clusterCeil(Value(), finish);
+
+        if (anchor_ == begin && caret_ == finish) {
+            return true;
+        }
+
+        anchor_ = begin;
+        caret_ = finish;
+        invalidate();
+
+        return true;
     }
 }

@@ -61,6 +61,13 @@ namespace cx {
         u32 nameLength = 0;
         u32 valueOffset = 0;
         u32 valueLength = 0;
+        // Accessible text geometry, copied from View::a11y*Offset() as UTF-8
+        // byte offsets into `value`; a11yNoOffset means "no caret/selection".
+        // The adapters convert to their wire unit (AT-SPI characters, UIA
+        // UTF-16 units) after reading the snapshot, never from the live view.
+        u32 caret = a11yNoOffset;
+        u32 selectionStart = a11yNoOffset;
+        u32 selectionEnd = a11yNoOffset;
         A11yRole role = A11yRole::Unknown;
         bool focused = false;
         bool enabled = true;
