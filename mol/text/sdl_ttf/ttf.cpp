@@ -411,6 +411,36 @@ namespace cx {
         bool stamped = false;
         bool ready = false;
 
+        // lineAdvance() caches. Both are fixed open-addressed tables keyed by
+        // the 26.6 size (the DPI is fixed per backend, so it needs no key), and
+        // hold no pointers: the contents are a pure function of the requests
+        // since the last clear, and a full table is cleared as a whole, so the
+        // atlas-style determinism argument applies here too. An entry stores the
+        // exact f32 the shaping path would accumulate, so a sum of cache hits is
+        // bit-identical to shape().width.
+        static constexpr u32 advanceCapacity = 1024;
+        static constexpr u32 kernCapacity = 512;
+
+        struct AdvanceEntry {
+            bool used;
+            i32 size26;
+            u32 codepoint;
+            f32 advance;
+        };
+
+        struct KernEntry {
+            bool used;
+            i32 size26;
+            u32 left;
+            u32 right;
+            f32 kerning;
+        };
+
+        AdvanceEntry advances[advanceCapacity] = {};
+        u32 advanceCount = 0;
+        KernEntry kernings[kernCapacity] = {};
+        u32 kernCount = 0;
+
         ~Impl() noexcept {
             if (font != nullptr) {
                 TTF_CloseFont(font);
@@ -426,6 +456,96 @@ namespace cx {
         i32 resolveSize26(f32 pixels) const noexcept {
             const i32 requested = size26FromPixels(pixels);
             return requested > 0 ? requested : baseSize26;
+        }
+
+        static u32 advanceHash(i32 size26, u32 codepoint) noexcept {
+            u32 hash = 2166136261u;
+
+            hash = (hash ^ static_cast<u32>(size26)) * 16777619u;
+            hash = (hash ^ codepoint) * 16777619u;
+            return hash ^ (hash >> 15);
+        }
+
+        static u32 kernHash(i32 size26, u32 left, u32 right) noexcept {
+            u32 hash = 2166136261u;
+
+            hash = (hash ^ static_cast<u32>(size26)) * 16777619u;
+            hash = (hash ^ left) * 16777619u;
+            hash = (hash ^ right) * 16777619u;
+            return hash ^ (hash >> 15);
+        }
+
+        // Advance of one code point at `size26`, cached. The FreeType query is
+        // exactly the one shape() uses, so the value is the shaped advance.
+        f32 advanceOf(i32 size26, u32 codepoint) noexcept {
+            if (advanceCount >= advanceCapacity) {
+                for (u32 i = 0; i < advanceCapacity; ++i) {
+                    advances[i].used = false;
+                }
+
+                advanceCount = 0;
+            }
+
+            u32 index = advanceHash(size26, codepoint) & (advanceCapacity - 1);
+
+            while (advances[index].used) {
+                if (advances[index].size26 == size26 && advances[index].codepoint == codepoint) {
+                    return advances[index].advance;
+                }
+
+                index = (index + 1) & (advanceCapacity - 1);
+            }
+
+            const FT_UInt glyphIndex = FT_Get_Char_Index(face, codepoint);
+            f32 advance = 0.0f;
+
+            if (FT_Load_Glyph(face, glyphIndex, FT_LOAD_DEFAULT) == 0) {
+                advance = static_cast<f32>(face->glyph->advance.x) / 64.0f;
+            }
+
+            advances[index].used = true;
+            advances[index].size26 = size26;
+            advances[index].codepoint = codepoint;
+            advances[index].advance = advance;
+            ++advanceCount;
+            return advance;
+        }
+
+        // Kerning between two glyph indices at `size26`, cached; the query and
+        // the 26.6 conversion match shape().
+        f32 kerningOf(i32 size26, u32 left, u32 right) noexcept {
+            if (kernCount >= kernCapacity) {
+                for (u32 i = 0; i < kernCapacity; ++i) {
+                    kernings[i].used = false;
+                }
+
+                kernCount = 0;
+            }
+
+            u32 index = kernHash(size26, left, right) & (kernCapacity - 1);
+
+            while (kernings[index].used) {
+                if (kernings[index].size26 == size26 && kernings[index].left == left && kernings[index].right == right) {
+                    return kernings[index].kerning;
+                }
+
+                index = (index + 1) & (kernCapacity - 1);
+            }
+
+            FT_Vector vector{};
+            f32 kerning = 0.0f;
+
+            if (FT_Get_Kerning(face, static_cast<FT_UInt>(left), static_cast<FT_UInt>(right), FT_KERNING_UNFITTED, &vector) == 0) {
+                kerning = static_cast<f32>(vector.x) / 64.0f;
+            }
+
+            kernings[index].used = true;
+            kernings[index].size26 = size26;
+            kernings[index].left = left;
+            kernings[index].right = right;
+            kernings[index].kerning = kerning;
+            ++kernCount;
+            return kerning;
         }
 
         bool init(stl::StringView fontPath, f32 pixelSize, i32 resolution) noexcept {
@@ -487,9 +607,10 @@ namespace cx {
             result.descent = ceilPixels(-face->size->metrics.descender);
             result.lineHeight = ceilPixels(face->size->metrics.height);
 
-            // The inherited breakLines() only knows one advance per code point,
-            // so report a representative nominal advance ('M'); callers that
-            // need exact widths shape the text.
+            // Nominal advance: the advance of 'M'. breakLines() no longer
+            // reads it (it measures through lineAdvance()), so this stays a
+            // representative single-line-box value for callers that only want a
+            // per-character estimate.
             const FT_UInt index = FT_Get_Char_Index(face, 'M');
 
             if (index != 0 && FT_Load_Glyph(face, index, FT_LOAD_DEFAULT) == 0) {
@@ -640,6 +761,46 @@ namespace cx {
         return shaped;
     }
 
+    f32 SdlTtfBackend::lineAdvance(stl::StringView text, TextStyle style) const noexcept {
+        if (impl_ == nullptr || !impl_->ready) {
+            return 0.0f;
+        }
+
+        Impl& impl = *impl_;
+        const i32 size26 = impl.resolveSize26(style.size);
+
+        if (!setFaceSize(impl.face, impl.currentSize26, impl.currentDpi, size26, impl.dpi)) {
+            return 0.0f;
+        }
+
+        // Same accumulation order as shape(): kerning of the previous pair,
+        // then the glyph advance. That makes the total bit-identical to
+        // shape(text).width for the same style instead of a second, slightly
+        // different sum.
+        const size_t length = text.length();
+        size_t offset = 0;
+        f32 pen = 0.0f;
+        u32 previous = 0;
+        bool havePrevious = false;
+
+        while (offset < length) {
+            u32 codepoint = 0;
+            const size_t bytes = decodeUtf8(text.data() + offset, length - offset, codepoint);
+            const u32 index = static_cast<u32>(FT_Get_Char_Index(impl.face, codepoint));
+
+            if (havePrevious) {
+                pen += impl.kerningOf(size26, previous, index);
+            }
+
+            pen += impl.advanceOf(size26, codepoint);
+            previous = index;
+            havePrevious = true;
+            offset += bytes;
+        }
+
+        return pen;
+    }
+
     bool SdlTtfBackend::rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept {
         if (mask == nullptr || width <= 0 || height <= 0 || stride < width || shaped.glyphs == nullptr || shaped.count == 0) {
             return false;
@@ -763,6 +924,10 @@ namespace cx {
 
     bool SdlTtfBackend::rasterize(const ShapedText&, Point, u8*, i32, i32, i32) const noexcept {
         return false;
+    }
+
+    f32 SdlTtfBackend::lineAdvance(stl::StringView, TextStyle) const noexcept {
+        return 0.0f;
     }
 
     TextMetrics SdlTtfBackend::metrics(TextStyle) const noexcept {

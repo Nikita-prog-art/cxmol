@@ -154,6 +154,17 @@ namespace cx {
 
         TextMetrics metrics(TextStyle style) const noexcept override;
 
+        // Exact advance width for line breaking: the per-glyph advances of
+        // `text` plus the kerning between adjacent glyphs, which is exactly
+        // shape(text, style).width — the sum is accumulated in the same order as
+        // shape() and from the same FreeType queries. Advances and kerning are
+        // cached in fixed open-addressed tables keyed by (26.6 size, code point)
+        // and (26.6 size, glyph pair), so breaking a paragraph does not reload
+        // every glyph: no allocation, no pointers, deterministic. It uses the
+        // size of `style` and never touches the stamp that pairs shape() with
+        // rasterize().
+        f32 lineAdvance(stl::StringView text, TextStyle style) const noexcept override;
+
         // Diagnostics for tests and the integrator: the number of cached glyph
         // entries and the fixed bound.
         u32 atlasGlyphs() const noexcept;

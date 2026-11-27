@@ -151,6 +151,15 @@ namespace cx {
         // style.
         virtual TextMetrics metrics(TextStyle style) const noexcept = 0;
 
+        // Width of `text` as greedy line breaking sees it. The default is one
+        // nominal advance (metrics(style).advance) per code point, which is exact
+        // for the fixed-width stub and only an average for a proportional face.
+        // A proportional backend overrides it with the real advances of the
+        // glyphs it would shape, so breakLines() lands on the shaped width
+        // instead of that average. It is allocation-free and deterministic, and
+        // it is not part of the measure() == shape().width invariant.
+        virtual f32 lineAdvance(stl::StringView text, TextStyle style) const noexcept;
+
         // Shaped width of the whole text, without storing glyphs.
         f32 measure(stl::StringView text, TextStyle style) const noexcept;
 
@@ -159,7 +168,9 @@ namespace cx {
         // (including tabs and newlines) are ordinary characters. A word that is
         // wider than the line is split at code point boundaries and a line always
         // takes at least one character, so even maxWidth <= 0 terminates with one
-        // character per line. There is no hyphenation and no locale rule.
+        // character per line. Widths come from lineAdvance(), never from
+        // metrics().advance directly; height comes from metrics().lineHeight.
+        // There is no hyphenation and no locale rule.
         //
         // Empty or all-space text is one empty line {0, 0}. Lines never start or
         // end with a delimiter space; the first byte of the next line follows the
