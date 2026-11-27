@@ -1677,5 +1677,154 @@ STD_TEST_SUITE(TextPango) {
         STD_INSIST(warmScratch.maskBytes == coldScratch.maskBytes);
         STD_INSIST(warmScratch.glyphs == coldScratch.glyphs);
     }
+
+    // B6: levels come from the shaper itself (PangoItem::analysis.level), the
+    // line order is mol/text's L2 over those levels, and L4 is visible in the
+    // shaped glyph id (Pango/HarfBuzz mirrors the outline, the source codepoint
+    // stays logical).
+    STD_TEST(MixedRunsCarryShaperLevelsAndLineOrder) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[32];
+        const cx::ShapedText shaped = backend.shape(mixedLatinFirst, style16, glyphs, 32);
+
+        STD_INSIST(shaped.count == 12);
+        STD_INSIST(backend.measure(mixedLatinFirst, style16) == shaped.width);
+
+        // "abc " + Hebrew + " def" (bytes 0..3, 4..11, 12..15): the Hebrew run
+        // is visually reversed inside the LTR line, so the byte offsets are
+        // 0 1 2 3 10 8 6 4 12 13 14 15 and the Latin runs keep level 0.
+        static const u32 visual[] = {0, 1, 2, 3, 10, 8, 6, 4, 12, 13, 14, 15};
+        static const u32 levels[] = {0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0};
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            STD_INSIST(glyphs[i].byteOffset == visual[i]);
+            STD_INSIST(glyphs[i].level == levels[i]);
+        }
+    }
+
+    STD_TEST(ArabicDigitsCarryLevelTwoAndSitLeftOfTheWord) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        // Arabic "salam", a space and "123" in an RTL paragraph: W2 keeps the
+        // digits AN and I2 puts them at level 2, so they read left to right on
+        // the left of the reversed word.
+        const StringView text = u8"\u0633\u0644\u0627\u0645 123";
+
+        cx::Glyph glyphs[16];
+        const cx::ShapedText shaped = backend.shape(text, style16, glyphs, 16);
+
+        STD_INSIST(shaped.count > 0);
+        STD_INSIST(backend.measure(text, style16) == shaped.width);
+
+        const cx::Glyph* firstDigit = nullptr;
+        const cx::Glyph* lastDigit = nullptr;
+        cx::f32 arabicRight = 0.0f;
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            const cx::Glyph& glyph = glyphs[i];
+
+            if (glyph.byteOffset >= 9) {
+                STD_INSIST(glyph.level == 2);
+                if (firstDigit == nullptr) {
+                    firstDigit = &glyph;
+                }
+                lastDigit = &glyph;
+            } else {
+                STD_INSIST(glyph.level == 1);
+                if (glyph.x + glyph.advance > arabicRight) {
+                    arabicRight = glyph.x + glyph.advance;
+                }
+            }
+        }
+
+        STD_INSIST(firstDigit != nullptr && lastDigit != nullptr);
+        STD_INSIST(firstDigit == &glyphs[0]);
+        STD_INSIST(lastDigit->x + lastDigit->advance <= arabicRight);
+        STD_INSIST(firstDigit->x < lastDigit->x);
+    }
+
+    STD_TEST(RtlBracketUsesTheMirroredShapedGlyph) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        // The glyph ids of the two ASCII parentheses in an LTR run.
+        cx::Glyph ascii[1];
+        const cx::ShapedText openShape = backend.shape(u8"(", style16, ascii, 1);
+        const u32 openGlyph = ascii[0].glyph;
+        const cx::ShapedText closeShape = backend.shape(u8")", style16, ascii, 1);
+        const u32 closeGlyph = ascii[0].glyph;
+
+        STD_INSIST(openShape.count == 1 && closeShape.count == 1);
+        STD_INSIST(openGlyph != closeGlyph);
+
+        // An RTL paragraph: the logical "(" is the rightmost glyph and the
+        // shaper, not mol/text, swaps its outline for ")".
+        cx::Glyph glyphs[4];
+        const cx::ShapedText shaped = backend.shape(u8"(\u05D0)", style16, glyphs, 4);
+
+        STD_INSIST(shaped.count == 3);
+
+        const cx::Glyph* open = glyphAtCluster(shaped, 0);
+        const cx::Glyph* close = glyphAtCluster(shaped, 3);
+
+        STD_INSIST(open != nullptr && close != nullptr);
+        STD_INSIST(open->level == 1 && close->level == 1);
+        STD_INSIST(open->codepoint == 0x0028u && close->codepoint == 0x0029u);
+        STD_INSIST(open->glyph == closeGlyph);
+        STD_INSIST(close->glyph == openGlyph);
+        STD_INSIST(open->x > close->x);
+    }
+
+    // The shaper's item levels and mol/text's own P2/P3+W/N/I resolver agree on
+    // the runs the toolkit paints, so the stub and Pango produce the same
+    // visual order for the same logical line.
+    STD_TEST(ShaperLevelsAgreeWithTheMolTextResolver) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        const StringView samples[] = {mixedLatinFirst, mixedHebrewFirst, arabicSalam};
+
+        for (const StringView& text : samples) {
+            u8 levels[64] = {};
+            const size_t count = cx::bidiLevels(text, cx::bidiParagraphLevel(text), levels, 64);
+
+            STD_INSIST(count > 0);
+
+            cx::Glyph glyphs[32];
+            const cx::ShapedText shaped = backend.shape(text, style16, glyphs, 32);
+
+            for (size_t i = 0; i < shaped.count; ++i) {
+                // The visual run is not in logical order, so map every glyph's
+                // byte offset to its code point index from the start.
+                u32 offset = 0;
+                size_t index = 0;
+
+                while (offset < shaped.glyphs[i].byteOffset && index + 1 < count) {
+                    const u8 first = text[offset];
+
+                    offset += first < 0x80u ? 1u : ((first & 0xE0u) == 0xC0u ? 2u : ((first & 0xF0u) == 0xE0u ? 3u : 4u));
+                    ++index;
+                }
+
+                STD_INSIST(glyphs[i].level == levels[index]);
+            }
+        }
+    }
 }
+
 #endif

@@ -4,6 +4,8 @@
 #include <mol/prop/prop.h>
 #include <mol/view/view.h>
 
+#include <mol/text/text.h>
+
 #include <std/lib/buffer.h>
 
 #include <std/sys/types.h>
@@ -19,6 +21,10 @@ namespace cx {
     // Text wider than the label is clipped to its bounds: a long item text in a
     // row never paints over the buttons that follow it. A label is presentation
     // only — never focusable, never a wheel target.
+    //
+    // `Align` places the run inside the label box. The default Start follows the
+    // paragraph direction: an RTL value paints at the right edge, an LTR (or
+    // neutral) one at the left. End is the opposite edge and Center the middle.
     class Label: public View {
     public:
         Label() noexcept;
@@ -33,6 +39,7 @@ namespace cx {
 
         CX_PROP_TEXT(Text)
         CX_PROP(bool, Muted)
+        CX_PROP(TextAlign, Align)
 
         char const* viewKind() const noexcept override;
         void dumpProps(stl::Buffer& out) const override;

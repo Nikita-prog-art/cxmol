@@ -842,20 +842,25 @@ namespace cx {
         impl_->noteAllocation(); // item list and its PangoItems
         GList* items = pango_itemize(impl_->context, reinterpret_cast<const char*>(text.data()), 0, static_cast<int>(text.length()), nullptr, nullptr);
 
-        // Itemization returns items in logical order; pango_reorder_items turns
-        // them into visual order using the levels above (it takes ownership of
-        // the logical list). Laying the reordered items left to right with a
-        // growing pen is then correct for any mix of runs, including an RTL
-        // paragraph whose LTR runs sit to the left of the RTL ones. Without the
-        // reorder a pure RTL run only worked because it is a single item.
-        items = pango_reorder_items(items);
+        // Itemization returns items in logical order and each PangoItem carries
+        // the UAX#9 level Pango resolved for it. The line reorder is
+        // mol/text's L2 (lineVisualOrder), not pango_reorder_items: the same
+        // algorithm the stub/sdl_ttf path uses, so the whole line is reordered
+        // rather than each run in isolation. Laying the runs left to right with
+        // a growing pen is then correct for any mix, including an RTL paragraph
+        // whose LTR runs sit to the left of the RTL ones.
+        constexpr u32 itemSlots = 64;
+        u32 itemCount = 0;
+
+        for (GList* link = items; link != nullptr; link = link->next) {
+            ++itemCount;
+        }
 
         f32 penX = 0.0f;
         size_t stored = 0;
         size_t total = 0;
 
-        for (GList* link = items; link != nullptr; link = link->next) {
-            PangoItem* item = static_cast<PangoItem*>(link->data);
+        auto shapeItem = [&](PangoItem* item) {
             impl_->noteAllocation(); // PangoGlyphString
             PangoGlyphString* glyphsRun = pango_glyph_string_new();
 
@@ -864,8 +869,10 @@ namespace cx {
             // The shaped glyph ids are only meaningful for the face that produced
             // them: stamp them when this item resolves to the very font program
             // rasterize() loads from, and leave noGlyphId otherwise so a joined
-            // form is drawn isolated instead of wrong.
+            // form is drawn isolated instead of wrong. The item level is the
+            // shaper's own UAX#9 level; the caret and the tests read it.
             const bool ownFace = sameFace(item->analysis.font, impl_->faceId);
+            const u8 level = static_cast<u8>(item->analysis.level);
 
             for (int i = 0; i < glyphsRun->num_glyphs; ++i) {
                 const PangoGlyphInfo& info = glyphsRun->glyphs[i];
@@ -885,6 +892,7 @@ namespace cx {
                     // an entry Pango could not map falls back to the code point
                     // exactly like a run from a backend without a shaper.
                     glyph.glyph = ownFace ? static_cast<u32>(info.glyph) : noGlyphId;
+                    glyph.level = level;
                     ++stored;
                 }
 
@@ -893,9 +901,49 @@ namespace cx {
 
             pango_glyph_string_free(glyphsRun);
             pango_item_free(item);
+        };
+
+        if (itemCount <= itemSlots) {
+            PangoItem* logical[itemSlots] = {};
+            u8 levels[itemSlots] = {};
+            u32 visual[itemSlots] = {};
+            u32 index = 0;
+
+            for (GList* link = items; link != nullptr; link = link->next) {
+                PangoItem* item = static_cast<PangoItem*>(link->data);
+
+                logical[index] = item;
+                levels[index] = static_cast<u8>(item->analysis.level);
+                ++index;
+            }
+
+            if (itemCount == 0 || lineVisualOrder(levels, itemCount, visual, itemSlots) == itemCount) {
+                for (u32 i = 0; i < itemCount; ++i) {
+                    shapeItem(logical[visual[i]]);
+                }
+            } else {
+                // Unreachable unless the order/capacity contract changes; keep
+                // the historical Pango reorder instead of painting logical order.
+                items = pango_reorder_items(items);
+
+                for (GList* link = items; link != nullptr; link = link->next) {
+                    shapeItem(static_cast<PangoItem*>(link->data));
+                }
+            }
+
+            g_list_free(items);
+        } else {
+            // More runs than the fixed L2 scratch holds: Pango's own L2 is
+            // equivalent, so fall back to it rather than growing a buffer.
+            items = pango_reorder_items(items);
+
+            for (GList* link = items; link != nullptr; link = link->next) {
+                shapeItem(static_cast<PangoItem*>(link->data));
+            }
+
+            g_list_free(items);
         }
 
-        g_list_free(items);
         shaped.width = penX;
         // Whole-run cluster count, the same meaning as the stub and SDL_ttf
         // backends (their `clusters` is the glyph count). Summing here instead

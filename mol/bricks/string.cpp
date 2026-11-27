@@ -100,6 +100,7 @@ namespace cx {
     String::String() noexcept {
         setCanFocus(true);
         setCursor(Cursor::Text);
+        setAlign(TextAlign::Start);
     }
 
     String::~String() = default;
@@ -533,27 +534,117 @@ namespace cx {
         return clampSize(Size{text + 2.0f * theme.insetX, metrics.lineHeight + 2.0f * theme.insetY}, constraints);
     }
 
+    f32 String::runOriginX(Rect inner, cx::StringView display, f32 displayWidth) const {
+        const Theme& theme = bricksTheme();
+        const f32 textBoxWidth = inner.w - 2.0f * theme.insetX;
+
+        // Start/End follow the paragraph direction: an RTL run starts at the
+        // inner right edge and an LTR or neutral one at the left, which is the
+        // pre-B6 behaviour for the default Align.
+        return inner.x + theme.insetX + textAlignOffset(Align(), cx::textDirection(display), textBoxWidth, displayWidth);
+    }
+
+    bool String::caretXInRun(cx::StringView display, u32 offset, f32& x) const {
+        // The value buffer is 64 bytes, so a display run is at most 64 code
+        // points; 128 glyph slots cover a mark/ligature expansion with room to
+        // spare. A hint is not bounded by that, hence the truncated => fallback
+        // contract with the caller.
+        constexpr size_t glyphSlots = 2 * valueCapacity;
+
+        if (display.empty()) {
+            x = 0.0f;
+            return true;
+        }
+
+        Glyph glyphs[glyphSlots];
+        const Theme& theme = bricksTheme();
+        const ShapedText shaped = bricksTextBackend().shape(display, theme.textStyle, glyphs, glyphSlots);
+
+        if (shaped.truncated || shaped.count == 0) {
+            return false;
+        }
+
+        const bool atEnd = offset >= display.length();
+        u32 target = 0;
+        bool haveTarget = false;
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            const u32 cluster = glyphs[i].byteOffset;
+
+            if (atEnd || cluster <= offset) {
+                if (!haveTarget || cluster > target) {
+                    target = cluster;
+                    haveTarget = true;
+                }
+            }
+        }
+
+        if (!haveTarget) {
+            return false;
+        }
+
+        bool found = false;
+        bool odd = false;
+        f32 left = 0.0f;
+        f32 right = 0.0f;
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            if (glyphs[i].byteOffset != target) {
+                continue;
+            }
+
+            const f32 glyphLeft = glyphs[i].x;
+            const f32 glyphRight = glyphs[i].x + glyphs[i].advance;
+
+            if (!found) {
+                left = glyphLeft;
+                right = glyphRight;
+                odd = (glyphs[i].level & 1u) != 0;
+                found = true;
+            } else {
+                left = glyphLeft < left ? glyphLeft : left;
+                right = glyphRight > right ? glyphRight : right;
+            }
+        }
+
+        if (!found) {
+            return false;
+        }
+
+        // An odd (RTL) cluster puts the caret at its right edge when the offset
+        // is before it, and at its left edge at the logical end; an even (LTR)
+        // cluster is the mirror image. This is the visual boundary of the
+        // cluster, with the logical byteOffset preserved by the caller.
+        if (atEnd) {
+            x = odd ? left : right;
+        } else {
+            x = odd ? right : left;
+        }
+
+        return true;
+    }
+
     Rect String::caretRectIn(Rect inner, cx::StringView display, f32 displayWidth) const {
         const Theme& theme = bricksTheme();
         const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
         const f32 baselineY = inner.y + (inner.h - metrics.lineHeight) * 0.5f + metrics.ascent;
+        const f32 originX = runOriginX(inner, display, displayWidth);
+        const u32 offset = composing_ ? compositionCaret_ : caret_;
+        f32 offsetX = 0.0f;
 
-        // Paragraph alignment follows the base direction: an RTL run starts at
-        // the inner right edge, an LTR or neutral one at the left edge. The
-        // backend returns visual-order glyphs; this only places the run.
-        const bool rtl = cx::textDirection(display) == cx::TextDirection::Rtl;
-        const f32 originX = rtl ? inner.x + inner.w - theme.insetX - displayWidth : inner.x + theme.insetX;
+        if (!caretXInRun(display, offset, offsetX)) {
+            // The run did not fit the fixed caret scratch (a very long hint):
+            // keep the historical measure(prefix) position, mirrored for RTL.
+            const bool rtl = cx::textDirection(display) == cx::TextDirection::Rtl;
+            const cx::StringView prefix = composing_ ? cx::StringView(composition_, compositionCaret_) : cx::StringView(Value().data(), caret_);
+            const f32 prefixWidth = bricksTextBackend().measure(prefix, theme.textStyle);
 
-        // The caret sits at the visual x of the logical prefix before it: the
-        // value's [0, caret_) normally, the preview's [0, compositionCaret_)
-        // while composing (the IME cursor inside the preview). In RTL text the
-        // prefix grows leftwards from the run's right edge.
-        const cx::StringView prefix = composing_ ? cx::StringView(composition_, compositionCaret_) : cx::StringView(Value().data(), caret_);
-        const f32 prefixWidth = bricksTextBackend().measure(prefix, theme.textStyle);
-        const f32 caretX = rtl ? originX + displayWidth - prefixWidth : originX + prefixWidth;
+            offsetX = rtl ? displayWidth - prefixWidth : prefixWidth;
+        }
+
         const f32 caretHeight = metrics.ascent + metrics.descent - 4.0f;
 
-        return Rect{caretX, baselineY - metrics.ascent + 2.0f, 1.0f, caretHeight > 0.0f ? caretHeight : 0.0f};
+        return Rect{originX + offsetX, baselineY - metrics.ascent + 2.0f, 1.0f, caretHeight > 0.0f ? caretHeight : 0.0f};
     }
 
     Rect String::caretRect() const {
@@ -596,32 +687,44 @@ namespace cx {
         const cx::StringView display = shown.empty() ? Hint() : shown;
         const bool muted = shown.empty() || down;
 
-        // Paragraph alignment follows the base direction: an RTL value starts at
-        // the inner right edge, an LTR or neutral value at the left edge exactly
-        // as before. An empty field aligns its hint the same way, so an LTR hint
-        // keeps the old left origin. The text is not reordered here; the backend
-        // returns visual-order glyphs and this only places the run.
-        const bool rtl = cx::textDirection(display) == cx::TextDirection::Rtl;
+        // Paragraph alignment follows the base direction for the default Start;
+        // End and Center are the other two places. An empty field aligns its
+        // hint the same way. The text is not reordered here; the backend returns
+        // visual-order glyphs and this only places the run.
         const f32 displayWidth = display.empty() ? 0.0f : bricksTextBackend().measure(display, theme.textStyle);
-        const f32 originX = rtl ? inner.x + inner.w - theme.insetX - displayWidth : inner.x + theme.insetX;
+        const f32 originX = runOriginX(inner, display, displayWidth);
         const Point origin{originX, baselineY};
 
         // Selection overlay: one translucent Rect behind the text, the same way
         // the IME preview replaces the value instead of adding a command kind.
-        // The span follows the caret's visual mapping (prefix widths from the
-        // run's right edge in RTL text), so highlight and caret never disagree.
-        // While a composition preview is shown the preview owns the line and no
-        // highlight is drawn.
+        // The two edges come from the same shaped-glyph caret mapping as the
+        // caret itself, so a mixed run highlights exactly the visual span and
+        // the highlight can never drift from the caret. While a composition
+        // preview is shown the preview owns the line and no highlight is drawn.
         if (hasSelection() && !composing_ && !display.empty()) {
             const u32 begin = selectionBegin();
             const u32 end = selectionEnd();
-            const f32 beginWidth = bricksTextBackend().measure(cx::StringView(Value().data(), begin), theme.textStyle);
-            const f32 endWidth = bricksTextBackend().measure(cx::StringView(Value().data(), end), theme.textStyle);
-            const f32 from = rtl ? originX + displayWidth - endWidth : originX + beginWidth;
-            const f32 to = rtl ? originX + displayWidth - beginWidth : originX + endWidth;
+            f32 beginX = 0.0f;
+            f32 endX = 0.0f;
 
-            if (to > from) {
-                out.rect(Rect{from, origin.y - metrics.ascent, to - from, metrics.ascent + metrics.descent}, theme.selection);
+            if (caretXInRun(display, begin, beginX) && caretXInRun(display, end, endX)) {
+                const f32 from = originX + (beginX < endX ? beginX : endX);
+                const f32 to = originX + (beginX < endX ? endX : beginX);
+
+                if (to > from) {
+                    out.rect(Rect{from, origin.y - metrics.ascent, to - from, metrics.ascent + metrics.descent}, theme.selection);
+                }
+            } else {
+                // Very long hint: the historical logical-prefix span.
+                const bool rtl = cx::textDirection(display) == cx::TextDirection::Rtl;
+                const f32 beginWidth = bricksTextBackend().measure(cx::StringView(Value().data(), begin), theme.textStyle);
+                const f32 endWidth = bricksTextBackend().measure(cx::StringView(Value().data(), end), theme.textStyle);
+                const f32 from = rtl ? originX + displayWidth - endWidth : originX + beginWidth;
+                const f32 to = rtl ? originX + displayWidth - beginWidth : originX + endWidth;
+
+                if (to > from) {
+                    out.rect(Rect{from, origin.y - metrics.ascent, to - from, metrics.ascent + metrics.descent}, theme.selection);
+                }
             }
         }
 
