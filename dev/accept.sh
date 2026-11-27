@@ -317,6 +317,15 @@ else
     say "dzn: SKIP (no dzn ICD at $dzn_icd or /dev/dxg not reachable)"
 fi
 
+say "todo --shot (portable CPU screenshot of the todo scene)"
+./todo --shot=.tmp/shot-a.bmp >/dev/null 2>&1 || fail "todo --shot failed"
+./todo --shot=.tmp/shot-b.bmp >/dev/null 2>&1 || fail "todo --shot failed on the second run"
+cmp -s .tmp/shot-a.bmp .tmp/shot-b.bmp || fail "todo --shot is not deterministic (two runs wrote different BMPs)"
+if [ -x dev/shot.sh ]; then
+    ./dev/shot.sh .tmp/shot-a.bmp >/dev/null 2>&1 || fail "dev/shot.sh could not read the --shot BMP"
+fi
+say "ok: --shot deterministic ($(wc -c < .tmp/shot-a.bmp) bytes, text backend $(./todo --text=pango --shot=.tmp/shot-pango.bmp >/dev/null 2>&1 && echo pango || echo default))"
+
 say "todo GL idle (SDL offscreen window + GlRenderer: no idle frames/actions/allocs)"
 if ./todo --gl-idle > .tmp/gl-idle.log 2>&1; then
     say "ok: $(cat .tmp/gl-idle.log)"
