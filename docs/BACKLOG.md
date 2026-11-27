@@ -123,6 +123,22 @@ what the gate proves — the historical detail lives in the commit.
   masks are per code point (no kerning inside a mask), `--scale` is [1, 4], and
   the Windows gate still compares at 1.0 only.
 
+- **B15 — Live interactive GL on a real display**
+  `dev/live.sh` opens a visible SDL3+GL window on WSLg's Wayland (960×600), counts
+  4 frames / 4 swaps, captures a non-blank back buffer (487 598 differing pixels,
+  500 colors, BMP→PNG under `.tmp/`) and samples idle CPU from `/proc/<pid>/stat`:
+  0 ticks over 3 004 ms = 0.00 % (1 s settle). The Windows half runs
+  `--win32-idle --gl` and `--win32-shot --gl` through WSL interop in the Console
+  session (frames=6, swaps=7, idle 0/0/0, 950 650 non-blank pixels). Two real
+  bugs surfaced: SDL refuses a GL context on a window created without
+  `SDL_WINDOW_OPENGL` (the offscreen driver had masked it for every headless GL
+  gate), and linking GTK4 into app binaries deadlocks SDL's libdecor (which
+  dlopens GTK3) — toolkits now link into `test` only. Red before: no `dev/live.sh`,
+  `--live-idle` unknown, the SDL probe returns nil, the app hangs on Wayland.
+  Not covered: the gate does not "look with eyes" (a visible window, real swaps
+  and a non-blank buffer are the proof), Windows idle CPU is counters only,
+  HiDPI > 1.0 and the live damage path are not exercised.
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -219,13 +235,6 @@ llvmpipe has its own 25 ms budget while hardware GL is gated at 16.6 ms; the
 budget list is a special case. Revisit if the gate host changes.
 
 ### Hosts and interactivity
-
-**B15 — Live interactive GL on a real display**
-Every GL gate here is offscreen/hidden-window: SDL with the offscreen driver,
-Win32 hidden windows, EGL surfaceless FBOs. "0 % CPU while idling" is proven by
-frame/action/swap counters and by `MsgWaitForMultipleObjectsEx` timings, not by a
-live window on screen. Acceptance: one interactive session per platform with a
-real display, an idle CPU sample and a visible GL frame.
 
 **B16 — IME beyond composition**
 Candidate windows, Win32 dead keys and macOS IME are out of scope; Qt's
