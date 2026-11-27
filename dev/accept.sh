@@ -173,7 +173,10 @@ fi
 
 if [ -x ./todo ]; then
     say "todo compare (CPU vs GL pixels, mean <= 4/255, edge pixels <= 3%)"
-    ./todo --compare >/dev/null 2>&1 || fail "todo --compare failed (renderer mismatch or tolerance)"
+    # Echo the numbers: the assertion and its tolerance are unchanged, but
+    # dev/matrix.sh reports the mean/fraction the gate actually saw.
+    compare=$(./todo --compare) || fail "todo --compare failed (renderer mismatch or tolerance)"
+    say "compare: $(printf '%s\n' "$compare" | tail -n 1)"
 fi
 
 say "todo GL idle (SDL offscreen window + GlRenderer: no idle frames/actions/allocs)"
