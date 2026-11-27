@@ -34,6 +34,7 @@ be mixed at runtime).
 ./dev/accept.sh         # M0 + M1 acceptance gates (build, tests, todo, bench, pango, AT-SPI)
 ./dev/win.sh            # Windows cross build: suite + headless, dwrite, win32-idle/shot (CPU and --gl), compare, bench4k
 ./dev/atspi.sh          # AT-SPI2 live gate: private bus, registry, todo provider, libatspi client and event listener
+./dev/live.sh           # B15 live gate: visible Wayland SDL3+GL window (frames, swaps, GL capture, idle CPU from /proc/<pid>/stat) and Win32+GL through WSL interop (idle counters, back-buffer BMP->PNG)
 ./dev/matrix.sh         # every gate in one run: one log per step + numbers and PASS/FAIL in .tmp/matrix-<timestamp>/report.md
 ./dev/mac.sh            # macOS only (Apple toolchain); exits with instructions elsewhere
 ./hello                 # prints hello from cxmol
@@ -52,6 +53,8 @@ be mixed at runtime).
 ./todo --win32-shot=C:\Temp\shot.bmp  # Windows: real present + GDI capture to a BMP
 ./todo --win32-idle --gl / --win32-shot=... --gl  # the same through the windowed WGL surface (back-buffer capture)
 ./todo --gl --gl-idle   # interactive GL path / idle proof (no idle frames, actions or heap growth)
+./todo --live-idle      # Linux/WSLg: visible Wayland window + GlRenderer, real swaps; prints live-ready then live-idle counters (dev/live.sh drives it and samples CPU)
+./todo --live-idle --live-shot=.tmp/live.bmp  # the same, plus the GL back-buffer frame captured as a BMP
 bash tools/molc/selftest.sh   # codegen determinism and compile-fail gates
 ```
 
