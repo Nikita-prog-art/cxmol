@@ -130,7 +130,7 @@ STD_TEST_SUITE(AppCounter) {
     // the ViewRoot node pool (`stl::ObjPool` exposes no used/allocation
     // counter) and the C++ heap (`new`/`malloc`). Those remain covered by the
     // "allocate from pools created outside the frame" rule and by the ASan
-    // gate; see dev/M0.md gate 8.
+    // gate; see docs/ARCH.md section 14.
     STD_TEST(FramesAllocateNothingFromThePool) {
         CounterHarness harness;
         CounterScene& scene = harness.scene();

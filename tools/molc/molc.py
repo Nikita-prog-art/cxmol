@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """molc: compile `.view.tree` component descriptions into C++ headers.
 
-The tree language is fixed by dev/M1.md section 3:
+The tree language is fixed by docs/ARCH.md section 11:
 
     $TodoApp $cx_page
         title @ \\Todos

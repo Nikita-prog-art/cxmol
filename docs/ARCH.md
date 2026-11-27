@@ -1,0 +1,379 @@
+# cxmol — architecture
+
+A native C++26 UI toolkit built on [stdwin](../third_party/stdwin). It borrows
+`$mol`'s execution model — atoms, fibers, display lists — as composited library
+code. The thesis:
+
+- **Declare UI in a tree language, compile it to C++.** `.view.tree` is generated
+  by `tools/molc` into `.build/gen/*.view.h` at build time; there is no runtime
+  DOM, no reflection and no hand-written `bind()`.
+- **Typed everything.** Typed theme tokens instead of CSS-like style maps;
+  `stl::` containers and `StringView` instead of the standard library.
+- **Paint is a deterministic display list.** Layout and paint are verified by
+  invariants, display-list dumps and counters — never by golden screenshots.
+- **Idle costs nothing.** Zero frames, zero actions, zero pool allocations while
+  the host waits.
+- **Seams are real, not decorative.** Two hosts, one CPU and one GPU renderer and
+  four text backends all run the same unit suite, and are cross-checked pixel to
+  pixel against each other.
+
+## 1. Layers
+
+Dependencies point downward only; `mol/view`, `mol/bricks` and `app/*` never
+reach into a host or renderer implementation.
+
+```
+        app/hello   app/counter   app/todo          tools/molc (build time)
+             │           │            │                    │ generates
+             └───────────┴────────────┘                    ▼
+                          │                        .build/gen/*.view.h
+                  mol/bricks  (page, row, button, string, label,
+                          │    scroll, virtualized list, theme)
+                  mol/view    (tree, bind, measure/arrange/paint, focus,
+                          │    keys, wheel, scroll, hover, composition)
+        ┌─────────────────┼──────────────────┬──────────────────┐
+   mol/layout         mol/paint           mol/a11y           mol/prop
+   (flexbox)      (geom, canvas,       (mirror, snapshot,    (CX_PROP*)
+                   DrawList, damage)    diff, atspi)
+                          │
+             ┌────────────┴────────────┐
+        mol/raster                  mol/gl
+        (CPU RGBA8)                 (GL 3.3 / GLES3)
+             └────────────┬────────────┘
+                     mol/host   (Host iface, headless, SDL3, Win32, Embed,
+                          │      Qt6, GTK4; UIA lives here too)
+             ┌────────────┴─────────────┐
+        mol/mem, mol/action, mol/frame, mol/text, mol/time
+```
+
+`mol/time` (one monotonic clock), `mol/paint/geom.h` + `canvas.h` (the value
+vocabulary) and `mol/text/text.h` (the text contract) are the shared floor:
+everything else may depend on them, they depend on nothing in-tree.
+
+## 2. Module reference
+
+| Path | Role | Entry points |
+| --- | --- | --- |
+| `mol/mem` | atoms and tasks | `Mem<T>` (Stale/Doubt/Fresh/Final, lazy, deduplicating, `same()` cutoff), `Pool` lifetimes, subscriptions, `Fiber` |
+| `mol/action`, `mol/frame` | side effects and the frame queue | `Action`, `Frame::schedule(deadline)`, `request_frame()`, frame/action counters |
+| `mol/paint` | frozen vocabulary and the display list | `Size/Point/Rect/Color`, `Canvas`, `DrawList` (`rect`, `round`, `clip`, `text`, `image`, `toText()`), `Damage` |
+| `mol/raster` | CPU RGBA8 rasterizer | `rasterize(DrawList, Canvas, Damage?, TextBackend*)`; AA rects/rounds, clip, text via backend, opaque-rect fast paths |
+| `mol/text` | the text contract | `TextBackend` (`match`/`shape`/`rasterize`/`metrics`), deterministic `stub`, `breakLines`, `textDirection`, `nextClusterBoundary`/`prevClusterBoundary` |
+| `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend | `SdlTtfBackend`, `GlyphAtlas` keyed by (font, size, dpi), committed DejaVuSans |
+| `mol/text/pango` | native Linux shaping | `PangoTextBackend`: itemize + `pango_reorder_items`, FreeType A8 ink, bounded LRU shape/metrics cache |
+| `mol/text/dwrite` | Windows shaping | `DirectWriteTextBackend`: `IDWriteTextAnalyzer`, grayscale-AA A8 masks, in-memory font file |
+| `mol/host` | window/event/present seam | `Host` (`poll`, `wait`, `present`, `present(Canvas, Damage)`, size, dpi, GL hooks), `HeadlessHost`, `SDL3Host`, `Win32Host` (+`Win32UiaProvider`, `Win32WindowGlSurface`, GDI capture) |
+| `mol/host/embed` | platform-free embedding | `EmbedHost`: caller-owned canvas, thread-safe event queue, damage present |
+| `mol/host/qt6`, `mol/host/gtk4` | widget adapters | `Qt6Surface`/`Qt6Embed`, `Gtk4Surface`/`Gtk4Embed`; compiled only when pkg-config finds the toolkit |
+| `mol/gl` | GPU renderer | self-contained loader (`gl::Api`), `GlSurface` seam, one-shader SDF + R8 text atlas, batches, scissor damage, `setContentScale` |
+| `mol/layout` | flexbox subset | `FlexStyle`/`FlexItem`, `flexMeasure`/`flexArrange`, `MeasureCache` keyed by (width, version) |
+| `mol/view` | the tree | `View` (children, bounds, `measure`/`arrange`/`paintTree`, `bind`, `invalidate`, focus/scroll/clip), `ViewRoot` (`handle`, `make<T>`, `frameNeeded`, `paint`, `takeDamage`, `drawnNodes`/`skippedNodes`, `focused`/`hovered`/`cursor`, `dumpViewTree`), a11y virtuals |
+| `mol/bricks` | components | page, row/flex box, button, string, label, scroll, virtualized list, `theme` (typed light/dark tokens), `viewKind`/`dumpProps` |
+| `mol/prop` | property macros | `CX_PROP`, `CX_PROP_TEXT`, `CX_PROP_MEM`, `CX_PROP_ACTION` |
+| `mol/a11y` | accessibility mirror | `A11yRole`, `dumpA11yTree`, `buildA11ySnapshot`, `diffA11ySnapshots`, `AtspiProvider` |
+| `tools/molc` | tree compiler | `.view.tree` → `.build/gen/<Class>.view.h` + `loc.h`/`loc.json`; `selftest.sh` proves determinism and compile-failure gates |
+| `app/hello`, `app/counter`, `app/todo` | smoke, M0 slice, M1+ slice | see `--help`/README flags |
+
+## 3. One frame, end to end
+
+```
+host.poll(Event)            → Win32 WndProc / SDL events / scripted queue
+  ViewRoot::handle(Event)   → hover, focus, keys, wheel→nearest scrollable
+  Mem::invalidate()         → dependents go Stale/Doubt; equal value stops it
+  Action queue              → coalesced: N changes in one frame = one frame
+Frame::run()
+  scene.arrange(size)       → View::arrange(Rect): measure (MeasureCache) + flexArrange
+  ViewRoot::paint(list)     → DrawList, clips, scroll offsets; counts drawn nodes
+  root.takeDamage(Damage)   → dirty rects recorded by invalidate()
+  renderer:
+    CPU: rasterize(list, canvas, damage)   → Canvas
+         host.present(canvas, damage)      → copies damaged pixels only
+    GL:  GlRenderer::draw(list, damage)    → scissor per damage rect, one VBO
+         GlSurface::swap()                 → SDL_GL_SwapWindow / SwapBuffers
+idle: Frame has no action and no deadline
+  host.wait(deadline)       → blocks in MsgWaitForMultipleObjectsEx / SDL / queue
+                              zero frames, zero actions, zero pool allocations
+```
+
+`mol/time/clock.h` is the only clock (`nowUs`, `foreverUs`, `noWaitUs`); frame
+deadlines and host timeouts share its unit, so `Frame::nextDeadline()` is passed
+straight to `Host::wait`. No wall-clock time in layout, paint or raster.
+
+## 4. Frozen value vocabulary
+
+`mol/paint/geom.h` and `mol/paint/canvas.h` are `constexpr`, header-only, in
+namespace `cx`, and cross-module by contract. Do not add a second rect or pixel
+buffer type; do not wrap `Rect`.
+
+- `cx::f32` is `float`; `Size`, `Point`, `Rect` are aggregates; y grows down,
+  origin is the window's top-left; pixel coordinates are continuous floats and
+  the rasterizer rounds.
+- `Rect::contains` is half-open `[x, right) × [y, bottom)`; `unite` ignores empty
+  inputs; `isEmpty` covers `w <= 0`, `h <= 0` and NaN extents.
+- `Color` is RGBA8 with `u8 == char8_t` (casts are explicit).
+- `Canvas` is a **view, not an owner**: `width/height/stride/pixels`, RGBA8
+  non-premultiplied, caller-owned storage, `empty()`, `row(y)`.
+
+Conventions every renderer keeps: straight-alpha blending, deterministic
+compositing, clipping never writes outside the clip stack, zero-size canvases
+and empty lists are no-ops.
+
+## 5. Reactivity
+
+- `Mem<T>` statuses: **Stale** (needs recompute), **Doubt** (transitive input may
+  have changed), **Fresh** (current), **Final** (never changes again). Lazy — a
+  value is computed only when read. Deduplicating — one recompute serves all
+  readers in a round. Equality stops propagation through `same()`, the
+  per-type customization point. Cycles fail fast; re-entrancy is supported.
+- Atoms and subscriptions live in pools. Pool death drops every subscription;
+  nothing dereferences freed pool memory.
+- `Action` is *not* memoized: every call runs its body. It is the escape hatch
+  for side effects, not a `Mem`.
+- `Frame` owns the per-frame queue. Actions scheduled during a frame run at the
+  end of that frame or in the next, never twice. Two changes before `run()`
+  coalesce into one pass.
+- A `Fiber` is a task with a 64–256 KB stack. Never one fiber per atom.
+
+## 6. View tree
+
+- Parents own children through a pool; `bind()` wires `Mem`/`Action` — generated
+  from the tree for app components, manual for bare `View`s.
+- `measure(Constraints)` is pure and returns a `Size`; `arrange(Rect)` assigns
+  bounds and offsets children; `paint(DrawList&)` appends in tree order.
+- `invalidate()` marks the view dirty, records its arranged bounds into the
+  root's `Damage` and asks for **at most one** frame.
+- Input: `ViewRoot::handle` routes mouse move → hover + cursor, wheel → nearest
+  scrollable ancestor (clamped), keys → focused view then ancestors, Tab/Shift+Tab
+  → next/previous focusable in tree order, mouse down on a focusable view → focus.
+  Painting clips children when `clipsChildren()` is set and offsets them by
+  `scrollOffset()`.
+- IME composition lives on the focused `String`: `startComposition`,
+  `updateComposition`, `commitComposition` (one frame), `cancelComposition`.
+  Preview text is an overlay on the value — no new draw commands.
+- Introspection: `viewKind()` and `dumpProps()` feed `cx::dumpViewTree`, a
+  deterministic pre-order dump with bounds and flags, used by `todo --inspector`.
+
+## 7. Layout
+
+`mol/layout` is a flexbox subset with no dependency on view or bricks:
+`FlexAxis{Row,Column}`, `FlexAlign{Start,Center,End,Stretch}`,
+`FlexJustify{Start,Center,End,SpaceBetween}`, `FlexStyle{axis, grow, shrink,
+basis, gap, align, justify, min/max}`. Bottom-up: the caller fills `content`,
+`flexMeasure` returns the container size, `flexArrange` computes offsets and
+final sizes (grow by `grow`, shrink by `shrink * basis`, never negative, never
+below min; min wins over shrink, max wins over grow). `MeasureCache` is keyed by
+`(width, version)` and does not allocate on a hit.
+
+## 8. Text
+
+One contract, four backends. `TextBackend` = `match` / `shape` / `rasterize` /
+`metrics`; `shape()` without a glyph buffer is the measure call and must report
+`count = 0`, `truncated = total > 0` (a violation here once made Pango paint no
+ink at all — see §14).
+
+| Backend | Platform | Shaping | Ink |
+| --- | --- | --- | --- |
+| `stub` | always | one 8 px box per code point | deterministic 1-bit |
+| `sdl_ttf` | Linux/any with SDL3_ttf | FreeType | blended A8, glyph atlas |
+| `pango` | Linux | Pango itemize + reorder + shape | FreeType A8, 64-entry LRU shape cache |
+| `dwrite` | Windows | `IDWriteTextAnalyzer` | DirectWrite grayscale-AA A8 |
+
+Rules that hold across backends:
+
+- Glyphs are stored in **visual** order (non-decreasing `x`); `byteOffset` and
+  `cluster` stay **logical** UTF-8 byte offsets. `width == sum(advance)`, and
+  `measure() == shape().width`.
+- `rasterize()` carries no style, so it uses the em size stamped by the last
+  `shape()` (the pairing rule).
+- Deterministic for the same font bytes; the committed DejaVuSans is loaded from
+  its compile-time path (`CX_FONT_PATH` / `CX_DWRITE_FONT` override).
+- Direction: `textDirection()` applies UAX#9 P2/P3 (first strong character,
+  `Neutral` when there is none), Pango sets the paragraph level from it and
+  reorders mixed runs visually; `String` aligns RTL values to the inner right
+  edge. Caret and Backspace move by editing cluster, never by byte.
+- No text backend keeps caret/selection state: it is view-level, which is why
+  the stub can drive the same editing tests as Pango.
+
+## 9. Renderers and damage
+
+- **CPU** (`mol/raster`): RGBA8, AA rects/rounds, integer-pixel clip, text
+  blended by coverage, fast paths for opaque rectangles, shared scratch grown
+  once (no per-command allocation).
+- **GPU** (`mol/gl`): no GL headers anywhere — `gl_api.h` declares its own types
+  and resolves entry points through `getProcAddress`. One shader (SDF fills +
+  rounded rects + textured text quads), one VBO/EBO, batches flushed on
+  texture/scissor change, R8 glyph atlas keyed per code point,
+  `setContentScale()` for DPI so the scene stays in logical points while the
+  viewport/scissor use physical pixels.
+- `GlSurface` is what a host lends the renderer: `makeCurrent`, `width/height`,
+  `framebuffer()` (0 = window), `present(Rect)`, `swap()`. Implementations:
+  EGL surfaceless + FBO (tests), SDL3 window, Win32 windowed WGL.
+- **Damage** (`mol/paint/damage.h`): up to 8 disjoint rects, touching or
+  overlapping rects unite, a ninth collapses into `bounds()` and bumps
+  `overflow()`. `ViewRoot` records damage on `invalidate()` and reports
+  `drawnNodes()`/`skippedNodes()`; `rasterize(..., Damage)` and
+  `Host::present(Canvas, Damage)` touch only damaged pixels; the GL path sets
+  scissor per damage rect.
+- Renderer identities in every log line: `cpu`, `sdl+gl`, `win32+gl` — so gate
+  output is greppable.
+
+## 10. Hosts
+
+`Host` is window + events + `wait(deadline)` + `present(Canvas[, Damage])` + size
++ `dpiScale()` + GL hooks (`enableGl`, `glSurface`, `glReady`, `readGlPixels`,
+`glSwapCount`). `wait` must block, never spin, and never request a frame.
+
+| Host | Notes |
+| --- | --- |
+| `HeadlessHost` | scriptable events, in-memory presents, counters; drives every UI test without a display |
+| `SDL3Host` | SDL3 window + `Sdl3GlSurface`; `SDL_VIDEODRIVER=offscreen` for headless GL; compiles out under `__has_include` |
+| `Win32Host` | `WM_SIZE`/`WM_DPICHANGED`/`WM_PAINT`/`WM_IME_*`, DPI from `GetDpiForWindow`, idle via `MsgWaitForMultipleObjectsEx`, DIB `BitBlt` present, WGL 3.3 core, GDI `captureClientArea`/`writeBmp`, UIA provider hooks |
+| `EmbedHost` | platform-free: caller canvas, thread-safe event queue, damage present; the shape Qt/GTK adapters sit on |
+| `Qt6Embed` | `QWidget` without `Q_OBJECT`/signals; `QImage::Format_RGBA8888` matches `Canvas`, so present is a copy |
+| `Gtk4Embed` | `GtkDrawingArea` + five event controllers; cairo `ARGB32` needs a premultiply + channel swap per damaged pixel |
+
+Rule for embedding and a11y: a provider thread **queues**, the app loop
+validates and **applies**. Nothing touches the live tree from a foreign thread.
+
+## 11. Tree language and codegen
+
+```tree
+$TodoView $TodoBase
+    title @ \Todos
+    <= Input $cx_string
+        hint @ \What needs doing?
+        submit? => add
+    <= Items $todo_list
+        rows? <=> Rows
+```
+
+- `$cx_*` maps to `cx::*`, other `$snake_case` to `UpperCamelCase`; `<= Name $Base`
+  creates a child through the root's pool; indentation is nesting.
+- `name? <=> Peer` binds `CX_PROP_MEM` to the owner's mem of the same name;
+  type mismatch = generated C++ does not compile. `name? => peer` binds a
+  `CX_PROP_ACTION` to a generated `virtual void peer()`.
+- `@ \Text` → `.build/gen/loc.h` (`cx::tr`, sorted key table) + `loc.json`;
+  `loc/<locale>.json` adds locales, and a catalog key no tree uses fails
+  generation with `line:col`.
+- Generation is one `gen` target in `build.py` (`python3 tools/molc/molc.py gen`),
+  `.build/gen` is on the include path, and regenerating the same tree is
+  byte-identical. No generator output is committed.
+- Property macros require a `virtual void propChanged()` hook (a `View` maps it
+  to `invalidate()`); setters are no-ops on equal values.
+
+## 12. Accessibility
+
+```
+View tree ──dumpA11yTree──────────► deterministic text mirror (todo --a11y)
+          └─buildA11ySnapshot─────► fixed-capacity snapshot (512 nodes,
+                                    511 links, 16 KiB names, parent/child
+                                    links, window-space bounds)
+                     │
+      diffA11ySnapshots(before, after) ──► A11yEventList (256, overflow flagged)
+                     │
+        ┌────────────┴─────────────┐
+  AtspiProvider               Win32UiaProvider
+  org.a11y.atspi.*            IRawElementProvider* + IInvoke/IValue
+  libdbus, AC bus             COM, WM_GETOBJECT
+```
+
+- Channels: `a11yName` (stable: button label, page title, label, hint),
+  `a11yValue` (mutable: an entry's text), `a11yEnabled`, `a11ySetValue`.
+- Both providers publish a snapshot, diff it and emit events after swapping, so a
+  client resolving an event path sees the new tree. The first publish is a
+  baseline and emits nothing.
+- Registration (AT-SPI): `org.a11y.Bus.GetAddress`, private connection,
+  `Socket.Embed` against the registry root; registryd calls back into the new
+  object before the reply, so the embed wait loop keeps dispatching.
+- The snapshot is taken on the app thread; provider calls never walk the live
+  tree. Bounds are already scroll-translated, exactly like `paintTree`.
+
+## 13. Build and gates
+
+`build.py` discovers everything: `mol/*/*.cpp` → `libmol.a`, every `*_ut.cpp` →
+`tst/test`, every `app/*/main.cpp` → a binary, plus the `gen` target and a root
+symlink for each artifact. No source lists by hand. `dev/build.sh` resolves
+stdwin's `libstd.a` (`$CX_STDWIN_LIB`, a local `.build*`, the main worktree, or
+by building stdwin) and fails on the first red test.
+
+| Gate | Command | Proves |
+| --- | --- | --- |
+| native | `JOBS=8 ./dev/build.sh` | build + full suite, **354** tests, 0 ERR |
+| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--bench4k`, `--gl-idle`; AT-SPI line |
+| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **333** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
+| a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener |
+| codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
+
+Budgets: CPU 1440p scroll p95 ≤ 4500 µs (p50 ≈ 2.5 ms); 4K p95 ≤ 16 600 µs
+per renderer, 25 000 µs for the software rasterizer (llvmpipe); CPU-vs-GL
+`mean_abs_diff ≤ 4/255` and `diff_fraction(>32) ≤ 3 %`.
+
+## 14. Invariants and how they are enforced
+
+1. **No golden files.** Expectations are inline; images and fixture directories
+   are banned, not even temporarily.
+2. **Display-list determinism.** The same scene painted twice produces
+   byte-identical `DrawList::toText()`; the suite is run 3× and diffed.
+3. **Idle is zero.** After the last present, an idle wait runs 0 frames and 0
+   actions; pytest-style counters, not a profiler.
+4. **≤ 2 frames per interaction.** Every scripted click/key is counted;
+   `click_frames=1..1` is the steady state.
+5. **No per-frame allocation.** Pool allocation delta is 0 and the `DrawList`
+   command count/capacity do not change across a click frame.
+6. **Virtualization.** 10k rows create visible+2 row views, content height is
+   exact, scrolling allocates nothing.
+7. **Cross-renderer agreement.** Identical display lists everywhere, pixel
+   comparison only at AA edges.
+8. **Nothing is claimed without a gate run by someone else.** A green track
+   report is re-run before merge; a wave-5 a11y bug (focus event missing because
+   the test did not republish) existed behind a "green" report.
+
+## 15. Traps that cost real time
+
+Environment facts and failure modes worth knowing before touching this code:
+
+- **Toolchains do not mix.** The native build is apt `clang-22` + apt SDL3; nix
+  glibc with apt SDL3 segfaults at runtime (dlopen/dbus). The Windows cross build
+  is nix mingw-clang 23 end to end and must link `-static` (otherwise
+  `libc++.dll` is missing at launch).
+- **A `.exe` started from WSL cannot open `\\wsl.localhost` paths** and only
+  receives variables named in `WSLENV`. Pass `C:\…`/`%TEMP%` paths and export
+  through `WSLENV`; `/mnt/c` may be read-only under the sandbox, so gate scripts
+  keep a worktree-UNC fallback.
+- **DirectWrite's own font loader rejects the WSL UNC path**
+  (`DWRITE_E_FILENOTFOUND`, `0x88985003`) although `CreateFileW` reads it, hence
+  the custom `IDWriteFontFileLoader` over bytes the backend reads itself.
+  `CreateFontFileReference` + `files_number = 0` fails `E_INVALIDARG`; pass 1.
+  A `IDWriteTextLayout` silently substitutes a system font when the family does
+  not resolve — validate `GetFontCollection(0)` or the line metrics are wrong.
+  `DWRITE_TEXTURE_ALIASED_1x1` is one byte per pixel, and the texture type must
+  match the analysis mode (a mismatch returns `S_OK` with an empty `RECT`).
+- **`dbus_connection_flush()` on the app thread can block for seconds** with a
+  same-process client: queue signals with `send()` and let the dispatcher write.
+  Never emit an AT-SPI event while holding the snapshot mutex.
+- **AT-SPI wire shape is unforgiving:** `GetState` returns exactly two `u32`
+  words (one word → empty state set in libatspi); `GetExtents` is a `(iiii)`
+  struct; `open_container` wants a NULL contained signature for structs and dict
+  entries; event signals are `siiv(so)` with lowercase details
+  (`focused`, `accessible-name`, `insert`, `add`) and members named
+  `PropertyChange`, not `PropertyChanged`.
+- **UIA:** answer `IID_IRawElementProviderFragmentRoot` and return
+  `UiaHostProviderFromHwnd` from `get_HostRawElementProvider` or UIA quietly
+  serves the default HWND provider; expose patterns via `GetPatternProvider`
+  **and** `QueryInterface`; raise events outside the snapshot lock; a
+  `StructureChangedEvent` with a null runtime id fires where the child id did
+  not; `SetFocus` calls arrive asynchronously, so the focus slot is latest-wins.
+- **GTK4** has no offscreen backend and no public `GdkEvent` constructors, so the
+  adapters expose `dispatch*` entry points and `paintToCairo` for testing;
+  `CAIRO_FORMAT_ARGB32` is premultiplied BGRA, not RGBA. Qt allows one
+  `QApplication` per process.
+- **`stl::Buffer::grow()` keeps `used()`, not `length()`** — raw storage must be
+  bounded by `capacity()`, or presents silently do nothing.
+- **`u8` is `char8_t`**: casts to `BYTE*`/`char*` are explicit.
+- **The 1440p gate is load-sensitive.** Run `--bench` on an unloaded machine;
+  under parallel builds p95 drifts to 4.6–5.0 ms against a 4.5 ms gate.
+- **Vulkan on WSL:** the dozen driver only activates when the app is launched via
+  `wsl.exe … \path\app.exe` from Windows, not directly from a Linux shell.
+- **Worktrees:** create with `dev/wt.sh` (submodules come from the local gitdir,
+  offline) and read files inside the worktree, never in the main checkout.
+  Never commit `AGENTS.md`; scratch lives in `.tmp/`.
