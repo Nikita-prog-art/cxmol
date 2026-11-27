@@ -403,34 +403,12 @@ the toolchain. macOS windowing goes through unchanged `SDL3Host`; document the
 `SDL_WINDOW_METAL` vs `SDL_WINDOW_OPENGL` choice. Done when the suite runs on
 macOS and `todo` opens a window there.
 
-**B4 — Shaped-glyph ink**
-`rasterize()` loads the glyph for `Glyph::codepoint`, so Arabic joining forms and
-ligatures get correct advances but isolated-form ink (Pango and DirectWrite
-alike). Needs a glyph-id field in `Glyph` or a per-run side channel — a contract
-change, so it needs a plan, not a patch. Acceptance: "سلام" paints joined forms,
-byte-identical across repeats, existing glyph-count invariants unchanged.
-
 **B6 — Full UAX#9 for mixed runs, mirroring, alignment**
 We rely on Pango's levels and item reorder; there is no line-level reordering, no
 punctuation mirroring, and only `String` aligns to direction. Label/Button/Page
 alignment needs a new brick property. Also: the caret in mixed runs uses
 `measure(prefix)` and the paragraph direction, which can differ from full-run
 shaping by up to one advance.
-
-**B7 — UAX#14 line breaking and cluster-aware splits**
-`breakLines` is greedy on ASCII spaces plus code-point split for over-long words;
-a split can start a line with a combining mark. Add break opportunities per
-UAX#14 and keep a base with its marks when splitting.
-
-**B12 — Damage refinement**
-8 rects with bounding-box collapse on overflow, and touching rects merge. A deep
-tree edit can degrade to a full repaint. Acceptance: 9+ simultaneous edits repaint
-less than the window, pixel-equality preserved.
-
-**B26 — Property-test coverage**
-Layout has randomized seed-stable property tests; damage merging, the a11y event
-diff and GL batching would benefit from the same treatment (bounded, inline
-expectations, no goldens).
 
 ## How a backlog item is closed
 
