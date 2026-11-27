@@ -294,11 +294,16 @@ fallback tests from M4d still exist for the non-event surface).
 * Everything from M4d still applies: `get_HostRawElementProvider`, answering
   `IID_IRawElementProviderFragmentRoot`, screen = client origin + logical rect ×
   host DPI scale, `-static` linking, COM initialized in the test process.
+* `SetFocus` only queues app state: the focus event comes from the next snapshot
+  diff, so the client test (and an app) must `publishUia()` after applying the
+  focus change. A test that calls `focus()` without publishing never sees the
+  event; this was the one bug found by re-running the gate after the track
+  reported done.
 
 ## 7. Gate commands and results
 
 ```
-JOBS=4 ./dev/build.sh    # native build + suite: OK: 329
+JOBS=4 ./dev/build.sh    # native build + suite: OK: 354 (after the wave-5 merge)
 ./dev/accept.sh          # M0/M1 accepted, 3x deterministic, AT-SPI live gate green
 ./dev/atspi.sh           # summary above, write_frames=1, all six event channels
 JOBS=4 ./dev/win.sh      # Windows gate passed; test.exe OK: 333, win32uia events live=1

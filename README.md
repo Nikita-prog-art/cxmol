@@ -8,23 +8,30 @@ display list. No CSS, no runtime DOM, no golden screenshots: layout and paint
 are verified by invariants, display-list dumps, frame/allocation counters and a
 1440p benchmark.
 
-Status: **M3 complete** — M2 plus the product layer. Text is native per
-platform: Pango on Linux, DirectWrite on Windows (the committed DejaVu TTF is
-served through a custom `IDWriteFontFileLoader`, because DirectWrite's path
-loader rejects the file), SDL_ttf and the deterministic stub elsewhere. Runtime
-inspector (`todo --inspector`), typed light/dark tokens (`--theme=`), localized
-labels from `loc/<locale>.json` (`cx::setLocale/tr`), IME composition on SDL3
-and Win32, and an accessibility mirror (`--a11y`) with live providers: AT-SPI2
-over D-Bus (`--atspi`, walked back by a real libatspi client in a private bus
-session) and UI Automation (`HostWin32Uia`, driven by an in-process UIA
-client). Qt6 and GTK4 embedding adapters sit on `EmbedHost`; the Pango backend
-has a bounded shaping cache; interactive GL keeps its idle proof (`--gl`,
-`--gl-idle`); `todo`/`counter` open a real Win32 window with deterministic
-`--win32-idle` and `--win32-shot` GDI capture. Gates: Linux suite **320 tests**,
-Windows cross suite **303**, `./dev/accept.sh` M0/M1, `./dev/atspi.sh`, and the
-4K/compare numbers stay at M2. Remaining backlog: CoreText/macOS backend,
-pushed AT-SPI/UIA events (the providers are poll-only today), bidi, a second
-accessibility text channel (name vs value), and an interactive Win32 GL window.
+Status: **M3 complete, wave 5 landed** — M2 plus the product layer. Text is
+native per platform: Pango on Linux, DirectWrite on Windows (committed DejaVu
+through a custom `IDWriteFontFileLoader`, because DirectWrite's path loader
+rejects the file), SDL_ttf and the deterministic stub elsewhere; all real
+backends now produce **grayscale-antialiased** A8 masks (DirectWrite switched
+from `ALIASED` to Factory2 grayscale; AA coverage is a locked property test for
+DW/ttf/Pango). RTL works end to end: first-strong direction detection,
+Pango visual-order runs, cluster-safe caret/Backspace and right-aligned
+`String`. Runtime inspector, typed light/dark tokens, localized labels, IME
+composition on SDL3 and Win32, and an accessibility mirror with live providers:
+AT-SPI2 over D-Bus (`--atspi`, libatspi client in a private bus session) and UI
+Automation (`HostWin32Uia`, in-process UIA client). Both now have separate
+name/value channels, real enabled state, writable value/focus and **pushed
+events** (focus/name/value/text/children/enabled), checked live by those
+clients. Qt6/GTK4 embedding adapters sit on `EmbedHost`; the Pango backend has
+a bounded shaping cache (512-byte keys); `todo --gl` runs on a real Win32
+windowed WGL surface with `--win32-idle --gl` and back-buffer GL capture;
+`todo`/`counter` open a real Win32 window with deterministic `--win32-idle` /
+`--win32-shot`. Gates: Linux suite **354 tests**, Windows cross suite **333**,
+`./dev/accept.sh` M0/M1, `./dev/atspi.sh`, and the 4K/compare numbers stay at
+M2. Remaining backlog: CoreText/macOS backend, full UAX#9 reordering of mixed
+LTR/RTL runs, AT-SPI caret/selection and cache, DPI-scaled GL glyph atlas,
+cross-process UIA verification, and a Vulkan renderer (dozen needs a `wsl.exe`
+launch).
 
 ## Requirements
 
@@ -50,8 +57,8 @@ be mixed at runtime).
 ./dev/build.sh          # build + the whole suite
 ./.build/tst/test       # suite directly (filter: -f MolMem, -f AppTodo, ...)
 ./dev/accept.sh         # M0 + M1 acceptance gates (build, tests, todo, bench, pango, AT-SPI)
-./dev/win.sh            # Windows cross build: test.exe + headless/win32-idle/win32-shot (stub and --text=dwrite)/compare/bench4k
-./dev/atspi.sh          # AT-SPI2 live gate: private bus, registry, todo provider, libatspi client
+./dev/win.sh            # Windows cross build: suite + headless, dwrite, win32-idle/shot (CPU and --gl), compare, bench4k
+./dev/atspi.sh          # AT-SPI2 live gate: private bus, registry, todo provider, libatspi client and event listener
 ./dev/mac.sh            # macOS only (Apple toolchain); exits with instructions elsewhere
 ./hello                 # prints hello from cxmol
 ./counter --headless    # M0 slice: click increments, 1 frame, 0 allocations idle
@@ -64,9 +71,10 @@ be mixed at runtime).
 ./todo --theme=dark     # typed theme tokens, same layout
 ./todo --text=ttf|pango|dwrite|stub   # text backend (dwrite is Windows-only)
 ./todo --a11y           # runtime accessibility mirror (roles, names, bounds)
-./todo --atspi          # publish the mirror on the accessibility bus, then verify it with libatspi
+./todo --atspi          # publish the mirror on the accessibility bus, then verify names/values/actions/events with libatspi
 ./todo --win32-idle     # Windows: scripted input through a real hidden window, idle proof
 ./todo --win32-shot=C:\Temp\shot.bmp  # Windows: real present + GDI capture to a BMP
+./todo --win32-idle --gl / --win32-shot=... --gl  # the same through the windowed WGL surface (back-buffer capture)
 ./todo --gl --gl-idle   # interactive GL path / idle proof (no idle frames, actions or heap growth)
 bash tools/molc/selftest.sh   # codegen determinism and compile-fail gates
 ```
@@ -82,26 +90,28 @@ main worktree when run inside a linked worktree (see below).
 | `mol/action`, `mol/frame` | non-memoized `Action`, frame queue, deadlines, counters |
 | `mol/paint` | frozen `geom.h`/`canvas.h`, `DrawList` and its deterministic dump |
 | `mol/raster` | CPU RGBA8 rasterizer: AA rects/rounds, clip, text through a `TextBackend`, opaque-rect fast paths |
-| `mol/text` | `TextBackend` interface, deterministic stub, line breaking |
-| `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend, A8 glyph atlas, committed DejaVuSans font |
-| `mol/text/dwrite` | Windows DirectWrite backend: analyzer shaping, line metrics, ALIASED 1×1 masks, committed TTF through a custom `IDWriteFontFileLoader` |
-| `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`, UIA provider, GDI `captureClientArea`), WGL GL surface |
-| `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer, R8 glyph atlas, scissor-based damage |
-| `mol/a11y` | typed accessibility mirror (`dumpA11yTree`), snapshot for adapters, live AT-SPI2 provider (`atspi`, libdbus) |
+| `mol/text` | `TextBackend` interface, deterministic stub, line breaking, `textDirection` (first-strong LTR/RTL) |
+| `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend, antialiased A8 glyph atlas, committed DejaVuSans font |
+| `mol/text/dwrite` | Windows DirectWrite backend: analyzer shaping, line metrics, grayscale-AA A8 masks, committed TTF through a custom `IDWriteFontFileLoader` |
+| `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`, windowed WGL `GlSurface`, UIA provider, GDI `captureClientArea`, `readGlPixels`), WGL offscreen surface |
+| `mol/gl` | self-contained GL 3.3/GLES3 loader, one-shader SDF/round/text renderer, R8 glyph atlas, scissor-based damage, `setContentScale` |
+| `mol/a11y` | typed mirror (`dumpA11yTree`), snapshot, platform-free event diff, live AT-SPI2 provider (`atspi`, libdbus) with value/focus/action writes and events |
 | `mol/host/embed` | `EmbedHost` for Qt/GTK-style embedding: caller canvas, thread-safe event queue, damage present |
 | `mol/host/qt6`, `mol/host/gtk4` | QWidget / GtkDrawingArea adapters on `EmbedHost`; compiled only when the toolkit is found |
-| `mol/text/pango` | native shaping: Pango itemize/shape over a FreeType font map, A8 rasterization, bounded LRU shape/metrics cache |
+| `mol/text/pango` | native shaping: Pango itemize/reorder/shape over a FreeType font map, A8 rasterization, 512-byte-key LRU shape/metrics cache |
 | `mol/view` inspector | `dumpViewTree`/`viewKind`/`dumpProps` runtime mirror of the arranged tree |
 | `mol/paint/damage` | bounded dirty-rect list, pixel snapping, partial present and raster scissoring |
 | `mol/time` | frozen shared monotonic clock (`nowUs`, `foreverUs`, `noWaitUs`) |
 | `mol/layout` | flexbox subset (row/column, grow/shrink/basis, gap, align, justify, min/max), `MeasureCache` |
 | `mol/view` | view tree, manual bind, measure/arrange/paint, focus, keyboard/wheel/scroll, hover, clipping |
-| `mol/bricks` | page, button, string, row, scroll, virtualized list, label, theme |
+| `mol/bricks` | page, button, string (RTL caret/alignment), row, scroll, virtualized list, label, theme |
 | `mol/prop` | `CX_PROP*` property macros used by bricks and generated classes |
 | `tools/molc` | `.view.tree` → `.build/gen/<Class>.view.h` + localization, wired into `build.py` |
 | `app/hello`, `app/counter`, `app/todo` | smoke binary, M0 slice, M1 todo slice |
 | `dev/M0.md`, `dev/M1.md` | working contracts: seams, ownership, invariants, gates |
 | `dev/M4a-dwrite.md` … `dev/M4e-wininteractive.md` | wave-4 contracts: DirectWrite, embedding adapters, Pango cache, a11y adapters, Win32 interactive/capture |
+| `dev/M5a-win32gl.md` … `dev/M5c-rtl.md` | wave-5 contracts: windowed Win32 GL, a11y v2 events/writes, RTL/bidi |
+| `dev/M4f-dwrite-aa.md` | DirectWrite grayscale AA: API path, coverage histograms, cost, fallbacks |
 | `dev/atspi.sh` | live accessibility gate: private bus + registryd + libatspi client |
 
 Unit tests are `*_ut.cpp` next to the code using stdwin's `STD_TEST_SUITE` /
