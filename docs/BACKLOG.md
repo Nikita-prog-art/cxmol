@@ -403,13 +403,6 @@ the toolchain. macOS windowing goes through unchanged `SDL3Host`; document the
 `SDL_WINDOW_METAL` vs `SDL_WINDOW_OPENGL` choice. Done when the suite runs on
 macOS and `todo` opens a window there.
 
-**B6 — Full UAX#9 for mixed runs, mirroring, alignment**
-We rely on Pango's levels and item reorder; there is no line-level reordering, no
-punctuation mirroring, and only `String` aligns to direction. Label/Button/Page
-alignment needs a new brick property. Also: the caret in mixed runs uses
-`measure(prefix)` and the paragraph direction, which can differ from full-run
-shaping by up to one advance.
-
 ## How a backlog item is closed
 
 Every item above needs, in this order:
