@@ -314,6 +314,23 @@ namespace cx {
         return (u64)(x1 - x0) * (u64)(y1 - y0);
     }
 
+    void HeadlessHost::setCursor(Cursor cursor) {
+        if (cursor_ == cursor) {
+            return;
+        }
+
+        cursor_ = cursor;
+        ++cursorSets_;
+    }
+
+    Cursor HeadlessHost::cursor() const noexcept {
+        return cursor_;
+    }
+
+    u64 HeadlessHost::cursorSetCount() const noexcept {
+        return cursorSets_;
+    }
+
     void HeadlessHost::present(Canvas const& canvas, Damage const& damage) {
         enter();
         ++presents_;

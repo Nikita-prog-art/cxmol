@@ -3,6 +3,12 @@
 namespace cx {
     Host::~Host() = default;
 
+    void Host::setCursor(Cursor cursor) {
+        // No window and no pointer: nothing to apply. A host with a real window
+        // overrides this.
+        (void)cursor;
+    }
+
     void Host::present(Canvas const& canvas, Damage const& damage) {
         // Fallback for backends without partial present: forward the whole
         // frame. It is always correct (per-pixel results are identical), just

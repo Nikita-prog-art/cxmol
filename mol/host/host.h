@@ -126,6 +126,17 @@ namespace cx {
         return (mods & bit) != Mods::None;
     }
 
+    // Mouse cursor shape a view asks the host to show while the view is
+    // hovered. ViewRoot::cursor() reports the first non-Arrow request of the
+    // hover chain; the app loop forwards it to Host::setCursor(), which is the
+    // only place that touches a window. Arrow is a real request (the default
+    // shape), not "no request".
+    enum class Cursor : u8 {
+        Arrow,
+        Text,
+        Hand,
+    };
+
     enum class MouseButton : u8 {
         None = 0,
         Left,
@@ -263,6 +274,13 @@ namespace cx {
         // backend that cannot blit partially keeps working and simply presents
         // the whole frame.
         virtual void present(Canvas const& canvas, Damage const& damage);
+
+        // Applies the cursor shape the view tree asks for (ViewRoot::cursor()).
+        // The app loop forwards the request after it handles events, so a host
+        // must make a repeated identical request free: no window call, no
+        // allocation, no frame. The default implementation does nothing, which
+        // keeps a host without a pointer (embedding, a test double) working.
+        virtual void setCursor(Cursor cursor);
 
     protected:
         Host() noexcept = default;

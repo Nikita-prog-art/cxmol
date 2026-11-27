@@ -205,6 +205,9 @@ namespace {
                 break;
             }
 
+            // Apply the cursor the hover chain asks for (a button shows Hand).
+            host.setCursor(scene.viewRoot().cursor());
+
             if (scene.viewRoot().frameNeeded()) {
                 drawList.clear();
 

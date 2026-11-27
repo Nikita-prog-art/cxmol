@@ -1985,6 +1985,11 @@ namespace {
                 break;
             }
 
+            // The view tree owns the cursor request (a String asks for Text, a
+            // Button for Hand); the host only touches the window when the shape
+            // actually changed.
+            host.setCursor(root.cursor());
+
             if (root.frameNeeded()) {
                 // Arrange after handling input: the list rebinds its visible row
                 // window to the new scroll offset / row count here.

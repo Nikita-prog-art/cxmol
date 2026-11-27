@@ -136,6 +136,42 @@ STD_TEST_SUITE(HostWin32) {
         STD_INSIST(keyAscii(Key::Equal, Mods::None) == u8'=');
     }
 
+    // The requested shape really reaches the window: setCursor applies it once
+    // and WM_SETCURSOR re-applies it (Windows resets the cursor on every mouse
+    // move), which the counter proves without a visible window.
+    STD_TEST(CursorRequestReachesTheWindow) {
+        Win32Host host(HostConfig{u8"win32 cursor", Size{320.0f, 200.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+
+        HWND hwnd = nativeWindow(host);
+
+        STD_INSIST(hwnd != nullptr);
+        STD_INSIST(host.appliedCursor() == Cursor::Arrow);
+        STD_INSIST(host.cursorApplyCount() == 0);
+
+        host.setCursor(Cursor::Text);
+        STD_INSIST(host.appliedCursor() == Cursor::Text);
+        STD_INSIST(host.cursorApplyCount() == 1);
+
+        // The same shape makes no system call: the app loop forwards the
+        // request after every event.
+        host.setCursor(Cursor::Text);
+        STD_INSIST(host.cursorApplyCount() == 1);
+
+        // Windows asks on every mouse move; the message path re-applies the
+        // requested shape and answers for the client area.
+        const LRESULT answered = SendMessageW(hwnd, WM_SETCURSOR, reinterpret_cast<WPARAM>(hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+
+        STD_INSIST(answered == TRUE);
+        STD_INSIST(host.cursorApplyCount() == 2);
+        STD_INSIST(host.appliedCursor() == Cursor::Text);
+
+        host.setCursor(Cursor::Hand);
+        STD_INSIST(host.appliedCursor() == Cursor::Hand);
+        STD_INSIST(host.cursorApplyCount() == 3);
+    }
+
     // A hidden window with the requested logical size: the client rectangle is
     // size() * dpiScale() physical pixels, and the window was never shown.
     STD_TEST(HiddenWindowReportsSaneSizeAndDpi) {
