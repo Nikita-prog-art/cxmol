@@ -2114,9 +2114,10 @@ int main(int argc, char** argv) {
     cx::setTheme(theme);
 
     // The real font when this build and host have SDL_ttf; the deterministic
-    // stub otherwise (a missing font file also keeps the stub). This must happen
-    // before any tree is built: the list reads the line height while it is
-    // constructed.
+    // stub otherwise. The font bytes are embedded in libmol, so no font file has
+    // to exist (CX_FONT_PATH can still point at an experiment face). This must
+    // happen before any tree is built: the list reads the line height while it
+    // is constructed.
     cx::SdlTtfBackend ttf;
 #if CX_PANGO_COMPILED_IN
     cx::PangoTextBackend pango;

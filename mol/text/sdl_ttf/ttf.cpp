@@ -1,3 +1,4 @@
+#include <mol/text/sdl_ttf/embedded_font.h>
 #include <mol/text/sdl_ttf/ttf.h>
 
 #include <stdlib.h>
@@ -305,16 +306,28 @@ namespace cx {
         return count_;
     }
 
-    stl::StringView SdlTtfBackend::defaultFontPath() noexcept {
+    stl::StringView SdlTtfBackend::overrideFontPath() noexcept {
         const char* overridePath = getenv("CX_FONT_PATH");
 
         if (overridePath != nullptr && overridePath[0] != '\0') {
             return stl::StringView(overridePath);
         }
 
+        return stl::StringView();
+    }
+
+    stl::StringView SdlTtfBackend::defaultFontPath() noexcept {
+        const stl::StringView overridePath = overrideFontPath();
+
+        if (!overridePath.empty()) {
+            return overridePath;
+        }
+
         // __FILE__ is the path the build passed to the compiler, so the default
         // finds the committed asset both from the checkout root and from a
         // linked worktree, without baking a working directory into the source.
+        // The backend itself reads the embedded bytes; this path is how tools
+        // and tests reach the committed file.
         static u8 buffer[maxPathBytes];
         static size_t length = 0;
         static bool built = false;
@@ -400,6 +413,10 @@ namespace cx {
         FT_Library library = nullptr;
         FT_Face face = nullptr;
         TTF_Font* font = nullptr;
+        // In-memory stream for the embedded bytes. Ownership stays here
+        // (TTF_OpenFontIO is called with closeio = false), so a failed open
+        // cannot double-close it and the stream outlives the font exactly.
+        SDL_IOStream* stream = nullptr;
         GlyphAtlas atlas;
         char path[maxPathBytes] = {};
         u32 fontId = 0;
@@ -444,6 +461,9 @@ namespace cx {
         ~Impl() noexcept {
             if (font != nullptr) {
                 TTF_CloseFont(font);
+            }
+            if (stream != nullptr) {
+                SDL_CloseIO(stream);
             }
             if (face != nullptr) {
                 FT_Done_Face(face);
@@ -549,7 +569,13 @@ namespace cx {
         }
 
         bool init(stl::StringView fontPath, f32 pixelSize, i32 resolution) noexcept {
-            if (!copyPath(fontPath, path, sizeof(path))) {
+            // An empty path selects the embedded blob: the bytes live in static
+            // storage for the whole process, which is exactly the lifetime
+            // FT_New_Memory_Face and SDL_IOFromConstMem require. A non-empty path
+            // is the CX_FONT_PATH / explicit-constructor experiment.
+            const bool fromFile = !fontPath.empty();
+
+            if (fromFile && !copyPath(fontPath, path, sizeof(path))) {
                 return false;
             }
 
@@ -558,35 +584,66 @@ namespace cx {
             const i32 requested = size26FromPixels(pixelSize);
             baseSize26 = requested > 0 ? requested : 16 * 64;
 
+            const FontBlob blob = embeddedDejaVuSans();
+
             if (FT_Init_FreeType(&library) != 0) {
                 library = nullptr;
                 return false;
             }
-            if (FT_New_Face(library, path, 0, &face) != 0) {
-                face = nullptr;
-                return false;
+
+            if (fromFile) {
+                if (FT_New_Face(library, path, 0, &face) != 0) {
+                    face = nullptr;
+                    return false;
+                }
+            } else {
+                if (blob.data == nullptr || blob.size == 0) {
+                    return false;
+                }
+                if (FT_New_Memory_Face(library, reinterpret_cast<const FT_Byte*>(blob.data), static_cast<FT_Long>(blob.size), 0, &face) != 0) {
+                    face = nullptr;
+                    return false;
+                }
             }
+
             if ((face->face_flags & FT_FACE_FLAG_SCALABLE) == 0) {
                 return false;
             }
 
-            // SDL_ttf opens the same file through its own loader; a file its
+            // SDL_ttf opens the same bytes through its own loader; a face its
             // parser rejects is not served even when FreeType was more lenient.
             // The handle is kept as the backend's SDL_ttf ownership; FreeType
             // renders because it exposes A8 buffers and 26.6 metrics directly.
-            font = TTF_OpenFont(path, static_cast<float>(baseSize26) / 64.0f);
+            if (fromFile) {
+                font = TTF_OpenFont(path, static_cast<float>(baseSize26) / 64.0f);
+            } else {
+                stream = SDL_IOFromConstMem(blob.data, blob.size);
+
+                if (stream == nullptr) {
+                    return false;
+                }
+
+                font = TTF_OpenFontIO(stream, false, static_cast<float>(baseSize26) / 64.0f);
+            }
 
             if (font == nullptr) {
                 return false;
             }
 
-            size_t pathLength = 0;
+            if (fromFile) {
+                size_t pathLength = 0;
 
-            while (path[pathLength] != '\0') {
-                ++pathLength;
+                while (path[pathLength] != '\0') {
+                    ++pathLength;
+                }
+
+                fontId = hashBytes(reinterpret_cast<const u8*>(path), pathLength);
+            } else {
+                // Identity is the font bytes: two backends over the embedded font
+                // share atlas entries, and an experiment file holding a different
+                // face can never collide with them.
+                fontId = hashBytes(blob.data, blob.size);
             }
-
-            fontId = hashBytes(reinterpret_cast<const u8*>(path), pathLength);
 
             if (!setFaceSize(face, currentSize26, currentDpi, baseSize26, dpi)) {
                 return false;
