@@ -3478,11 +3478,6 @@ namespace {
     }
 #endif
 
-#if defined(_WIN32)
-    // ---- Windows interactive-host gates -----------------------------------
-
-    // Same fixed-buffer canvas as runInteractive, owned by a gate so a frame
-    // never allocates.
     struct GateCanvas {
         stl::Buffer pixels;
         cx::Canvas canvas{0, 0, 0, nullptr};
@@ -3540,6 +3535,11 @@ namespace {
         host.present(frame.canvas);
     }
 
+#if defined(_WIN32)
+    // ---- Windows interactive-host gates -----------------------------------
+
+    // Same fixed-buffer canvas as runInteractive, owned by a gate so a frame
+    // never allocates.
     // Host Key -> Windows virtual-key code for the scripted sequence. Posted
     // messages go through the same translation as real keys, so the gate
     // exercises wndProc and not a test-only event queue.
