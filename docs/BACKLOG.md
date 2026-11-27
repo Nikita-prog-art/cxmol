@@ -340,6 +340,33 @@ what the gate proves — the historical detail lives in the commit.
   so the backend compiles to its SKIP path and only the GPU-free `VkModel` tests
   run there.
 
+- **B18 — Caret, selection and granular edits**
+  `EditableText.InsertText`/`DeleteText`, `Text.SetCaretOffset` and the five
+  selection methods are served instead of refused: the provider validates, converts
+  character offsets (code points) to bytes at the queue boundary and queues one
+  `A11yTextEdit`; the app loop applies it through the `View::a11y*` seam, clamps to
+  editing clusters (insert/caret round down, delete/selection grow to whole
+  clusters), refuses on a disabled node and costs one frame. `TextChanged` now
+  carries the minimal changed span (common prefix/suffix) plus the text, and
+  `TextCaretMoved`/`TextSelectionChanged` are new event kinds; the snapshot carries
+  `caret`/`selectionStart`/`selectionEnd`. UIA got a real though minimal
+  `ITextProvider`/`ITextRangeProvider` (DocumentRange, GetSelection, GetText,
+  bounds, CompareEndpoints, Move/MoveEndpointByUnit, ExpandToEnclosingUnit,
+  Select/AddToSelection/RemoveFromSelection through `takeUiaSelection`). Two gaps
+  the merge exposed and fixed: the `a11y*` edit seam bypassed B21's disabled state
+  (now refused, pinned by the disabled-field test), and a varargs mismatch in the
+  client summary (13 conversions, 14 arguments) crashed it with 0xC0000005. Gate:
+  12 new tests, atspi `insert=4+5 delete=4+5 caret=8->3 selection=0,3->0
+  edit_frames=8 spans=insert:4+5,delete:4+5` plus the B20 cache assertions and
+  events `caret,selection`, uia `text=1 document=1 selection=1 caret=1
+  selection_text="hello" document_text="hello from client"` with
+  `applied_select=2`; red before (the methods answered false and the TextPattern
+  was off). Counts: 535 native, 475 windows. Not covered: UIA has no
+  InsertText/DeleteText and no caret event (caret maps to selection-changed),
+  `CopyText`/`CutText`/`PasteText`/`SetAttributes` still refused, one selection
+  slot, word/line/paragraph units are no-ops on a single-line field, and a refused
+  edit on a disabled node is only unit-tested, not asserted live.
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -399,13 +426,6 @@ UAX#14 and keep a base with its marks when splitting.
 8 rects with bounding-box collapse on overflow, and touching rects merge. A deep
 tree edit can degrade to a full repaint. Acceptance: 9+ simultaneous edits repaint
 less than the window, pixel-equality preserved.
-
-**B18 — Caret, selection and granular edits**
-`EditableText.InsertText`/`DeleteText`/`SetCaretOffset` and all selection methods
-return false, and UIA has no range provider: only a whole value can be written.
-A screen reader can read and replace text, but not navigate inside it. Acceptance:
-insert/delete at a caret offset reach `String` in one frame and emit
-`TextChanged` spans.
 
 **B26 — Property-test coverage**
 Layout has randomized seed-stable property tests; damage merging, the a11y event
