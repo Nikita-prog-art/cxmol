@@ -49,6 +49,17 @@ if target_is_windows:
             root, "third_party", "stdwin", ".build-win", "libstd.a")
         if os.path.isfile(default_libstd):
             os.environ["CX_STDWIN_LIB"] = default_libstd
+    # Vulkan headers are platform independent (nixpkgs `vulkan-headers`), so the
+    # cross build can have them too: dev/win.sh exports the include dir and
+    # mol/vk stops compiling itself out. Nothing links libvulkan either way —
+    # the module opens vulkan-1.dll at run time — so the only thing the headers
+    # buy is the real struct layouts, which is exactly what a hand-declared copy
+    # would get wrong.
+    vk_include = os.environ.get("CX_VK_INCLUDE", "")
+
+    if vk_include:
+        build.cxxflags.append(f"-I{vk_include}")
+
     build.cxxflags += [
         "-D_WIN32_WINNT=0x0A00",
         "-DWIN32_LEAN_AND_MEAN",
