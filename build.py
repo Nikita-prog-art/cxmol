@@ -215,6 +215,34 @@ font_blob = command(
     descr="FN",
 )
 
+# ---- generated Vulkan shader blob --------------------------------------------
+# The GLSL sources in mol/vk/shaders are the source of truth; this compiles them
+# to SPIR-V and embeds the words in a translation unit (tools/embed_spv.py), so
+# mol/vk needs no shader compiler and no `.spv` file at run time. A host without
+# glslangValidator still builds: the blob is empty and VkRenderer::init() reports
+# SKIP instead of the build failing.
+spv_sources = [
+    "$(S)/mol/vk/shaders/scene.vert",
+    "$(S)/mol/vk/shaders/scene.frag",
+]
+spv_source_output = "$(B)/gen/vk_spv.cpp"
+spv_blob = command(
+    name="spv",
+    inputs=spv_sources,
+    outputs=[spv_source_output],
+    cmd=[
+        "python3",
+        "$(S)/tools/embed_spv.py",
+        "gen",
+        "--root",
+        "$(S)",
+        "--output",
+        spv_source_output,
+    ],
+    cwd="$(S)",
+    descr="VK",
+)
+
 # Recursive: a module may nest (mol/text/sdl_ttf), one flat directory per
 # module is the norm. Tests are picked up by suffix and share one binary.
 #
@@ -242,12 +270,20 @@ mol_library_sources.append({
     "inputs": [font_source, "$(S)/mol/text/sdl_ttf/embedded_font.h"],
 })
 
+# Same for the shader blob: the sources and the hand-written declaration header
+# are its inputs, and the explicit `spv_blob` dependency keeps the producer in
+# the graph.
+mol_library_sources.append({
+    "src": spv_source_output,
+    "inputs": [*spv_sources, "$(S)/mol/vk/spv.h"],
+})
+
 libmol = library(
     name="libmol",
     srcs=mol_library_sources,
     output="$(B)/libmol.a",
     includes=["$(S)", "$(S)/third_party/stdwin", "$(B)"],
-    deps=[generate, font_blob, *system_deps],
+    deps=[generate, font_blob, spv_blob, *system_deps],
 )
 
 test = program(
