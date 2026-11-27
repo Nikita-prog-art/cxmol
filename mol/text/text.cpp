@@ -56,15 +56,6 @@ namespace {
         return 1;
     }
 
-    // First byte at or after `pos` that is not an ASCII space.
-    u32 skipSpaces(stl::StringView text, u32 pos) noexcept {
-        while (pos < text.length() && text[pos] == u8' ') {
-            ++pos;
-        }
-
-        return pos;
-    }
-
     // ---- direction and editing clusters -----------------------------------
 
     struct CodepointRange {
@@ -151,6 +142,225 @@ namespace {
 
     bool extendsCluster(u32 codepoint) noexcept {
         return inRanges(codepoint, clusterExtendRanges);
+    }
+
+    // ---- UAX#14 line breaking ---------------------------------------------
+
+    // The line-break classes mol/text implements. UAX#14 has ~40 classes and as
+    // many rules; this is the subset that changes visible layout: spaces,
+    // invisible opportunities (ZWSP), glue (NBSP and friends), hyphens and
+    // dashes, opening and closing punctuation, and the extending code points
+    // that may never be separated from their base.
+    enum class BreakClass : u8 {
+        Space,     // SP: ASCII space, the one delimiter dropped at a break
+        ZeroWidth, // ZW: U+200B, an opportunity that carries no ink
+        Glue,      // GL/WJ: NBSP and friends, no opportunity on either side
+        Hyphen,    // HY/BA: hyphen and dashes, break after, never before
+        Open,      // OP: opening punctuation, never at the end of a line
+        Close,     // CL/CP/EX/IS: closing punctuation, never at the start of one
+        Extend,    // CM/Mn/Me/VS: joins the preceding cluster
+        Zwj,       // U+200D: no opportunity right after it
+        Alnum,     // everything else: letters, digits, symbols
+    };
+
+    // Line-break class tables, in the same shape as the direction tables above:
+    // singletons and contiguous ranges, searched with inRanges().
+    //
+    // Glue (LB12, no opportunity on either side): NBSP, figure space,
+    // non-breaking hyphen, narrow NBSP, word joiner, zero width no-break space.
+    constexpr CodepointRange glueRanges[] = {
+        {0x00A0, 0x00A0}, {0x2007, 0x2007}, {0x2011, 0x2011}, {0x202F, 0x202F}, {0x2060, 0x2060}, {0xFEFF, 0xFEFF},
+    };
+
+    // Hyphens and dashes (LB21, break after, never before): hyphen-minus, soft
+    // hyphen, Armenian hyphen, hyphen..horizontal bar, double oblique hyphen.
+    constexpr CodepointRange hyphenRanges[] = {
+        {0x002D, 0x002D}, {0x00AD, 0x00AD}, {0x058A, 0x058A}, {0x2010, 0x2015}, {0x2E17, 0x2E17},
+    };
+
+    // Opening punctuation (LB14, never at the end of a line): brackets,
+    // guillemets, opening quotes and the CJK bracket set.
+    constexpr CodepointRange openRanges[] = {
+        {0x0028, 0x0028}, {0x005B, 0x005B}, {0x007B, 0x007B}, {0x00AB, 0x00AB}, {0x2018, 0x2018}, {0x201C, 0x201C}, {0x2039, 0x2039},
+        {0x2045, 0x2045}, {0x207D, 0x207D}, {0x208D, 0x208D}, {0x2329, 0x2329}, {0x3008, 0x3008}, {0x300A, 0x300A}, {0x300C, 0x300C},
+        {0x300E, 0x300E}, {0x3010, 0x3010}, {0x3014, 0x3014}, {0x3016, 0x3016},
+    };
+
+    // Closing punctuation (LB13, never at the start of a line): brackets,
+    // guillemets, closing quotes, the stops, percent and the CJK set.
+    constexpr CodepointRange closeRanges[] = {
+        {0x0021, 0x0021}, {0x0025, 0x0025}, {0x0029, 0x0029}, {0x002C, 0x002C}, {0x002E, 0x002E}, {0x003A, 0x003B}, {0x003F, 0x003F},
+        {0x005D, 0x005D}, {0x007D, 0x007D}, {0x00BB, 0x00BB}, {0x2019, 0x2019}, {0x201D, 0x201D}, {0x2026, 0x2026}, {0x203A, 0x203A},
+        {0x2046, 0x2046}, {0x207E, 0x207E}, {0x208E, 0x208E}, {0x232A, 0x232A}, {0x3001, 0x3002}, {0x3009, 0x3009}, {0x300B, 0x300B},
+        {0x300D, 0x300D}, {0x300F, 0x300F}, {0x3011, 0x3011}, {0x3015, 0x3015}, {0x3017, 0x3017}, {0xFF01, 0xFF01}, {0xFF09, 0xFF09},
+        {0xFF0C, 0xFF0C}, {0xFF0E, 0xFF0E}, {0xFF1A, 0xFF1B}, {0xFF1F, 0xFF1F},
+    };
+
+    BreakClass breakClassOf(u32 codepoint) noexcept {
+        if (codepoint == 0x0020u) {
+            return BreakClass::Space;
+        }
+
+        if (codepoint == 0x200Bu) {
+            return BreakClass::ZeroWidth;
+        }
+
+        if (codepoint == 0x200Du) {
+            return BreakClass::Zwj;
+        }
+
+        if (inRanges(codepoint, glueRanges)) {
+            return BreakClass::Glue;
+        }
+
+        if (inRanges(codepoint, hyphenRanges)) {
+            return BreakClass::Hyphen;
+        }
+
+        if (inRanges(codepoint, openRanges)) {
+            return BreakClass::Open;
+        }
+
+        if (inRanges(codepoint, closeRanges)) {
+            return BreakClass::Close;
+        }
+
+        if (extendsCluster(codepoint)) {
+            return BreakClass::Extend;
+        }
+
+        return BreakClass::Alnum;
+    }
+
+    // True when a line may break before a code point of class `cls` whose
+    // preceding cluster has class `prev`. `afterOpener` marks a run of spaces
+    // that directly follows an opening punctuation mark.
+    //
+    // The rules are the pairwise part of UAX#14 that is cheap to evaluate:
+    // LB7 (no break before a space), LB9 (no break before a mark), LB13 (no
+    // break before a closer), LB21 (no break before a hyphen), LB12 (no break
+    // around glue), LB8a (no break after a ZWJ), LB14 (OP SP* x), and LB28
+    // (no break between word characters), plus the ZW opportunity of LB8.
+    bool allowsBreakBefore(BreakClass prev, BreakClass cls, bool afterOpener) noexcept {
+        switch (cls) {
+            case BreakClass::Space:
+            case BreakClass::ZeroWidth:
+            case BreakClass::Glue:
+            case BreakClass::Hyphen:
+            case BreakClass::Close:
+            case BreakClass::Extend:
+            case BreakClass::Zwj:
+                return false;
+            default:
+                break;
+        }
+
+        switch (prev) {
+            case BreakClass::Open:
+            case BreakClass::Glue:
+            case BreakClass::Zwj:
+                return false;
+            default:
+                break;
+        }
+
+        if (afterOpener) {
+            return false;
+        }
+
+        switch (prev) {
+            case BreakClass::Space:
+            case BreakClass::ZeroWidth:
+            case BreakClass::Hyphen:
+            case BreakClass::Close:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // Byte offset of the forced-split boundary after `offset`: the base code
+    // point plus every following extending code point, and the whole ZWJ
+    // sequence (the code point after U+200D belongs to the same cluster, like
+    // UAX#29 GB11), because a line must never start with a combining mark or
+    // inside a sequence a ZWJ has joined.
+    u32 nextSplitBoundary(stl::StringView text, u32 offset) noexcept {
+        const u32 length = static_cast<u32>(text.length());
+
+        if (offset >= length) {
+            return length;
+        }
+
+        u32 position = offset;
+        u32 codepoint = 0;
+        bool joined = false;
+
+        position += static_cast<u32>(decodeUtf8(text.data() + position, text.length() - position, codepoint));
+
+        while (position < length) {
+            const u32 before = position;
+
+            position += static_cast<u32>(decodeUtf8(text.data() + position, text.length() - position, codepoint));
+
+            if (codepoint == 0x200Du) {
+                joined = true;
+            } else if (!extendsCluster(codepoint)) {
+                // A delimiter space never joins a ZWJ sequence, and a cluster
+                // always ends before it so the space run stays skippable.
+                if (!joined || codepoint == 0x0020u) {
+                    return before;
+                }
+
+                // The code point after a ZWJ continues the sequence; keep
+                // scanning for its own marks and joiners.
+                joined = false;
+            }
+        }
+
+        return position;
+    }
+
+    // First cluster boundary at or after `pos` that does not start with an
+    // ASCII space. A space is skipped together with the marks that follow it,
+    // so a line never starts with a combining mark left over by a delimiter
+    // run (the marks belong to the dropped spaces, exactly like the space).
+    u32 skipSpaceClusters(stl::StringView text, u32 pos) noexcept {
+        while (pos < text.length() && text[pos] == u8' ') {
+            pos = nextSplitBoundary(text, pos);
+        }
+
+        return pos;
+    }
+
+    // Extends a forced line end over the clusters that may not open a line: a
+    // closer or a hyphen sticks to the text before it (LB13, LB21), and a line
+    // never ends with an opener (LB14), so an opener drags the next cluster
+    // onto its line instead of dangling. The loop is bounded by the run of such
+    // clusters, so it always terminates.
+    u32 absorbGlued(stl::StringView text, u32 offset, BreakClass tail) noexcept {
+        const u32 length = static_cast<u32>(text.length());
+        u32 position = offset;
+
+        while (position < length) {
+            u32 codepoint = 0;
+
+            decodeUtf8(text.data() + position, length - position, codepoint);
+
+            const BreakClass cls = breakClassOf(codepoint);
+
+            if (cls == BreakClass::Space) {
+                break;
+            }
+
+            if (tail != BreakClass::Open && cls != BreakClass::Close && cls != BreakClass::Hyphen) {
+                break;
+            }
+
+            position = nextSplitBoundary(text, position);
+            tail = cls;
+        }
+
+        return position;
     }
 
     // Number of code points in [begin, end).
@@ -254,7 +464,7 @@ LineLayout TextBackend::breakLines(stl::StringView text, TextStyle style, f32 ma
     const TextMetrics tm = metrics(style);
     const u32 length = static_cast<u32>(text.length());
     LineLayout layout{};
-    u32 pos = skipSpaces(text, 0);
+    u32 pos = skipSpaceClusters(text, 0);
 
     // Empty and all-space text still occupies one empty line.
     if (pos >= length) {
@@ -264,80 +474,114 @@ LineLayout TextBackend::breakLines(stl::StringView text, TextStyle style, f32 ma
     }
 
     while (pos < length) {
-        u32 lineBegin = pos;
-        u32 lineEnd = pos;
-        f32 lineWidth = 0.0f;
-        f32 gapWidth = 0.0f;
-        bool first = true;
+        const u32 lineBegin = pos;
+        u32 cursor = pos;
+        f32 width = 0.0f;
 
-        while (pos < length) {
-            const u32 wordBegin = pos;
-            u32 wordEnd = pos;
+        // State of the cluster before the cursor: the class the break rules
+        // look at, the last whole cluster that fits the line, and the run of
+        // ASCII spaces the cursor is inside (spaces at a break belong to
+        // neither line, so the line ends before the run).
+        BreakClass lastClass = BreakClass::Space;
+        u32 lastFitEnd = pos;
+        BreakClass lastFitClass = BreakClass::Space;
+        bool inSpaceRun = false;
+        bool spaceRunAfterOpener = false;
+        u32 spaceRunBegin = pos;
 
-            while (wordEnd < length && text[wordEnd] != u8' ') {
-                ++wordEnd;
+        // The last allowed break before the cursor: the line ends at
+        // `opportunityEnd` and the next one starts at `opportunityNext`.
+        bool hasOpportunity = false;
+        u32 opportunityEnd = pos;
+        u32 opportunityNext = pos;
+
+        bool lineDone = false;
+
+        while (cursor < length && !lineDone) {
+            const u32 clusterBegin = cursor;
+            const u32 clusterEnd = nextSplitBoundary(text, clusterBegin);
+            u32 codepoint = 0;
+
+            decodeUtf8(text.data() + clusterBegin, clusterEnd - clusterBegin, codepoint);
+
+            const BreakClass cls = breakClassOf(codepoint);
+            const f32 clusterWidth = tm.advance * static_cast<f32>(codepointCount(text, clusterBegin, clusterEnd));
+
+            // Opportunities are only recorded at cluster starts, so a base and
+            // its marks (or a whole ZWJ sequence) are one unit for every rule.
+            if (clusterBegin > lineBegin) {
+                const BreakClass prev = inSpaceRun ? BreakClass::Space : lastClass;
+                const u32 end = inSpaceRun ? spaceRunBegin : clusterBegin;
+
+                if (end > lineBegin && allowsBreakBefore(prev, cls, inSpaceRun && spaceRunAfterOpener)) {
+                    hasOpportunity = true;
+                    opportunityEnd = end;
+                    opportunityNext = clusterBegin;
+                }
             }
 
-            const f32 wordWidth = tm.advance * static_cast<f32>(codepointCount(text, wordBegin, wordEnd));
+            width += clusterWidth;
 
-            if (first) {
-                if (wordWidth > maxWidth) {
-                    // The word does not fit an empty line: split at code points.
-                    // Every chunk but the last is a complete line; the last chunk
-                    // stays open so a following word may still join it.
-                    u32 chunkBegin = wordBegin;
-
-                    while (chunkBegin < wordEnd) {
-                        u32 chunkEnd = chunkBegin;
-                        f32 chunkWidth = 0.0f;
-
-                        while (chunkEnd < wordEnd) {
-                            u32 codepoint = 0;
-                            const u32 next = chunkEnd + static_cast<u32>(decodeUtf8(text.data() + chunkEnd, wordEnd - chunkEnd, codepoint));
-
-                            if (chunkWidth > 0.0f && chunkWidth + tm.advance > maxWidth) {
-                                break;
-                            }
-
-                            chunkWidth += tm.advance;
-                            chunkEnd = next;
-                        }
-
-                        if (chunkEnd < wordEnd) {
-                            storeLine(layout, spans, capacity, LineSpan{chunkBegin, chunkEnd});
-                            ++layout.count;
-                        } else {
-                            lineBegin = chunkBegin;
-                            lineEnd = chunkEnd;
-                            lineWidth = chunkWidth;
-                            first = false;
-                        }
-
-                        chunkBegin = chunkEnd;
-                    }
+            if (width > maxWidth && cls != BreakClass::Space) {
+                // Trailing spaces never break a line by themselves: the run is
+                // dropped only when the cluster after it decides the line end.
+                if (hasOpportunity) {
+                    storeLine(layout, spans, capacity, LineSpan{lineBegin, opportunityEnd});
+                    ++layout.count;
+                    pos = opportunityNext;
                 } else {
-                    lineBegin = wordBegin;
-                    lineEnd = wordEnd;
-                    lineWidth = wordWidth;
-                    first = false;
+                    u32 lineEnd = 0;
+
+                    if (inSpaceRun) {
+                        // Trimmed to the run start unless a glued cluster keeps
+                        // the spaces inside the line.
+                        const u32 absorbed = absorbGlued(text, clusterBegin, lastClass);
+
+                        lineEnd = absorbed > clusterBegin ? absorbed : spaceRunBegin;
+                    } else if (lastFitEnd > lineBegin) {
+                        lineEnd = absorbGlued(text, lastFitEnd, lastFitClass);
+                    } else {
+                        // Not even one cluster fits: take the first one whole.
+                        lineEnd = absorbGlued(text, clusterEnd, cls);
+                    }
+
+                    storeLine(layout, spans, capacity, LineSpan{lineBegin, lineEnd});
+                    ++layout.count;
+                    pos = lineEnd;
+                }
+
+                lineDone = true;
+                break;
+            }
+
+            if (width <= maxWidth) {
+                lastFitEnd = clusterEnd;
+                lastFitClass = cls;
+            }
+
+            if (cls == BreakClass::Space) {
+                if (!inSpaceRun) {
+                    inSpaceRun = true;
+                    spaceRunBegin = clusterBegin;
+                    spaceRunAfterOpener = lastClass == BreakClass::Open;
                 }
             } else {
-                if (lineWidth + gapWidth + wordWidth > maxWidth) {
-                    break;
-                }
-
-                lineEnd = wordEnd;
-                lineWidth += gapWidth + wordWidth;
+                inSpaceRun = false;
+                lastClass = cls;
             }
 
-            const u32 spacesBegin = wordEnd;
-
-            pos = skipSpaces(text, wordEnd);
-            gapWidth = tm.advance * static_cast<f32>(pos - spacesBegin);
+            cursor = clusterEnd;
         }
 
-        storeLine(layout, spans, capacity, LineSpan{lineBegin, lineEnd});
-        ++layout.count;
+        if (!lineDone) {
+            // The text ends inside the line; trailing spaces belong to neither
+            // line, exactly like the spaces a break drops.
+            storeLine(layout, spans, capacity, LineSpan{lineBegin, inSpaceRun ? spaceRunBegin : length});
+            ++layout.count;
+            pos = length;
+        }
+
+        pos = skipSpaceClusters(text, pos);
     }
 
     return finishLayout(layout, tm.lineHeight);
