@@ -35,6 +35,13 @@ namespace cx {
         // True when SDL3 is compiled in and a window exists.
         bool available() const noexcept;
 
+        // Pure SDL3-keycode mapping used by poll(). SDL3 keycodes for printable
+        // characters are their ASCII code points (SDLK_SEMICOLON == u8';'), so
+        // letters, digits and punctuation map by value; everything else goes
+        // through the named-key table. Public and window-free so a suite can
+        // gate the punctuation mapping without a display.
+        static Key keyFromCode(u32 code) noexcept;
+
         Size size() const noexcept override;
         f32 dpiScale() const noexcept override;
         bool poll(Event& event) override;
@@ -52,6 +59,18 @@ namespace cx {
 
         // This backend has no partial blit path: forward to the full present.
         void present(Canvas const& canvas, Damage const& damage) override;
+
+        // Applies the requested shape with the SDL cursor API. System cursors
+        // are created lazily and cached in the host, so a hover change does not
+        // allocate a cursor on every mouse move; a repeated identical request
+        // does nothing. cursorApplyCount() counts the requests that reached SDL
+        // (the gate: the path really calls the platform), and appliedCursor() is
+        // the shape the host pushed. The offscreen video driver refuses to
+        // create system cursors, so a headless run proves the call path but not
+        // the visual result; a real window shows it.
+        void setCursor(Cursor cursor) override;
+        Cursor appliedCursor() const noexcept;
+        u64 cursorApplyCount() const noexcept;
 
     private:
         struct Impl;

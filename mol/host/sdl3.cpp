@@ -1,5 +1,6 @@
 #include <mol/host/sdl3.h>
 
+#include <mol/host/clipboard.h>
 #include <mol/time/clock.h>
 #include <std/lib/buffer.h>
 #include <std/sys/plat.h>
@@ -46,7 +47,13 @@ namespace cx {
     struct SDL3Host::Impl {
         Size size{};
         f32 dpi = 1.0f;
+        // Cursor state: the last shape pushed to the driver and how many times
+        // the driver was asked. The cached system cursors live under the SDL3
+        // guard, because only a compiled-in backend owns them.
+        Cursor appliedCursor = Cursor::Arrow;
+        u64 cursorApplies = 0;
 #if CX_HOST_HAS_SDL3
+        SDL_Cursor* cursors[3] = {};
         SDL_Window* window = nullptr;
         SDL_Renderer* renderer = nullptr;
         SDL_Texture* texture = nullptr;
@@ -70,6 +77,50 @@ namespace cx {
         // level fact, not a per-event one.
         u8 gCompositionText[128] = {};
         bool gCompositionActive = false;
+        // ASCII byte of the last printable key down, or 0. SDL3 sends a
+        // TEXT_INPUT event for the same keystroke, and the key event is the one
+        // String types from, so the duplicate single-character text event is
+        // dropped (see the TEXT_INPUT case).
+        u8 gPendingTextKey = 0;
+
+        // Clipboard backend over SDL's system clipboard: the seam keeps its
+        // in-process copy and writes/reads through SDL when a window exists.
+        // SDL_SetClipboardText wants a NUL-terminated string, which a
+        // StringView is not, so the bytes are copied into a scratch buffer.
+        bool clipboardWrite(void* user, stl::StringView text) noexcept {
+            (void)user;
+
+            stl::Buffer buffer;
+            buffer.append(text.data(), text.length());
+
+            const char zero = '\0';
+            buffer.append(&zero, 1);
+
+            return SDL_SetClipboardText(static_cast<const char*>(buffer.data()));
+        }
+
+        bool clipboardRead(void* user, stl::Buffer& out) noexcept {
+            (void)user;
+
+            char* text = SDL_GetClipboardText();
+
+            if (text == nullptr) {
+                return false;
+            }
+
+            size_t length = 0;
+
+            while (text[length] != '\0') {
+                ++length;
+            }
+            if (length != 0) {
+                out.append(text, length);
+            }
+
+            SDL_free(text);
+
+            return length != 0;
+        }
 
         Mods modsFromSDL(SDL_Keymod mods) noexcept {
             Mods res = Mods::None;
@@ -91,14 +142,13 @@ namespace cx {
         }
 
         Key keyFromSDL(SDL_Keycode key) noexcept {
-            // SDLK_a..SDLK_z and SDLK_0..SDLK_9 are the lowercase ASCII keycodes
-            // in SDL3 (SDLK_a is an old alias for SDLK_A with the same value),
-            // so map them by offset instead of fighting the rename macros.
-            if (key >= 'a' && key <= 'z') {
-                return static_cast<Key>(static_cast<u16>(Key::A) + (key - 'a'));
-            }
-            if (key >= '0' && key <= '9') {
-                return static_cast<Key>(static_cast<u16>(Key::Digit0) + (key - '0'));
+            // SDL3 keycodes for printable characters are their ASCII code
+            // points, so letters, digits, space and punctuation share one table
+            // with every other ASCII-keyed backend (keyFromAscii).
+            const Key printable = keyFromAscii(static_cast<u32>(key));
+
+            if (printable != Key::Unknown) {
+                return printable;
             }
             if (key >= SDLK_F1 && key <= SDLK_F12) {
                 return static_cast<Key>(static_cast<u16>(Key::F1) + (key - SDLK_F1));
@@ -202,6 +252,13 @@ namespace cx {
                     dst.type = src.type == SDL_EVENT_KEY_DOWN ? EventType::KeyDown : EventType::KeyUp;
                     dst.key = keyFromSDL(src.key.key);
                     dst.mods = modsFromSDL(src.key.mod);
+
+                    if (dst.type == EventType::KeyDown && !hasMod(dst.mods, Mods::Ctrl) && !hasMod(dst.mods, Mods::Alt)) {
+                        gPendingTextKey = keyAscii(dst.key, dst.mods);
+                    } else {
+                        gPendingTextKey = 0;
+                    }
+
                     return true;
                 case SDL_EVENT_WINDOW_RESIZED:
                     size = Size{(f32)src.window.data1, (f32)src.window.data2};
@@ -239,6 +296,18 @@ namespace cx {
                     }
                     gCompositionText[length] = 0;
 
+                    // One keystroke produces a key event and a text-input event.
+                    // The key event already types the printable ASCII character
+                    // (String::onKeyDown), so the matching one-byte text event is
+                    // a duplicate and is consumed here. Composed, multi-byte and
+                    // multi-character input has no matching printable key and
+                    // still commits through the IME path.
+                    if (length == 1 && gPendingTextKey != 0 && static_cast<u8>(utf8[0]) == gPendingTextKey) {
+                        gPendingTextKey = 0;
+                        return false;
+                    }
+                    gPendingTextKey = 0;
+
                     dst = Event{};
                     dst.type = EventType::CompositionCommit;
                     dst.text = stl::StringView(gCompositionText, length);
@@ -256,6 +325,73 @@ namespace cx {
         }
     }
 #endif
+
+    void SDL3Host::setCursor(Cursor cursor) {
+        if (!impl_) {
+            return;
+        }
+
+#if CX_HOST_HAS_SDL3
+        // No window or already applied: a hover that stays on the same view
+        // costs no driver call.
+        if (impl_->window == nullptr || impl_->appliedCursor == cursor) {
+            return;
+        }
+
+        // The platform attempt is counted before the system-cursor creation:
+        // the offscreen video driver refuses to create system cursors, and the
+        // gate has to see that the path reached SDL anyway. A real window on
+        // X11/Wayland/Windows creates the cached cursor and applies it.
+        ++impl_->cursorApplies;
+        impl_->appliedCursor = cursor;
+
+        const auto index = static_cast<size_t>(cursor);
+
+        if (index < 3 && impl_->cursors[index] == nullptr) {
+            SDL_SystemCursor shape = SDL_SYSTEM_CURSOR_DEFAULT;
+
+            switch (cursor) {
+                case Cursor::Text:
+                    shape = SDL_SYSTEM_CURSOR_TEXT;
+                    break;
+                case Cursor::Hand:
+                    shape = SDL_SYSTEM_CURSOR_POINTER;
+                    break;
+                default:
+                    break;
+            }
+
+            impl_->cursors[index] = SDL_CreateSystemCursor(shape);
+        }
+
+        if (index >= 3 || impl_->cursors[index] == nullptr) {
+            return;
+        }
+
+        (void)SDL_SetCursor(impl_->cursors[index]);
+#else
+        // Without SDL3 there is no window: record the request and stay inert,
+        // like every other method of this backend.
+        impl_->appliedCursor = cursor;
+        (void)cursor;
+#endif
+    }
+
+    Cursor SDL3Host::appliedCursor() const noexcept {
+        return impl_ ? impl_->appliedCursor : Cursor::Arrow;
+    }
+
+    u64 SDL3Host::cursorApplyCount() const noexcept {
+        return impl_ ? impl_->cursorApplies : 0;
+    }
+
+    Key SDL3Host::keyFromCode(u32 code) noexcept {
+        // Printable SDL3 keycodes are ASCII code points, so the shared table
+        // covers letters, digits, space and punctuation in every build; the
+        // non-printable keys (navigation, modifiers, F1-F12) are mapped next to
+        // the SDL event switch, where their SDLK_* names live.
+        return keyFromAscii(code);
+    }
 
     SDL3Host::SDL3Host(HostConfig const& config) {
         impl_ = new Impl;
@@ -299,6 +435,10 @@ namespace cx {
         if (scale > 0.0f) {
             impl_->dpi = scale;
         }
+
+        // SDL owns a system clipboard on this platform: Ctrl+C/X/V cross
+        // applications instead of staying in-process.
+        clipboard().install(&clipboardRead, &clipboardWrite, impl_);
 #endif
     }
 
@@ -307,7 +447,15 @@ namespace cx {
             return;
         }
 
+        clipboard().uninstall(impl_);
+
 #if CX_HOST_HAS_SDL3
+        for (SDL_Cursor*& cursor : impl_->cursors) {
+            if (cursor != nullptr) {
+                SDL_DestroyCursor(cursor);
+                cursor = nullptr;
+            }
+        }
         delete impl_->glSurface;
         impl_->glSurface = nullptr;
         if (impl_->texture) {

@@ -35,6 +35,13 @@ namespace cx {
         // copy nothing.
         void present(Canvas const& canvas, Damage const& damage) override;
 
+        // Records the cursor the view tree asked for instead of touching a
+        // pointer. cursorSetCount() counts applied *changes*, so the gate can
+        // prove that a repeated identical request costs nothing.
+        void setCursor(Cursor cursor) override;
+        Cursor cursor() const noexcept;
+        u64 cursorSetCount() const noexcept;
+
         // Pushes one event verbatim. Mouse events also update mousePos().
         void inject(Event const& event);
 
@@ -100,6 +107,8 @@ namespace cx {
         mutable bool lock_ = false;
         stl::Vector<Event> queue_;
         size_t head_ = 0;
+        Cursor cursor_ = Cursor::Arrow;
+        u64 cursorSets_ = 0;
         u64 presents_ = 0;
         u64 presentedRects_ = 0;
         u64 presentedPixels_ = 0;
