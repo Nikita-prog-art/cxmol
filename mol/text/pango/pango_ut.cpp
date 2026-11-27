@@ -238,6 +238,65 @@ namespace {
         mixedHebrewFirst,
         rtlLongText(),
     };
+
+    // ---- B4: shaped glyph ids and joined ink ------------------------------
+
+    // Rasterizes `shaped` into a freshly grown buffer of exactly its
+    // coverageSize(); `pixels` receives the A8 pixel count. Buffer::grow() keeps
+    // `used()`, not `length()` (ARCH §15), so the mask length is not the extent.
+    bool rasterizeInto(const cx::TextBackend& backend, const cx::ShapedText& shaped, Buffer& mask, size_t& pixels) {
+        const cx::Size size = cx::coverageSize(shaped);
+        const i32 width = static_cast<i32>(size.w);
+        const i32 height = static_cast<i32>(size.h);
+
+        if (width <= 0 || height <= 0) {
+            return false;
+        }
+
+        pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+        mask.grow(pixels);
+
+        return backend.rasterize(shaped, cx::Point{0.0f, 0.0f}, static_cast<u8*>(mask.mutData()), width, height, width);
+    }
+
+    // Ink area of an A8 mask: touched pixels and summed coverage. A joined form
+    // has a different outline from the isolated forms, so both totals move and
+    // the masks differ pixel by pixel.
+    struct InkTotals {
+        size_t ink = 0;
+        u64 coverage = 0;
+    };
+
+    InkTotals inkTotals(const Buffer& mask, size_t pixels) {
+        InkTotals totals;
+        const u8* bytes = static_cast<const u8*>(mask.data());
+
+        for (size_t i = 0; i < pixels; ++i) {
+            if (bytes[i] != 0) {
+                ++totals.ink;
+                totals.coverage += bytes[i];
+            }
+        }
+
+        return totals;
+    }
+
+    // The same run with every shaped id stripped: the documented pre-B4
+    // fallback, i.e. the isolated forms. `storage` must outlive the result.
+    cx::ShapedText withoutGlyphIds(const cx::ShapedText& shaped, cx::Glyph* storage, size_t capacity) {
+        const size_t copied = shaped.count < capacity ? shaped.count : capacity;
+
+        for (size_t i = 0; i < copied; ++i) {
+            storage[i] = shaped.glyphs[i];
+            storage[i].glyph = cx::noGlyphId;
+        }
+
+        cx::ShapedText stripped = shaped;
+        stripped.glyphs = storage;
+        stripped.count = copied;
+
+        return stripped;
+    }
 }
 
 STD_TEST_SUITE(TextPango) {
@@ -976,6 +1035,192 @@ STD_TEST_SUITE(TextPango) {
             STD_INSIST(stubSpans[i].begin == spans[i].begin);
             STD_INSIST(stubSpans[i].end == spans[i].end);
         }
+    }
+
+    // ---- B4: shaped glyph ids and joined ink ------------------------------
+
+    // A shaper stamps the font's own glyph index, so the ink can be the joined
+    // form: the four code points of "سلام" are three presentation glyphs, and
+    // the lam-alef pair is one ligature glyph.
+    STD_TEST(ShapeStampsShapedGlyphIds) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[16];
+        const cx::ShapedText shaped = backend.shape(arabicSalam, style16, glyphs, 16);
+
+        STD_INSIST(shaped.count == 3);
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            STD_INSIST(glyphs[i].glyph != cx::noGlyphId);
+            STD_INSIST(glyphs[i].glyph < 65536u);
+        }
+
+        // Three distinct glyphs for the joined forms; loading the code points
+        // instead is exactly the pre-B4 ink bug.
+        STD_INSIST(glyphs[0].glyph != glyphs[1].glyph);
+        STD_INSIST(glyphs[1].glyph != glyphs[2].glyph);
+        STD_INSIST(glyphs[0].glyph != glyphs[2].glyph);
+
+        // The id changes the ink only: byte offsets, clusters, code points,
+        // visual order and the width are the pre-B4 geometry.
+        STD_INSIST(glyphs[0].byteOffset == 6 && glyphs[0].cluster == 6);
+        STD_INSIST(glyphs[1].byteOffset == 2 && glyphs[1].cluster == 2);
+        STD_INSIST(glyphs[2].byteOffset == 0 && glyphs[2].cluster == 0);
+        STD_INSIST(glyphs[0].codepoint == 0x0645u && glyphs[1].codepoint == 0x0644u && glyphs[2].codepoint == 0x0633u);
+        insistVisualOrder(shaped, arabicSalam);
+        STD_INSIST(backend.measure(arabicSalam, style16) == shaped.width);
+
+        cx::Glyph ligature[4];
+        const cx::ShapedText lamAlef = backend.shape(arabicLamAlef, style16, ligature, 4);
+
+        STD_INSIST(lamAlef.count == 1);
+        STD_INSIST(ligature[0].glyph != cx::noGlyphId);
+        STD_INSIST(lamAlef.width == ligature[0].advance);
+
+        // A cache hit hands the same ids back, byte for byte.
+        cx::Glyph again[16];
+        const cx::ShapedText repeat = backend.shape(arabicSalam, style16, again, 16);
+
+        STD_INSIST(repeat.count == shaped.count);
+        STD_INSIST(std::memcmp(glyphs, again, shaped.count * sizeof(cx::Glyph)) == 0);
+    }
+
+    // The recording gate: rasterize() must ask the face for the shaped id, and
+    // for the code point only when the run has no id. The counters are the
+    // backend's own record of which load it performed.
+    STD_TEST(RasterizeLoadsShapedGlyphIdsNotCodepoints) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[16];
+        const cx::ShapedText shaped = backend.shape(arabicSalam, style16, glyphs, 16);
+        STD_INSIST(shaped.count == 3);
+
+        Buffer mask;
+        size_t pixels = 0;
+
+        backend.resetInkStats();
+        STD_INSIST(rasterizeInto(backend, shaped, mask, pixels));
+        STD_INSIST(pixels != 0);
+
+        const cx::PangoTextBackend::InkStats shapedLoads = backend.inkStats();
+
+        STD_INSIST(shapedLoads.glyphLoads == shaped.count);
+        STD_INSIST(shapedLoads.codepointLoads == 0);
+        STD_INSIST(shapedLoads.failedLoads == 0);
+
+        // The same run with the ids stripped is the documented fallback and must
+        // go back to the code points, with no id load at all.
+        cx::Glyph stripped[16];
+        const cx::ShapedText byCodepoint = withoutGlyphIds(shaped, stripped, 16);
+        Buffer fallback;
+        size_t fallbackPixels = 0;
+
+        backend.resetInkStats();
+        STD_INSIST(rasterizeInto(backend, byCodepoint, fallback, fallbackPixels));
+        STD_INSIST(fallbackPixels == pixels);
+
+        const cx::PangoTextBackend::InkStats codepointLoads = backend.inkStats();
+
+        STD_INSIST(codepointLoads.glyphLoads == 0);
+        STD_INSIST(codepointLoads.codepointLoads == shaped.count);
+    }
+
+    // The ink gate, with no stored image: the connected forms and the isolated
+    // forms disagree on the mask itself, on the ink area and on the summed
+    // coverage, and the shaped mask is byte-identical when it is drawn again.
+    STD_TEST(ArabicJoinedInkDiffersFromIsolatedInk) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[16];
+        const cx::ShapedText shaped = backend.shape(arabicSalam, style16, glyphs, 16);
+        STD_INSIST(shaped.count == 3);
+
+        Buffer joined;
+        size_t pixels = 0;
+        STD_INSIST(rasterizeInto(backend, shaped, joined, pixels));
+
+        cx::Glyph stripped[16];
+        Buffer isolated;
+        size_t isolatedPixels = 0;
+        STD_INSIST(rasterizeInto(backend, withoutGlyphIds(shaped, stripped, 16), isolated, isolatedPixels));
+
+        STD_INSIST(isolatedPixels == pixels);
+        STD_INSIST(pixels > 0);
+
+        const InkTotals joinedInk = inkTotals(joined, pixels);
+        const InkTotals isolatedInk = inkTotals(isolated, isolatedPixels);
+
+        STD_INSIST(joinedInk.ink > 0 && isolatedInk.ink > 0);
+        // Joined and isolated outlines cannot share an ink area: the lam-alef
+        // ligature has no code point at all, and the seen/meem forms differ.
+        STD_INSIST(joinedInk.coverage != isolatedInk.coverage);
+
+        const u8* joinedPixels = static_cast<const u8*>(joined.data());
+        const u8* isolatedPixelsBytes = static_cast<const u8*>(isolated.data());
+        size_t differing = 0;
+
+        for (size_t i = 0; i < pixels; ++i) {
+            if (joinedPixels[i] != isolatedPixelsBytes[i]) {
+                ++differing;
+            }
+        }
+
+        // Every pixel of a glyph area can move; a tenth of the mask is the
+        // conservative bound (the joined run differs on ~30 % of its pixels for
+        // the committed face at 16 px).
+        STD_INSIST(differing * 10 >= pixels);
+
+        // Determinism: the joined mask repeats byte for byte.
+        Buffer repeated;
+        size_t repeatedPixels = 0;
+        STD_INSIST(rasterizeInto(backend, shaped, repeated, repeatedPixels));
+        STD_INSIST(repeatedPixels == pixels);
+        STD_INSIST(std::memcmp(joined.data(), repeated.data(), pixels) == 0);
+    }
+
+    // A ligature collapses the glyph count without changing the measure: "fi"
+    // is two code points, one glyph, one cluster and the ligature's advance.
+    STD_TEST(FiLigatureCollapsesGlyphsAtTheSameWidth) {
+        cx::PangoTextBackend backend;
+
+        if (!backend.valid()) {
+            return;
+        }
+
+        cx::Glyph glyphs[8];
+        const cx::ShapedText shaped = backend.shape(u8"fi", style16, glyphs, 8);
+
+        STD_INSIST(shaped.count == 1);
+        STD_INSIST(shaped.count < 2);
+        STD_INSIST(shaped.clusters == 1);
+        STD_INSIST(!shaped.truncated);
+        STD_INSIST(glyphs[0].byteOffset == 0 && glyphs[0].cluster == 0);
+        STD_INSIST(glyphs[0].codepoint == u8'f');
+        STD_INSIST(glyphs[0].glyph != cx::noGlyphId);
+        STD_INSIST(glyphs[0].advance > 0.0f);
+        STD_INSIST(shaped.width == glyphs[0].advance);
+        STD_INSIST(backend.measure(u8"fi", style16) == shaped.width);
+
+        // One glyph slot is enough for a two-code-point ligature: truncation is
+        // reported from the glyph count, never from the code point count.
+        cx::Glyph single[1];
+        const cx::ShapedText exact = backend.shape(u8"fi", style16, single, 1);
+
+        STD_INSIST(exact.count == 1);
+        STD_INSIST(!exact.truncated);
+        STD_INSIST(exact.width == shaped.width);
     }
 }
 #endif

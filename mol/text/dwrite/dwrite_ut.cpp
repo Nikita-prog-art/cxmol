@@ -104,7 +104,7 @@ namespace {
     }
 
     bool sameGlyph(const cx::Glyph& left, const cx::Glyph& right) noexcept {
-        return left.codepoint == right.codepoint && left.byteOffset == right.byteOffset && left.cluster == right.cluster && left.x == right.x && left.advance == right.advance;
+        return left.codepoint == right.codepoint && left.byteOffset == right.byteOffset && left.cluster == right.cluster && left.x == right.x && left.advance == right.advance && left.glyph == right.glyph;
     }
 }
 
@@ -202,6 +202,58 @@ STD_TEST_SUITE(TextDWrite) {
 
         STD_INSIST(step(same.width == left.width && same.count == left.count, "repeatable shape"));
         STD_INSIST(step(sameGlyph(repeated[0], first[0]) && sameGlyph(repeated[1], first[1]), "repeatable glyphs"));
+    }
+
+    // B4: the analyzer's glyph indices reach the run, and rasterize() loads them
+    // instead of re-mapping the code point. Ligatures ("office") collapse the
+    // glyph count below the code point count without moving the width.
+    STD_TEST(ShapeStampsAnalyzerGlyphIndices) {
+        cx::Glyph glyphs[8] = {};
+        const cx::ShapedText shaped = shared().shape(u8"office", cx::TextStyle{16.0f}, glyphs, 8);
+
+        STD_INSIST(step(shaped.count > 0, "shape office count"));
+        STD_INSIST(step(shaped.count <= 6, "no more glyphs than code points"));
+        STD_INSIST(step(shaped.width > 0.0f, "shape office width"));
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            STD_INSIST(step(glyphs[i].glyph != cx::noGlyphId, "shaped glyph index stamped"));
+        }
+
+        // The same run repeats byte for byte, ids included.
+        cx::Glyph again[8] = {};
+        const cx::ShapedText repeat = shared().shape(u8"office", cx::TextStyle{16.0f}, again, 8);
+
+        STD_INSIST(step(repeat.count == shaped.count, "repeatable count"));
+        STD_INSIST(step(repeat.width == shaped.width, "repeatable width"));
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            STD_INSIST(step(sameGlyph(glyphs[i], again[i]), "repeatable glyph"));
+        }
+
+        // Every glyph is inked from an analyzer index, so the ids are the ones
+        // the placements used: the shaped ink is deterministic too.
+        const cx::Size extent = cx::coverageSize(shaped);
+        const i32 width = static_cast<i32>(extent.w);
+        const i32 height = static_cast<i32>(extent.h);
+
+        STD_INSIST(step(width > 0 && height > 0 && width <= maxMask && height <= maxMask, "office coverage extent"));
+
+        u8 first[maxMask * maxMask] = {};
+        u8 second[maxMask * maxMask] = {};
+
+        STD_INSIST(step(shared().rasterize(shaped, cx::Point{0.0f, 0.0f}, first, width, height, width), "rasterize office"));
+        STD_INSIST(step(shared().rasterize(shaped, cx::Point{0.0f, 0.0f}, second, width, height, width), "rasterize office again"));
+
+        bool identical = true;
+
+        for (i32 i = 0; i < width * height; ++i) {
+            if (first[i] != second[i]) {
+                identical = false;
+            }
+        }
+
+        STD_INSIST(step(identical, "shaped raster is deterministic"));
+        STD_INSIST(step(countInk(first, width * height) > 0, "shaped raster has ink"));
     }
 
     STD_TEST(RasterGlyphHasInkAndIsDeterministic) {

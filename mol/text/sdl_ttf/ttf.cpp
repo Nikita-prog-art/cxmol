@@ -619,6 +619,9 @@ namespace cx {
             }
 
             if (glyphs != nullptr && total < capacity) {
+                // No shaper: advances come from FreeType per code point (plus
+                // kerning), so the shaped glyph id stays noGlyphId and the ink
+                // is the isolated form. This backend keeps its pre-B4 result.
                 glyphs[total] = Glyph{codepoint, static_cast<u32>(offset), static_cast<u32>(total), pen, advance};
             }
 
@@ -669,6 +672,9 @@ namespace cx {
 
         for (size_t i = 0; i < shaped.count; ++i) {
             const Glyph& glyph = shaped.glyphs[i];
+            // Ink is keyed and loaded by code point: this backend never stamps a
+            // shaped id, and an id from a foreign face would be meaningless
+            // here (see the face pairing rule in text.h).
             const GlyphAtlas::Key key{impl.fontId, static_cast<u32>(size26), static_cast<u32>(impl.dpi), glyph.codepoint};
             const i32 targetX = originX + roundToI32(glyph.x);
             GlyphAtlas::Glyph cached{};
