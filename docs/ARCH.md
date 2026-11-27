@@ -185,12 +185,22 @@ Rules that hold across backends:
   `measure() == shape().width`.
 - `rasterize()` carries no style, so it uses the em size stamped by the last
   `shape()` (the pairing rule).
+- `rasterize()` carries no style, so it uses the em size stamped by the last
+  `shape()` (the pairing rule).
 - Deterministic for the same font bytes; the committed DejaVuSans is loaded from
   its compile-time path (`CX_FONT_PATH` / `CX_DWRITE_FONT` override).
 - Direction: `textDirection()` applies UAX#9 P2/P3 (first strong character,
   `Neutral` when there is none), Pango sets the paragraph level from it and
   reorders mixed runs visually; `String` aligns RTL values to the inner right
-  edge. Caret and Backspace move by editing cluster, never by byte.
+  edge. Caret, Delete and Backspace move by editing cluster, never by byte.
+- Keys carry printable punctuation, not just letters/digits: `cx::keyAscii(key,
+  mods)` is the one table (US layout, Shift gives `!` / `:` / `?` …) and
+  `cx::keyFromAscii(code)` is its inverse, which every ASCII-keyed backend maps
+  through. A host that knows the layout's character (Qt6, GTK4) also fills
+  `Event::text` on a key down and the widget prefers it over the key code.
+- `String` state is fixed-size: `setValue()`, the composition preview and
+  insertions truncate on an editing-cluster boundary and never store half a
+  code point, so `Value()` is valid UTF-8 whenever its input prefix is.
 - No text backend keeps caret/selection state: it is view-level, which is why
   the stub can drive the same editing tests as Pango.
 
@@ -367,6 +377,14 @@ Environment facts and failure modes worth knowing before touching this code:
   adapters expose `dispatch*` entry points and `paintToCairo` for testing;
   `CAIRO_FORMAT_ARGB32` is premultiplied BGRA, not RGBA. Qt allows one
   `QApplication` per process.
+- **SDL3 reports one keystroke twice**: `SDL_EVENT_KEY_DOWN` (which maps to a
+  logical `Key` and types) and `SDL_EVENT_TEXT_INPUT` (which commits at the
+  caret). `SDL3Host` drops the text event when it is exactly the single ASCII
+  byte of the printable key it just delivered; composed/multi-byte input has no
+  matching printable key and still commits.
+- **Windows virtual keys overlap ASCII**: `VK_DELETE` is `0x2E` (`'.'`) and
+  `VK_RIGHT` is `0x27` (`'\''`), so `Win32Host::keyFromVirtualKey` resolves the
+  named keys first and only then falls back to the printable table.
 - **`stl::Buffer::grow()` keeps `used()`, not `length()`** — raw storage must be
   bounded by `capacity()`, or presents silently do nothing.
 - **`u8` is `char8_t`**: casts to `BYTE*`/`char*` are explicit.

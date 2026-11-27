@@ -69,32 +69,21 @@ namespace cx {
             return withoutIncompleteTail(text, clusterFloor(text, limit));
         }
 
-        // ASCII for a key event, or false when the key is not a printable M1
-        // character. There is no char field on Event and no IME: letters are
-        // lowercase unless Shift is held.
-        bool keyByte(Event const& event, u8& out) noexcept {
-            if (event.key >= Key::A && event.key <= Key::Z) {
-                u8 byte = static_cast<u8>(u8'A' + static_cast<u8>(static_cast<u16>(event.key) - static_cast<u16>(Key::A)));
+        // True when `text` is text a field can insert: non-empty and free of
+        // control bytes. A host may attach the layout's character to a key
+        // event (Qt6/GTK4 do); a control byte there is a chord, not text.
+        bool printableText(cx::StringView text) noexcept {
+            if (text.empty()) {
+                return false;
+            }
 
-                if (!hasMod(event.mods, Mods::Shift)) {
-                    byte = static_cast<u8>(byte + 32u);
+            for (u8 byte : text) {
+                if (byte < 0x20u || byte == 0x7Fu) {
+                    return false;
                 }
-
-                out = byte;
-                return true;
             }
 
-            if (event.key >= Key::Digit0 && event.key <= Key::Digit9) {
-                out = static_cast<u8>(u8'0' + static_cast<u8>(static_cast<u16>(event.key) - static_cast<u16>(Key::Digit0)));
-                return true;
-            }
-
-            if (event.key == Key::Space) {
-                out = u8' ';
-                return true;
-            }
-
-            return false;
+            return true;
         }
     }
 
@@ -287,9 +276,22 @@ namespace cx {
                 break;
         }
 
-        u8 byte = 0;
+        // Ctrl and Alt chords are shortcuts, not text: a host that reports the
+        // layout's character on the key event would otherwise type on Ctrl+C.
+        if (hasMod(event.mods, Mods::Ctrl) || hasMod(event.mods, Mods::Alt)) {
+            return false;
+        }
 
-        if (!keyByte(event, byte)) {
+        // A backend-provided character wins over the key code: it is what the
+        // real layout produced (and the only source of non-ASCII typing).
+        if (printableText(event.text)) {
+            (void)insert(caret_, event.text);
+            return true;
+        }
+
+        const u8 byte = cx::keyAscii(event.key, event.mods);
+
+        if (byte == 0) {
             return false;
         }
 

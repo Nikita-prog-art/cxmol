@@ -29,11 +29,14 @@ namespace cx {
     // moves to the previous cluster (the caret's visual x still grows to the
     // right). A neutral value (digits/punctuation only) edits left to right.
     //
-    // Keys: A-Z, 0-9 and Space insert at the caret (uppercase with Shift),
-    // Left/Right move by cluster in visual order, Backspace deletes the cluster
-    // before the caret, Enter invokes Submit, Escape blurs. Keys still produce
-    // ASCII only; non-ASCII text arrives through setValue() or the IME
-    // composition events (which commit arbitrary UTF-8 at the caret).
+    // Keys: printable keys (letters, digits, space and the punctuation keys of
+    // a US layout, with their Shift variants) insert at the caret — from the
+    // character a host attaches to the event when it has one (Qt6/GTK4), else
+    // from cx::keyAscii(); Left/Right move by cluster in visual order,
+    // Backspace deletes the cluster before the caret, Enter invokes Submit,
+    // Escape blurs. Ctrl/Alt chords are shortcuts, not text. Key codes still
+    // produce ASCII; arbitrary UTF-8 arrives through setValue() or the IME
+    // composition events (which commit at the caret).
     class String: public View {
     public:
         static constexpr u32 valueCapacity = 64;

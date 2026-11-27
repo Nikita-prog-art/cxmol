@@ -15,7 +15,9 @@ namespace cx {
     // number and a keyboard cursor. Unknown keys still produce an event with
     // Key::Unknown, so an app never loses the fact that a key went down.
     // A-Z and Digit0-Digit9 are contiguous because the SDL3 host maps ASCII
-    // keycodes by offset.
+    // keycodes by offset. Printable punctuation is listed by physical US key
+    // (SDL3 scancode spelling); keyAscii() turns a key plus modifiers into the
+    // character it produces, so a host only maps a key code once.
     enum class Key : u16 {
         Unknown = 0,
         A,
@@ -54,6 +56,18 @@ namespace cx {
         Digit7,
         Digit8,
         Digit9,
+        // Printable punctuation keys of a US layout, in SDL3 scancode order.
+        Semicolon,
+        Equal,
+        Comma,
+        Minus,
+        Period,
+        Slash,
+        Grave,
+        LeftBracket,
+        Backslash,
+        RightBracket,
+        Apostrophe,
         Escape,
         Enter,
         Tab,
@@ -170,6 +184,21 @@ namespace cx {
     // Stable, allocation-free name for logs and test failure messages.
     stl::StringView eventTypeName(EventType type) noexcept;
     stl::StringView keyName(Key key) noexcept;
+
+    // ASCII byte a printable key produces with the given modifiers, or 0 when
+    // the key is not printable. Letters are lowercase unless Shift is held;
+    // digits and punctuation give the shifted symbol of the same physical key
+    // (1 -> !, ; -> :). Ctrl and Alt are not consulted here: a chord is a
+    // shortcut even when it carries a printable key, so the widget decides
+    // whether a modified key is text.
+    u8 keyAscii(Key key, Mods mods) noexcept;
+
+    // Logical key for an ASCII code point, or Key::Unknown when the character
+    // is not printable. The inverse of keyAscii() up to Shift: a shifted symbol
+    // maps to the physical key that produces it (':' -> Semicolon). Hosts whose
+    // key codes are ASCII (SDL3 keycodes, Qt keys, GDK keyvals) map through this
+    // instead of repeating the table.
+    Key keyFromAscii(u32 code) noexcept;
 
     // Title and initial logical size of the window. The title is only read
     // while the host is constructed (SDL copies it), so it need not outlive the

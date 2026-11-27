@@ -35,6 +35,13 @@ namespace cx {
         // True when SDL3 is compiled in and a window exists.
         bool available() const noexcept;
 
+        // Pure SDL3-keycode mapping used by poll(). SDL3 keycodes for printable
+        // characters are their ASCII code points (SDLK_SEMICOLON == u8';'), so
+        // letters, digits and punctuation map by value; everything else goes
+        // through the named-key table. Public and window-free so a suite can
+        // gate the punctuation mapping without a display.
+        static Key keyFromCode(u32 code) noexcept;
+
         Size size() const noexcept override;
         f32 dpiScale() const noexcept override;
         bool poll(Event& event) override;

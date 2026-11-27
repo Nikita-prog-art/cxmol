@@ -65,6 +65,24 @@ STD_TEST_SUITE(HostGtk4Map) {
         STD_INSIST(cx::gtk4::keyFromKeyval(0u) == cx::Key::Unknown);
     }
 
+    // Printable GDK keysyms are ASCII code points, so punctuation reaches the
+    // same table as letters and digits; a shifted keysym maps back to its
+    // physical key.
+    STD_TEST(PunctuationKeysymsMapThroughTheAsciiTable) {
+        STD_INSIST(cx::gtk4::keyFromKeyval(static_cast<u32>(u8';')) == cx::Key::Semicolon);
+        STD_INSIST(cx::gtk4::keyFromKeyval(static_cast<u32>(u8',')) == cx::Key::Comma);
+        STD_INSIST(cx::gtk4::keyFromKeyval(static_cast<u32>(u8'.')) == cx::Key::Period);
+        STD_INSIST(cx::gtk4::keyFromKeyval(static_cast<u32>(u8'/')) == cx::Key::Slash);
+        STD_INSIST(cx::gtk4::keyFromKeyval(static_cast<u32>(u8'-')) == cx::Key::Minus);
+        STD_INSIST(cx::gtk4::keyFromKeyval(static_cast<u32>(u8'=')) == cx::Key::Equal);
+        STD_INSIST(cx::gtk4::keyFromKeyval(static_cast<u32>(u8'`')) == cx::Key::Grave);
+        STD_INSIST(cx::gtk4::keyFromKeyval(static_cast<u32>(u8'[')) == cx::Key::LeftBracket);
+        STD_INSIST(cx::gtk4::keyFromKeyval(static_cast<u32>(u8'\\')) == cx::Key::Backslash);
+        STD_INSIST(cx::gtk4::keyFromKeyval(static_cast<u32>(u8']')) == cx::Key::RightBracket);
+        STD_INSIST(cx::gtk4::keyFromKeyval(static_cast<u32>(u8'\'')) == cx::Key::Apostrophe);
+        STD_INSIST(cx::gtk4::keyFromKeyval(static_cast<u32>(u8':')) == cx::Key::Semicolon);
+    }
+
     STD_TEST(ModifierStateBecomesTheCxMask) {
         STD_INSIST(cx::gtk4::modsFromState(0u) == cx::Mods::None);
         STD_INSIST(cx::gtk4::modsFromState(cx::gtk4::shiftMask) == cx::Mods::Shift);

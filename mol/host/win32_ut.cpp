@@ -105,6 +105,37 @@ STD_TEST_SUITE(HostWin32) {
         }
     }
 
+    // Every printable key of a US layout maps to a logical key, punctuation
+    // included: the OEM virtual keys are not ASCII, so they have their own
+    // cases, and the shared keyAscii() turns them into ';' / ':'.
+    STD_TEST(VirtualKeysMapPrintablePunctuation) {
+        STD_INSIST(Win32Host::keyFromVirtualKey('A') == Key::A);
+        STD_INSIST(Win32Host::keyFromVirtualKey('Z') == Key::Z);
+        STD_INSIST(Win32Host::keyFromVirtualKey('7') == Key::Digit7);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_SPACE) == Key::Space);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_1) == Key::Semicolon);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_PLUS) == Key::Equal);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_COMMA) == Key::Comma);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_MINUS) == Key::Minus);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_PERIOD) == Key::Period);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_2) == Key::Slash);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_3) == Key::Grave);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_4) == Key::LeftBracket);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_5) == Key::Backslash);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_6) == Key::RightBracket);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_OEM_7) == Key::Apostrophe);
+        // The virtual-key range overlaps ASCII (VK_DELETE is 0x2E, VK_RIGHT is
+        // 0x27), so named keys are resolved before the printable fallback.
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_DELETE) == Key::Delete);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_INSERT) == Key::Insert);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_RIGHT) == Key::Right);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_END) == Key::End);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_NEXT) == Key::PageDown);
+        // A punctuation virtual key still types both of its symbols.
+        STD_INSIST(keyAscii(Key::Semicolon, Mods::Shift) == u8':');
+        STD_INSIST(keyAscii(Key::Equal, Mods::None) == u8'=');
+    }
+
     // A hidden window with the requested logical size: the client rectangle is
     // size() * dpiScale() physical pixels, and the window was never shown.
     STD_TEST(HiddenWindowReportsSaneSizeAndDpi) {

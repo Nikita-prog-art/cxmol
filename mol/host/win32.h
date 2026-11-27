@@ -202,6 +202,11 @@ namespace cx {
         // the first host, 1 forever after.
         static u32 classRegistrationCount() noexcept;
 
+        // Pure virtual-key mapping used by the WndProc. Public and window-free
+        // so a suite can gate the letter/digit/punctuation table (VK_OEM_* keys
+        // included) without creating a window.
+        static Key keyFromVirtualKey(u32 vk) noexcept;
+
     private:
         struct Impl;
 
