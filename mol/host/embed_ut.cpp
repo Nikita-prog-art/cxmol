@@ -146,4 +146,140 @@ STD_TEST_SUITE(HostEmbed) {
         STD_INSIST(host.size().w == 640.0f);
         STD_INSIST(host.dpiScale() == 2.0f);
     }
+
+    // Event::text is a borrowed view in the host contract, but the queue must own
+    // it: a toolkit reuses one scratch buffer for every key, and a commit that
+    // arrives before the app loop polls must still read the bytes it was given.
+    STD_TEST(QueuedTextIsCopiedPerEvent) {
+        cx::EmbedHost host;
+        u8 scratch[8] = {};
+
+        for (u32 i = 0; i < 2u; ++i) {
+            scratch[0] = static_cast<u8>(u8'a' + i);
+            scratch[1] = static_cast<u8>(u8'A' + i);
+
+            cx::Event event{};
+            event.type = cx::EventType::CompositionCommit;
+            event.text = StringView(scratch, 2);
+            STD_INSIST(host.pushEvent(event));
+
+            // The caller's buffer is overwritten immediately, like a toolkit
+            // reusing its UTF-8 scratch on the next event.
+            scratch[0] = 0;
+            scratch[1] = 0;
+        }
+
+        cx::Event first{};
+        STD_INSIST(host.poll(first));
+        STD_INSIST(first.text == StringView(u8"aA"));
+
+        cx::Event second{};
+        STD_INSIST(host.poll(second));
+        STD_INSIST(second.text == StringView(u8"bB"));
+    }
+
+    // The composition helpers are the one place that picks Start vs Update; they
+    // must never touch the tree and must not invent events for a quiet IME.
+    STD_TEST(CompositionPreeditStartsUpdatesAndCancels) {
+        cx::EmbedHost host;
+        STD_INSIST(!host.composing());
+
+        host.pushCompositionPreedit(StringView(u8"k"));
+        STD_INSIST(host.composing());
+
+        cx::Event event{};
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionStart);
+        STD_INSIST(event.text == StringView(u8"k"));
+
+        host.pushCompositionPreedit(StringView(u8"ka"));
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionUpdate);
+        STD_INSIST(event.text == StringView(u8"ka"));
+
+        // An empty preview ends the composition, exactly once: a second one is
+        // silent and the composing flag is already clear.
+        host.pushCompositionPreedit(StringView{});
+        STD_INSIST(!host.composing());
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionCancel);
+        STD_INSIST(event.text.empty());
+
+        host.pushCompositionPreedit(StringView{});
+        STD_INSIST(!host.poll(event));
+
+        // ... and a cancel for a composition that never started is not an event.
+        host.pushCompositionCancel();
+        STD_INSIST(!host.poll(event));
+    }
+
+    STD_TEST(CompositionCommitClearsComposingAndOwnsTheBytes) {
+        cx::EmbedHost host;
+        u8 scratch[8] = {};
+
+        host.pushCompositionPreedit(StringView(u8"k"));
+
+        // The commit is written over the scratch the preedit used: the queued
+        // Start must keep its own copy.
+        scratch[0] = 0xe3;
+        scratch[1] = 0x81;
+        scratch[2] = 0x8b;  // "か"
+        host.pushCompositionCommit(StringView(scratch, 3));
+        STD_INSIST(!host.composing());
+        scratch[0] = 0;
+
+        cx::Event event{};
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionStart);
+        STD_INSIST(event.text == StringView(u8"k"));
+
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionCommit);
+        STD_INSIST(event.text == StringView(u8"か"));
+
+        STD_INSIST(!host.poll(event));
+    }
+
+    // The toolkit's preedit cursor is an offset into its own string; the queue
+    // truncates a preview that does not fit, so the queued caret has to move
+    // with the copied bytes and can never land inside a sequence.
+    STD_TEST(CompositionCaretIsClampedToTheCopiedPreview) {
+        cx::EmbedHost host;
+
+        // 43 three-byte characters are 129 bytes; maxEventText (128) keeps 42 of
+        // them (126 bytes) and the cursor reported at the end clamps to 126.
+        u8 longPreedit[129] = {};
+
+        for (u32 i = 0; i < 43u; ++i) {
+            longPreedit[i * 3u + 0u] = 0xe3;
+            longPreedit[i * 3u + 1u] = 0x81;
+            longPreedit[i * 3u + 2u] = 0x82;
+        }
+
+        host.pushCompositionPreedit(StringView(longPreedit, sizeof(longPreedit)), 129);
+
+        cx::Event event{};
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.text.length() == 126);
+        STD_INSIST(event.textCaret == 126);
+
+        // A caret inside a sequence rounds down to the sequence start.
+        host.pushCompositionPreedit(StringView(u8"かき"), 4);
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.text == StringView(u8"かき"));
+        STD_INSIST(event.textCaret == 3);
+
+        // "No cursor reported" survives the queue: the field then uses the end.
+        host.pushCompositionPreedit(StringView(u8"k"));
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.textCaret == cx::noTextCaret);
+
+        // A commit carries no cursor at all; nothing invents one.
+        host.pushCompositionCommit(StringView(u8"か"));
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == cx::EventType::CompositionCommit);
+        STD_INSIST(event.textCaret == cx::noTextCaret);
+
+        STD_INSIST(!host.poll(event));
+    }
 }
