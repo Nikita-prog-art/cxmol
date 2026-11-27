@@ -96,6 +96,13 @@ namespace cx {
         void walkSnapshot(WalkState& state, View const& view, u32 parent) noexcept {
             A11ySnapshot& out = state.out;
 
+            // Virtualized spare slots are parked outside the viewport and are
+            // not rendered objects; a deleted row's label and buttons stay out
+            // of the mirror entirely.
+            if (view.a11yIgnored()) {
+                return;
+            }
+
             if (out.nodeCount >= a11ySnapshotMaxNodes) {
                 state.complete = false;
 

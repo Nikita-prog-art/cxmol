@@ -199,6 +199,10 @@ namespace cx {
         return "list-row";
     }
 
+    bool ListRow::a11yIgnored() const noexcept {
+        return rowIndex_ == noRow;
+    }
+
     void ListRow::dumpProps(stl::Buffer& out) const {
         dumpIntProp(out, u8"row", static_cast<u64>(rowIndex_));
     }

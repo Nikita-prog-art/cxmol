@@ -1153,6 +1153,10 @@ namespace cx {
         return true;
     }
 
+    bool View::a11yIgnored() const noexcept {
+        return false;
+    }
+
     bool View::a11ySetValue(stl::StringView text) {
         (void)text;
 
