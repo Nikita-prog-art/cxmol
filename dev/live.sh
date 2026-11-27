@@ -263,7 +263,10 @@ linux_live() {
     esac
 
     # CPU of the live process across a 3 s quiet slice of its 6 s idle window.
+    # One second of settle first: llvmpipe/EGL may still be draining the warm
+    # frames when the ready line appears, and that tail is not idle work.
     # /proc/<pid>/stat is read from this shell, not self-reported by the app.
+    sleep 1
     hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
     is_uint "$hz" && [ "$hz" -gt 0 ] || fail "wayland: cannot read CLK_TCK (got '$hz')"
 
