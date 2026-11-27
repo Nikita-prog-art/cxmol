@@ -226,7 +226,7 @@ Rules that hold across backends:
 | Host | Notes |
 | --- | --- |
 | `HeadlessHost` | scriptable events, in-memory presents, counters; drives every UI test without a display |
-| `SDL3Host` | SDL3 window + `Sdl3GlSurface`; `SDL_VIDEODRIVER=offscreen` for headless GL; compiles out under `__has_include` |
+| `SDL3Host` | SDL3 window + `Sdl3GlSurface`; `SDL_VIDEODRIVER=offscreen` for headless GL; `HostConfig::gl` creates an `SDL_WINDOW_OPENGL` window (a real display refuses a GL context on a plain window); `pixelSize`/`videoDriver`/`readGlPixels`/`glSwapCount` for the live gate; compiles out under `__has_include` |
 | `Win32Host` | `WM_SIZE`/`WM_DPICHANGED`/`WM_PAINT`/`WM_IME_*`, DPI from `GetDpiForWindow`, idle via `MsgWaitForMultipleObjectsEx`, DIB `BitBlt` present, WGL 3.3 core, GDI `captureClientArea`/`writeBmp`, UIA provider hooks |
 | `EmbedHost` | platform-free: caller canvas, thread-safe event queue, damage present; the shape Qt/GTK adapters sit on |
 | `Qt6Embed` | `QWidget` without `Q_OBJECT`/signals; `QImage::Format_RGBA8888` matches `Canvas`, so present is a copy |
@@ -301,9 +301,10 @@ by building stdwin) and fails on the first red test.
 | native | `JOBS=8 ./dev/build.sh` | build + full suite, **354** tests, 0 ERR |
 | acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--bench4k`, `--gl-idle`; AT-SPI line |
 | windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **333** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
+| live | `./dev/live.sh` | one interactive session per platform on a real display: a visible Wayland SDL3 window through `GlRenderer` (frames, swaps, non-blank GL back buffer, BMP→PNG under `.tmp/`) plus idle CPU sampled from `/proc/<pid>/stat` (utime+stime, 3 s window; 0.33 % on WSLg/llvmpipe), and Win32+GL through WSL interop in the Console session (`--win32-idle --gl` counters, back-buffer `--win32-shot --gl` BMP→PNG); honestly SKIPs without a Wayland socket or interop |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
-| matrix | `./dev/matrix.sh` | all of the above in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2 |
+| matrix | `./dev/matrix.sh` | the build/accept/win/atspi/codegen gates in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2. The live gate stays separate: it needs a real display and a quiet CPU sample. |
 
 Budgets: CPU 1440p scroll p95 ≤ 4500 µs (p50 ≈ 2.5 ms); 4K p95 ≤ 16 600 µs
 per renderer, 25 000 µs for the software rasterizer (llvmpipe); CPU-vs-GL
@@ -375,6 +376,28 @@ Environment facts and failure modes worth knowing before touching this code:
   under parallel builds p95 drifts to 4.6–5.0 ms against a 4.5 ms gate.
 - **Vulkan on WSL:** the dozen driver only activates when the app is launched via
   `wsl.exe … \path\app.exe` from Windows, not directly from a Linux shell.
+- **A real display is not the offscreen driver.** SDL refuses
+  `SDL_GL_CreateContext` on a window created without `SDL_WINDOW_OPENGL`; the
+  offscreen driver accepts it, so every headless GL gate stayed green while an
+  interactive GL window could not exist. `HostConfig::gl` requests the flag at
+  construction time (it cannot be added later).
+- **Never link GTK4 (or Qt6) into app binaries.** SDL's Wayland backend loads
+  `libdecor-gtk`, which dlopens GTK3 for client-side decorations; a process that
+  already has GTK4 in `DT_NEEDED` deadlocks in GType registration before the
+  first window is mapped (`cannot register existing type 'GtkWidget'`, then a
+  futex). The toolkit libraries now link into `test` only (its `gtk4_ut` /
+  `qt6_ut` need them); `build.py` keeps just their cflags global.
+- **WSLg:** `DISPLAY=:0` is advertised without `/tmp/.X11-unix`, and SDL's X11
+  backend blocks in connect; pin `SDL_VIDEODRIVER=wayland`,
+  `XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir` (or `/run/user/<uid>` with the symlink)
+  and `WAYLAND_DISPLAY=wayland-0`. The app ignores SIGTERM — kill a hung gate
+  with `kill -9` (or `timeout -s KILL`).
+- **A visible window receives input.** WSLg forwards real pointer motion, so a
+  6 s idle sample can see `MouseMove` events and hover frames; `dev/live.sh`
+  treats a quiet window as "zero frames" and a moving pointer as input, and the
+  CPU verdict comes from `/proc/<pid>/stat`, not from frame counters.
+- **Windows gate lines end in CRLF** when the cross-built `.exe` writes to a WSL
+  pipe: strip `\r` before parsing `key=value` fields (`dev/live.sh` does).
 - **Worktrees:** create with `dev/wt.sh` (submodules come from the local gitdir,
   offline) and read files inside the worktree, never in the main checkout.
   Never commit `AGENTS.md`; scratch lives in `.tmp/`.
