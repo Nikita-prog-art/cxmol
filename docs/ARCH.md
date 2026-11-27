@@ -210,7 +210,8 @@ Rules that hold across backends:
   size stamp that pairs `shape()` with `rasterize()`.
 - `rasterize()` carries no style, so it uses the em size stamped by the last
   `shape()` (the pairing rule). The GL glyph atlas relies on it: it shapes each
-  code point at `style.size * contentScale` and rasterizes at that em, so a DPI
+  run at `style.size * contentScale` and rasterizes at that em, keyed by the
+  shaped glyph id (or the code point for a backend without a shaper), so a DPI
   change re-rasterizes the mask instead of magnifying a logical one (§9).
 - Ink follows the shape: `Glyph::glyph` carries the shaper's own glyph id (Pango's
   `PangoGlyph`, `IDWriteTextAnalyzer`'s glyph index) and `rasterize()` loads that
@@ -265,15 +266,23 @@ Rules that hold across backends:
 - **GPU** (`mol/gl`): no GL headers anywhere — `gl_api.h` declares its own types
   and resolves entry points through `getProcAddress`. One shader (SDF fills +
   rounded rects + textured text quads), one VBO/EBO, batches flushed on
-  texture/scissor change, R8 glyph atlas keyed by (text backend, code point,
-  style size × content scale), `setContentScale()` for DPI so the scene stays in
-  logical points while the viewport/scissor use physical pixels. A scale change
+  texture/scissor change, R8 glyph atlas keyed by (text backend, style size ×
+  content scale, shaped glyph id), `setContentScale()` for DPI so the scene stays
+  in logical points while the viewport/scissor use physical pixels. A scale change
   is a cache miss, so glyphs are rasterized at the physical em (`style.size *
   contentScale`) and their quads are placed on the physical pixel grid, not
-  magnified. A backend whose metrics do not grow with `TextStyle::size` (the
-  stub, by contract) keeps its logical mask and is magnified — re-shaping it
-  would not produce a larger glyph. `GlRenderer::atlasGlyphs()` and
-  `atlasGlyphWidth/Height()` expose the cache for the key tests.
+  magnified. A shaped glyph's cell is its advance plus a small overhang margin
+  (a joined or slanted outline can reach left of its origin, a ligature can
+  overhang its advance); a zero-advance combining mark, which has no advance to
+  bound it, gets a line-box-wide cell. Quads come from the run's `glyph.x` and
+  advance, so kerning, ligatures and RTL visual order place GL ink exactly where
+  the CPU places it. A backend that stamps no id (`stub`, `sdl_ttf`) keeps the
+  pre-B13 code point key and mask. A backend whose metrics do not grow with
+  `TextStyle::size` (the stub, by contract) keeps its logical mask and is
+  magnified — re-shaping it would not produce a larger glyph.
+  `GlRenderer::atlasGlyphs()`, `atlasGlyphWidth/Height()` (code point) and
+  `atlasShapedGlyphWidth/Height()` (shaped id) expose the cache for the key
+  tests.
 - `GlSurface` is what a host lends the renderer: `makeCurrent`, `width/height`,
   `framebuffer()` (0 = window), `present(Rect)`, `swap()`. Implementations:
   EGL surfaceless + FBO (tests), SDL3 window, Win32 windowed WGL.
@@ -396,8 +405,8 @@ stdwin) and fails on the first red test.
 
 | Gate | Command | Proves |
 | --- | --- | --- |
-| native | `JOBS=8 ./dev/build.sh` | build + full suite, **435** tests, 0 ERR |
-| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--bench4k`, `--gl-idle`; AT-SPI line |
+| native | `JOBS=8 ./dev/build.sh` | build + full suite, **448** tests, 0 ERR |
+| acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--text=pango --compare --script-scene [--scale]`, `--bench4k`, `--gl-idle`; AT-SPI line |
 | windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **406** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
 | live | `./dev/live.sh` | one interactive session per platform on a real display: a visible Wayland SDL3 window through `GlRenderer` (frames, swaps, non-blank GL back buffer, BMP→PNG under `.tmp/`) plus idle CPU sampled from `/proc/<pid>/stat` (1 s settle, then 3 s; 0.00 % on WSLg/llvmpipe), and Win32+GL through WSL interop in the Console session (`--win32-idle --gl` counters, back-buffer `--win32-shot --gl` BMP→PNG); honestly SKIPs without a Wayland socket or interop |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener, plus a raw libdbus `Cache.GetItems`/`AddAccessible`/`RemoveAccessible` probe before/after a todo row add and delete |

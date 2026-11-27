@@ -2379,7 +2379,55 @@ namespace {
     };
 #endif
 
-    int runCompare(cx::f32 scale) {
+    // B13: a shaped-run comparison scene. Two code points collapse into one
+    // ligature glyph, Arabic joins inside a word and Arabic/Hebrew are RTL, so
+    // the CPU paints the shaped outlines and the GL atlas has to follow the
+    // same glyph ids instead of the code points. Coordinates are logical
+    // points: the scaled CPU list and the renderer's content scale both work
+    // from here. The panel is a plain white background with dark text so the
+    // pixel comparison does not depend on the theme.
+    void paintScriptCompareScene(cx::DrawList& list, cx::TextBackend& backend) {
+        list.rect(cx::Rect{0.0f, 0.0f, 800.0f, 600.0f}, cx::rgb(255, 255, 255));
+
+        cx::f32 line = backend.metrics(cx::defaultTextStyle()).lineHeight;
+
+        if (!(line >= 16.0f)) {
+            line = 20.0f;
+        }
+
+        const cx::f32 step = line + 4.0f;
+        // UTF-8: Latin ligatures, Arabic salaam / lam-alef / vocalized, mixed
+        // bidi and Hebrew — all of them in DejaVu Sans coverage.
+        const u8* samples[] = {
+            u8"fi fl ffi office",
+            u8"\u0633\u0644\u0627\u0645",
+            u8"\u0644\u0627",
+            u8"\u0633\u064E\u0644\u0627\u0645",
+            u8"abc \u0633\u0644\u0627\u0645 xyz",
+            u8"\u05E9\u05DC\u05D5\u05DD",
+        };
+        constexpr u32 sampleCount = sizeof(samples) / sizeof(samples[0]);
+
+        // Every sample repeated down the canvas: the comparison mean over a
+        // mostly white panel hides edge differences, and a shaped-vs-isolated
+        // atlas differs only inside the ink. Enough rows make the joins move the
+        // mean, while staying under the text-AA noise budget the 3 % edge gate
+        // allows (that noise is identical for both atlases).
+        u32 row = 0u;
+
+        for (cx::f32 y = 32.0f; y < 400.0f; y += step, ++row) {
+            const u8* sample = samples[row % sampleCount];
+            size_t length = 0;
+
+            while (sample[length] != u8'\0') {
+                ++length;
+            }
+
+            list.text(cx::Point{24.0f, y}, stl::StringView{sample, length}, cx::rgb(16, 16, 16));
+        }
+    }
+
+    int runCompare(cx::f32 scale, bool scriptScene) {
 #if CX_TODO_GL
         // Offscreen video: headless pixel comparison must not touch a desktop.
         cx::sdl3glPreferOffscreen();
@@ -2408,9 +2456,15 @@ namespace {
         cx::DrawList& list = harness.lastFrame();
         harness.viewRoot().invalidate();
         list.clear();
-        harness.viewRoot().paint(list);
 
         cx::TextBackend& backend = cx::bricksTextBackend();
+
+        if (scriptScene) {
+            paintScriptCompareScene(list, backend);
+        } else {
+            harness.viewRoot().paint(list);
+        }
+
         if (scale != 1.0f && !cx::gl::scalesWithStyleSize(backend, scale)) {
             fprintf(
                 stderr,
@@ -2478,7 +2532,7 @@ namespace {
         const double mean = sum / (static_cast<double>(pixelsCount) * 4.0);
         const double fraction = static_cast<double>(differing) / static_cast<double>(pixelsCount);
         printf(
-            "todo compare ok renderer=cpu,%s canvas=%dx%d scale=%.2f pixels=%zu mean_abs_diff=%.3f diff_fraction=%.4f gl=%s\n",
+            "todo compare ok renderer=cpu,%s canvas=%dx%d scale=%.2f pixels=%zu mean_abs_diff=%.3f diff_fraction=%.4f gl=%s atlas_glyphs=%u atlas_size=%u scene=%s\n",
             todo_gl::rendererName(),
             pixelWidth,
             pixelHeight,
@@ -2486,7 +2540,10 @@ namespace {
             pixelsCount,
             mean,
             fraction,
-            target.surface.versionString()
+            target.surface.versionString(),
+            target.renderer.atlasGlyphs(),
+            target.renderer.atlasSize(),
+            scriptScene ? "script" : "ui"
         );
 
         // The CPU rasterizer antialiases with exact area coverage, the GPU with a
@@ -3757,6 +3814,9 @@ int main(int argc, char** argv) {
     bool bench4k = false;
     bool compare = false;
     cx::f32 compareScale = 1.0f;
+    // B13: the comparison scene is the shaped-run sample panel instead of the
+    // todo tree; it implies --compare.
+    bool scriptScene = false;
     bool glIdle = false;
     bool gl = false;
     bool a11y = false;
@@ -3861,6 +3921,11 @@ int main(int argc, char** argv) {
             liveIdle = true;
             continue;
         }
+        if (arg == u8"--script-scene") {
+            scriptScene = true;
+            compare = true;
+            continue;
+        }
         if (arg.startsWith(u8"--live-shot=")) {
             // --live-shot= is 12 bytes; the rest is the BMP path.
             liveShotPath = arg.suffix(arg.length() - 12u);
@@ -3876,7 +3941,7 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --scale=<1..4>, --gl-idle, --gl, --live-idle, --live-shot=<path>, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --script-scene, --scale=<1..4>, --gl-idle, --gl, --live-idle, --live-shot=<path>, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>)\n");
         return 2;
     }
 
@@ -4005,7 +4070,7 @@ int main(int argc, char** argv) {
     }
 
     if (compare) {
-        return runCompare(compareScale);
+        return runCompare(compareScale, scriptScene);
     }
 
     if (bench || bench4k) {
