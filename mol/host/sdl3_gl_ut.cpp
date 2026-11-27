@@ -48,6 +48,14 @@ STD_TEST_SUITE(HostSdl3Gl) {
 
         STD_INSIST(cx::gl::api().GetError() == cx::gl::NoError);
         STD_INSIST(host.enableGl());
+
+        // The live gate's counters and readback geometry: one swap must be
+        // counted, the physical client area must be non-empty, and the video
+        // driver answer must be stable (offscreen in this test).
+        STD_INSIST(host.glSwapCount() >= 1ull);
+        STD_INSIST(host.pixelSize().w > 0.0f);
+        STD_INSIST(host.pixelSize().h > 0.0f);
+        STD_INSIST(!host.videoDriver().empty());
     }
 }
 #endif

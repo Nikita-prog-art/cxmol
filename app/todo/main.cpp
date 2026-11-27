@@ -27,6 +27,13 @@
 //                       client area as a BMP to the Windows path <path>
 //                       (Windows target only); --gl renders through WGL and
 //                       reads the GL back buffer before SwapBuffers;
+//   ./todo --live-idle  Linux/WSLg only: a real, visible SDL3 window (never the
+//                       offscreen driver) renders the todo scene through
+//                       GlRenderer, swaps real frames, reads the GL back buffer
+//                       back, writes a BMP with --live-shot=<path>, then idles
+//                       for 6 s and reports zero idle frames/actions/allocations/
+//                       swaps. dev/live.sh samples /proc/<pid>/stat across that
+//                       window and prints the CPU percentage;
 //   ./todo --atspi      serve the arranged scene on the accessibility bus and
 //                       then verify it with a real libatspi client (needs a
 //                       session bus; dev/atspi.sh runs it under dbus-run-session).
@@ -111,6 +118,84 @@ namespace {
     bool containsText(const stl::Buffer& dump, stl::StringView text) {
         return stl::StringView(dump).search(text) != nullptr;
     }
+
+#if !defined(_WIN32)
+    void putLittleU16(u8* out, u16 value) noexcept {
+        out[0] = static_cast<u8>(value & 0xffu);
+        out[1] = static_cast<u8>((value >> 8) & 0xffu);
+    }
+
+    void putLittleU32(u8* out, u32 value) noexcept {
+        out[0] = static_cast<u8>(value & 0xffu);
+        out[1] = static_cast<u8>((value >> 8) & 0xffu);
+        out[2] = static_cast<u8>((value >> 16) & 0xffu);
+        out[3] = static_cast<u8>((value >> 24) & 0xffu);
+    }
+
+    // The capture artifact for --live-idle: the same self-contained 24-bit
+    // bottom-up BI_RGB BMP as Win32Host::writeBmp, over POSIX file I/O. Alpha is
+    // dropped; a partial file is removed. A gate helper, not the frame path.
+    bool writeBmpFile(stl::StringView path, cx::Canvas const& canvas) noexcept {
+        if (path.empty() || canvas.empty()) {
+            return false;
+        }
+
+        stl::Buffer name(path);
+        FILE* file = fopen(reinterpret_cast<char const*>(name.cStr()), "wb");
+
+        if (file == nullptr) {
+            return false;
+        }
+
+        const i32 width = canvas.width;
+        const i32 height = canvas.height;
+        const u32 unaligned = static_cast<u32>(width) * 3u;
+        const u32 stride = (unaligned + 3u) & ~3u;
+        const u32 imageBytes = stride * static_cast<u32>(height);
+        u8 header[54] = {};
+
+        header[0] = static_cast<u8>('B');
+        header[1] = static_cast<u8>('M');
+        putLittleU32(header + 2, 54u + imageBytes);
+        putLittleU32(header + 10, 54u);
+        putLittleU32(header + 14, 40u);
+        putLittleU32(header + 18, static_cast<u32>(width));
+        putLittleU32(header + 22, static_cast<u32>(height));  // positive: bottom-up
+        putLittleU16(header + 26, 1u);
+        putLittleU16(header + 28, 24u);
+        putLittleU32(header + 34, imageBytes);
+        putLittleU32(header + 38, 2835u);  // 72 dpi
+        putLittleU32(header + 42, 2835u);
+
+        bool ok = fwrite(header, 1, sizeof(header), file) == sizeof(header);
+        stl::Buffer row;
+
+        row.zero(stride);
+
+        for (i32 y = height - 1; ok && y >= 0; --y) {
+            u8* out = static_cast<u8*>(row.mutData());
+            const u8* src = canvas.row(y);
+
+            for (i32 x = 0; x < width; ++x) {
+                out[static_cast<size_t>(x) * 3u + 0u] = src[2];
+                out[static_cast<size_t>(x) * 3u + 1u] = src[1];
+                out[static_cast<size_t>(x) * 3u + 2u] = src[0];
+                src += 4;
+            }
+
+            ok = fwrite(out, 1, stride, file) == stride;
+        }
+
+        if (fclose(file) != 0) {
+            ok = false;
+        }
+        if (!ok) {
+            remove(reinterpret_cast<char const*>(name.cStr()));
+        }
+
+        return ok;
+    }
+#endif
 
     // Same idle preconditions as app/counter: a vacuously idle host (work
     // already latched) would measure that work, not the idle path.
@@ -1519,6 +1604,256 @@ namespace {
 #endif
     }
 
+#if !defined(_WIN32)
+    // B15: one interactive session on a real display. Unlike --gl-idle this
+    // never selects the offscreen SDL driver: the window is created visible and
+    // OpenGL-capable (HostConfig::gl), frames go through GlRenderer and are
+    // presented with real swap() calls, and the last frame is read back from the
+    // GL back buffer before its swap, so the BMP is the frame the compositor
+    // was handed. The idle window then blocks in SDL_WaitEventTimeout, exactly
+    // like the interactive loop. dev/live.sh samples /proc/<pid>/stat across the
+    // idle window and owns the CPU verdict; this function prints the frame,
+    // swap and idle counters and the capture extent.
+    int runLiveIdle(stl::StringView bmpPath) {
+#if CX_TODO_GL
+        cx::SDL3Host host(cx::HostConfig{u8"cxmol-live", cx::Size{960.0f, 600.0f}, 1.0f, true});
+
+        if (!host.available()) {
+            fprintf(stderr, "todo: --live-idle needs a real SDL3 display (no window was created)\n");
+            return 2;
+        }
+
+        const stl::StringView driver = host.videoDriver();
+
+        if (driver.empty() || driver == u8"offscreen") {
+            fprintf(stderr, "todo: --live-idle refuses the '%s' video driver (it is not a real display)\n", driver.empty() ? "none" : reinterpret_cast<char const*>(driver.data()));
+            return 2;
+        }
+
+        // Explicit, like Win32Host::show(): the window must be on screen, not
+        // only created, for the swap counts below to mean anything.
+        host.show();
+
+        if (!host.enableGl() || host.glSurface() == nullptr) {
+            fprintf(stderr, "todo: --live-idle could not create a window GL context (driver=%.*s)\n", static_cast<int>(driver.length()), reinterpret_cast<char const*>(driver.data()));
+            return 2;
+        }
+
+        cx::gl::GlRenderer renderer;
+
+        if (!renderer.init(*host.glSurface())) {
+            fprintf(stderr, "todo: --live-idle could not initialise the GL renderer\n");
+            return 2;
+        }
+
+        renderer.setTextBackend(&cx::bricksTextBackend());
+
+        const cx::Size logical = host.size();
+
+        renderer.resize(static_cast<i32>(logical.w + 0.5f), static_cast<i32>(logical.h + 0.5f));
+        renderer.setContentScale(host.dpiScale());
+
+        TodoScene scene;
+
+        for (u32 i = 0; i < 8u; ++i) {
+            u8 text[24];
+            const int length = snprintf(reinterpret_cast<char*>(text), sizeof(text), "live item %u", static_cast<unsigned>(i));
+
+            scene.model().add(cx::StringView(text, static_cast<size_t>(length)));
+        }
+        scene.model().toggle(1u);
+        scene.arrange(logical);
+
+        cx::ViewRoot& root = scene.viewRoot();
+        cx::DrawList list;
+        stl::Buffer rgba;
+        u64 frames = 0;
+        u64 presentedRects = 0;
+        bool readBack = false;
+
+        constexpr u32 warmFrames = 4u;
+
+        for (u32 i = 0; i < warmFrames; ++i) {
+            scene.arrange(logical);
+            root.invalidate();
+            list.clear();
+            if (!root.paint(list)) {
+                break;
+            }
+
+            cx::Damage taken{};
+
+            root.takeDamage(taken);
+            presentedRects += static_cast<u64>(taken.count());
+            renderer.draw(list, taken.rects(), taken.count());
+
+            // The back buffer holds this frame only until swap(): read it here
+            // so the capture is exactly what the compositor is handed.
+            if (i + 1u == warmFrames) {
+                readBack = host.readGlPixels(rgba);
+            }
+
+            host.glSurface()->swap();
+            ++frames;
+        }
+
+        const u64 swaps = host.glSwapCount();
+        const cx::Size pixelSize = host.pixelSize();
+        const i32 width = pixelSize.w > 0.0f ? static_cast<i32>(pixelSize.w + 0.5f) : 0;
+        const i32 height = pixelSize.h > 0.0f ? static_cast<i32>(pixelSize.h + 0.5f) : 0;
+
+        if (frames == 0u || swaps != frames) {
+            fprintf(stderr, "todo: --live-idle presented no frame (frames=%llu swaps=%llu)\n", static_cast<unsigned long long>(frames), static_cast<unsigned long long>(swaps));
+            return 1;
+        }
+        if (!readBack || width <= 0 || height <= 0) {
+            fprintf(stderr, "todo: --live-idle could not read the GL back buffer\n");
+            return 1;
+        }
+
+        const cx::Canvas canvas{width, height, width * 4, static_cast<u8*>(rgba.mutData())};
+        const u8* first = canvas.row(0);
+        u64 nonblank = 0;
+
+        for (i32 y = 0; y < canvas.height; ++y) {
+            const u8* row = canvas.row(y);
+
+            for (i32 x = 0; x < canvas.width; ++x) {
+                const u8* pixel = row + static_cast<size_t>(x) * 4u;
+
+                if (pixel[0] != first[0] || pixel[1] != first[1] || pixel[2] != first[2]) {
+                    ++nonblank;
+                }
+            }
+        }
+
+        if (nonblank == 0u) {
+            fprintf(stderr, "todo: --live-idle read a uniform GL frame\n");
+            return 1;
+        }
+
+        if (!bmpPath.empty() && !writeBmpFile(bmpPath, canvas)) {
+            fprintf(stderr, "todo: --live-idle could not write the BMP to %.*s\n", static_cast<int>(bmpPath.length()), reinterpret_cast<char const*>(bmpPath.data()));
+            return 1;
+        }
+
+        char const* glVersion = "?";
+
+#if CX_SDL_GL_COMPILED_IN
+        if (auto* surface = static_cast<cx::Sdl3GlSurface*>(host.glSurface()); surface != nullptr) {
+            glVersion = surface->versionString();
+        }
+#endif
+
+        printf(
+            "todo live-ready platform=%.*s window=cxmol-live size=%dx%d pixels=%dx%d frames=%llu swaps=%llu presented_rects=%llu nonblank=%llu bmp=%.*s renderer=%s gl=%s\n",
+            static_cast<int>(driver.length()),
+            reinterpret_cast<char const*>(driver.data()),
+            static_cast<int>(logical.w + 0.5f),
+            static_cast<int>(logical.h + 0.5f),
+            width,
+            height,
+            static_cast<unsigned long long>(frames),
+            static_cast<unsigned long long>(swaps),
+            static_cast<unsigned long long>(presentedRects),
+            static_cast<unsigned long long>(nonblank),
+            static_cast<int>(bmpPath.length()),
+            reinterpret_cast<char const*>(bmpPath.data()),
+            todo_gl::rendererName(),
+            glVersion
+        );
+        fflush(stdout);
+
+        if (!idlePreconditionsHold(root)) {
+            fprintf(stderr, "todo: --live-idle warm-up left the tree unsettled\n");
+            return 1;
+        }
+
+        constexpr u64 liveIdleMicros = 6000000u;
+
+        const i64 heapBase = static_cast<i64>(heapInUse());
+        const u64 poolBase = scene.model().memPool().allocations();
+        const u64 frameBase = root.frame().frames();
+        const u64 actionBase = root.frame().actionsRun();
+        const u64 swapBase = host.glSwapCount();
+        u64 idleEvents = 0;
+        const u64 idleStart = cx::nowUs();
+
+        for (;;) {
+            const u64 elapsed = cx::nowUs() - idleStart;
+
+            if (elapsed >= liveIdleMicros) {
+                break;
+            }
+
+            // One blocking wait for the rest of the window, like the interactive
+            // loop's Host::wait(nextDeadline()): a quiet window wakes once at the
+            // end instead of every 100 ms, so the /proc sample can only see the
+            // idle path, not a polling loop of our own.
+            const bool eventReady = host.wait(idleStart + liveIdleMicros);
+            cx::Event event;
+
+            while (host.poll(event)) {
+                if (event.type == cx::EventType::Quit) {
+                    continue;
+                }
+                ++idleEvents;
+                root.handle(event);
+            }
+
+            if (root.frameNeeded()) {
+                scene.arrange(logical);
+                list.clear();
+                if (root.paint(list)) {
+                    cx::Damage taken{};
+
+                    root.takeDamage(taken);
+                    renderer.draw(list, taken.rects(), taken.count());
+                    host.glSurface()->swap();
+                } else {
+                    root.frame().run();
+                }
+            }
+
+            if (!eventReady) {
+                break;
+            }
+        }
+
+        const u64 idleMicros = cx::nowUs() - idleStart;
+        const u64 idleFrames = root.frame().frames() - frameBase;
+        const u64 idleActions = root.frame().actionsRun() - actionBase;
+        const u64 idlePoolAllocDelta = scene.model().memPool().allocations() - poolBase;
+        const i64 idleHeapDelta = static_cast<i64>(heapInUse()) - heapBase;
+        const u64 idleSwaps = host.glSwapCount() - swapBase;
+        // A real desktop may deliver pointer motion over the window during the
+        // sample; that is input, so a hover frame is expected. With no input at
+        // all the window must do nothing. Pool allocations are the allocator
+        // gate everywhere; the heap delta is reported (SDL may lazily allocate
+        // its event machinery once) but never asserted.
+        const bool quiet = idleEvents == 0u;
+        const bool ok = idlePoolAllocDelta == 0u && idleSwaps <= idleFrames && (!quiet || (idleFrames == 0u && idleSwaps == 0u));
+
+        printf(
+            "todo live-idle ok idle_ms=%llu idle_frames=%llu idle_actions=%llu idle_events=%llu idle_pool_alloc_delta=%llu idle_heap_delta=%lld idle_swaps=%llu\n",
+            static_cast<unsigned long long>(idleMicros / 1000u),
+            static_cast<unsigned long long>(idleFrames),
+            static_cast<unsigned long long>(idleActions),
+            static_cast<unsigned long long>(idleEvents),
+            static_cast<unsigned long long>(idlePoolAllocDelta),
+            static_cast<long long>(idleHeapDelta),
+            static_cast<unsigned long long>(idleSwaps)
+        );
+
+        return ok ? 0 : 1;
+#else
+        (void)bmpPath;
+        fprintf(stderr, "todo: --live-idle needs a GL build\n");
+        return 2;
+#endif
+    }
+#endif
+
 #if defined(_WIN32)
     // ---- Windows interactive-host gates -----------------------------------
 
@@ -1830,13 +2165,15 @@ namespace {
         }
 
         printf(
-            "todo win32-idle ok frames=%llu idle_frames=%llu idle_actions=%llu click_frames=%llu..%llu idle_pool_alloc_delta=%llu renderer=%s\n",
+            "todo win32-idle ok frames=%llu idle_frames=%llu idle_actions=%llu click_frames=%llu..%llu idle_pool_alloc_delta=%llu presents=%llu swaps=%llu renderer=%s\n",
             static_cast<unsigned long long>(frames),
             static_cast<unsigned long long>(idleFrames),
             static_cast<unsigned long long>(idleActions),
             static_cast<unsigned long long>(clickLow),
             static_cast<unsigned long long>(clickHigh),
             static_cast<unsigned long long>(idlePoolAllocDelta),
+            static_cast<unsigned long long>(host.presentCount()),
+            static_cast<unsigned long long>(host.glSwapCount()),
             glReady ? "win32+gl" : "win32"
         );
 
@@ -2152,6 +2489,12 @@ namespace {
 
             renderer.draw(drawList);
 
+            // B15: put the rendered frame on the desktop for the capture, the
+            // same non-activating show the CPU path uses just below. The back
+            // buffer is read before SwapBuffers either way, and no focus is
+            // stolen, so the hidden-gate determinism rule still holds.
+            host.showNoActivate();
+
             stl::Buffer rgba;
 
             if (!host.readGlPixels(rgba)) {
@@ -2194,17 +2537,20 @@ namespace {
                 return 1;
             }
 
+            // The frame was read from the back buffer; swap only now, then
+            // report the counters the window actually produced.
+            host.glSurface()->swap();
+
             printf(
-                "todo win32-shot ok path=%.*s width=%d height=%d nonblank=%llu capture=backbuffer renderer=win32+gl\n",
+                "todo win32-shot ok path=%.*s width=%d height=%d nonblank=%llu presents=%llu swaps=%llu capture=backbuffer renderer=win32+gl\n",
                 static_cast<int>(path.length()),
                 reinterpret_cast<char const*>(path.data()),
                 width,
                 height,
-                static_cast<unsigned long long>(nonblank)
+                static_cast<unsigned long long>(nonblank),
+                static_cast<unsigned long long>(host.presentCount()),
+                static_cast<unsigned long long>(host.glSwapCount())
             );
-
-            // The frame was read from the back buffer, so swap only now.
-            host.glSurface()->swap();
 
             return 0;
         }
@@ -2397,6 +2743,8 @@ int main(int argc, char** argv) {
     bool win32Shot = false;
     bool uiaProvider = false;
     stl::StringView win32ShotPath;
+    bool liveIdle = false;
+    stl::StringView liveShotPath;
     bool atspiMode = false;
     bool haveTextOption = false;
     stl::StringView textOption;
@@ -2488,6 +2836,15 @@ int main(int argc, char** argv) {
             win32ShotPath = arg.suffix(arg.length() - 13u);
             continue;
         }
+        if (arg == u8"--live-idle") {
+            liveIdle = true;
+            continue;
+        }
+        if (arg.startsWith(u8"--live-shot=")) {
+            // --live-shot= is 12 bytes; the rest is the BMP path.
+            liveShotPath = arg.suffix(arg.length() - 12u);
+            continue;
+        }
         if (arg == u8"--atspi") {
             atspiMode = true;
             continue;
@@ -2498,7 +2855,7 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --scale=<1..4>, --gl-idle, --gl, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>)\n");
+        fprintf(stderr, "todo: unknown argument (supported: --headless, --inspector, --theme=light|dark, --text=ttf|pango|dwrite|stub, --bench, --bench4k, --compare, --scale=<1..4>, --gl-idle, --gl, --live-idle, --live-shot=<path>, --a11y, --atspi, --win32-idle, --uia-provider, --win32-shot=<path>)\n");
         return 2;
     }
 
@@ -2507,6 +2864,11 @@ int main(int argc, char** argv) {
     // instead of silently ignoring it.
     if (compareScale != 1.0f && !compare) {
         fprintf(stderr, "todo: --scale only applies to --compare\n");
+        return 2;
+    }
+
+    if (!liveShotPath.empty() && !liveIdle) {
+        fprintf(stderr, "todo: --live-shot needs --live-idle\n");
         return 2;
     }
 
@@ -2578,6 +2940,15 @@ int main(int argc, char** argv) {
         return runA11y();
     }
 
+    if (liveIdle) {
+#if defined(_WIN32)
+        fprintf(stderr, "todo: --live-idle needs a non-Windows SDL3 host; use --win32-idle/--win32-shot on Windows\n");
+        return 2;
+#else
+        return runLiveIdle(liveShotPath);
+#endif
+    }
+
 #if defined(_WIN32)
     if (uiaProvider) {
         return runUiaProvider();
@@ -2624,7 +2995,7 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
         // On Windows the interactive window is the native Win32 host; SDL3 is
         // not part of the cross build.
-        cx::Win32Host host(cx::HostConfig{u8"cxmol todo", todoDefaultWindow, 1.0f});
+        cx::Win32Host host(cx::HostConfig{u8"cxmol todo", todoDefaultWindow, 1.0f, gl});
 
         if (host.available()) {
             host.show();
@@ -2632,9 +3003,12 @@ int main(int argc, char** argv) {
         }
 #else
         if (cx::sdl3Compiled) {
-            cx::SDL3Host host(cx::HostConfig{u8"cxmol todo", todoDefaultWindow, 1.0f});
+            // gl: a real display only lets an SDL_WINDOW_OPENGL window take a
+            // GL context; the offscreen driver used to mask that.
+            cx::SDL3Host host(cx::HostConfig{u8"cxmol todo", todoDefaultWindow, 1.0f, gl});
 
             if (host.available()) {
+                host.show();
                 return runInteractive(host, gl);
             }
         }
