@@ -277,6 +277,27 @@ what the gate proves — the historical detail lives in the commit.
   software driver that does not name itself (e.g. "Microsoft Basic Render
   Driver") is gated at 16 600.
 
+- **B21 — State sources and coordinates**
+  `Disabled` moved from `Button` to `View`, so `a11yEnabled() == !Disabled()` is
+  the one state source: `canFocus()` and `scrollable()` consult it and
+  `setDisabled(true)` blurs, which makes Tab, clicks, `focus()` and the wheel skip
+  any disabled node. `String` gives it meaning (no typing/IME/accessible write,
+  no Tab stop, arrow cursor, muted paint, no caret), `List`/`Scroll` stop being
+  wheel targets and drop the scroll indicator while keeping rows and offset.
+  AT-SPI now refuses `Action.DoAction` on a disabled button (it used to reply
+  true and silently drop the queued activation) and `EditableText.SetTextContents`,
+  and `Application.GetApplicationBusAddress` returns the named empty constant
+  `cx::atspiApplicationBusAddress` pinned by a test. Coordinates are pinned to
+  paint: a paint probe records `bounds()` inside the production `ViewRoot::paint`
+  and `paintTree()`, and those equal the display-list rect and the snapshot bounds
+  with root origin 0,0 (client area); Win32 UIA adds `ClientToScreen` on its side.
+  Gate: 6 new tests, red before (a "Button-only" patch gives 4 ERR plus a failing
+  `atspi.sh`); live AT-SPI checks a disabled entry's `StateChanged/enabled=0`,
+  refused edit and refused action; `win.sh` checks `IsEnabled=false`,
+  `IsKeyboardFocusable=false`, a refused `ValuePattern.SetValue` and the restore.
+  Not covered: a disabled list does not propagate to its rows, keyboard scrolling
+  does not exist yet, and a disabled list is only unit/snapshot-tested, not live.
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -357,13 +378,6 @@ return false, and UIA has no range provider: only a whole value can be written.
 A screen reader can read and replace text, but not navigate inside it. Acceptance:
 insert/delete at a caret offset reach `String` in one frame and emit
 `TextChanged` spans.
-
-**B21 — State sources and coordinates**
-`enabled` has one source (`Button::Disabled()`); other bricks have no disabled
-property. Screen and window coordinates are identical because there is no
-decorated top-level window above the page. `GetApplicationBusAddress` returns `""`
-on purpose — returning a bus address makes libatspi openP connection the
-daemon drops. If a peer-to-peer bus is ever added, that is the switch.
 
 **B26 — Property-test coverage**
 Layout has randomized seed-stable property tests; damage merging, the a11y event
