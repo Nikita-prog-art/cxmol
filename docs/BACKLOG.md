@@ -211,6 +211,24 @@ what the gate proves — the historical detail lives in the commit.
   off a `GdkEvent` cannot be driven from a test — the `dispatch*` entry points are
   covered and the field reads are compile-checked only (recorded in §15).
 
+- **B10 — Pango glyph raster cache**
+  `rasterize()` no longer reloads every glyph: A8 rasters are cached by (face
+  identity, 26.6 size, glyph id | codepoint, with `byCodepoint` in the key so an
+  id and a codepoint never collide). Capacity is fixed — 256 entries in a
+  256 KiB arena of 1 KiB cells (first fit, backward-shift deletion, no
+  tombstones), strict LRU, eviction frees cells in place, no allocation on a hit,
+  and the cold and warm paths share one `blendMask()` so byte equality holds by
+  construction. `GlyphCacheStats`/`clearGlyphCache()` expose it. Gate: warm draws
+  make `rasterLoads == 0`; 320 ids keep `entries <= 256` and `bytes <= 262144`
+  with `evictions >= 64`; the whole shape corpus × {16, 24} px is byte-identical
+  cold, warm and after a clear; a 640×320 DrawList frame is identical cold vs
+  warm with `allocations == 0`; 5 new tests, red before (4 of 5). Numbers: pango
+  1440p p95 2072/2267 → 1141/1104/1233 µs (accept 1205, gate 4500), 4K cpu p95
+  3784 → 2354/2504 µs; the 57-glyph microbench goes 123 µs cold → 3–5 µs warm
+  with 0 FT loads on 400 warm draws. Not covered: dwrite (Pango is Linux-only),
+  rasters bigger than the whole arena and non-GRAY FreeType modes bypass the
+  cache, and RSS is bounded by fixed arrays rather than measured.
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -274,12 +292,6 @@ shaping by up to one advance.
 `breakLines` is greedy on ASCII spaces plus code-point split for over-long words;
 a split can start a line with a combining mark. Add break opportunities per
 UAX#14 and keep a base with its marks when splitting.
-
-**B10 — Pango glyph raster cache**
-Shaping is cached; `FT_Load_Char` per glyph per draw is not. Only worth doing if
-a future frame rasterizes much more text — the SDL_ttf `GlyphAtlas` is the model.
-
-### Rendering
 
 **B11 — Vulkan renderer**
 A third renderer behind the same `GlSurface`-style seam (an explicit
