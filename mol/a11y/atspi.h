@@ -112,6 +112,16 @@ namespace cx {
     // SHOWING/VISIBLE so a reader can announce the disabled control.
     AtspiState atspiStateOf(A11yRole role, bool focused, bool enabled = true) noexcept;
 
+    // The reply of org.a11y.atspi.Application.GetApplicationBusAddress.
+    // Deliberately empty: a non-empty address makes libatspi open it as a
+    // peer-to-peer connection, that connection never sends Hello, and the
+    // accessibility daemon drops its calls (sender=:not.active.yet). With no
+    // address the client stays on the accessibility bus it already found, which
+    // is the only bus this provider serves. Adding a real peer-to-peer bus would
+    // be the switch that changes this; until then an app must not advertise one.
+    // See docs/BACKLOG.md B21 and AtspiProvider's Application dispatch.
+    inline constexpr char const* atspiApplicationBusAddress = "";
+
 
 #if defined(CX_WITH_ATSPI)
     // D-Bus AT-SPI2 provider for one application instance.
