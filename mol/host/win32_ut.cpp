@@ -833,12 +833,13 @@ namespace {
         return false;
     }
 
-    // One COM object implementing the three UIA event handler interfaces the
+    // One COM object implementing the four UIA event handler interfaces the
     // gate subscribes to. Counters are atomic because UIA may call back on a
     // worker thread.
     struct UiaEventRecorder final: public IUIAutomationFocusChangedEventHandler
         , public IUIAutomationPropertyChangedEventHandler
-        , public IUIAutomationStructureChangedEventHandler {
+        , public IUIAutomationStructureChangedEventHandler
+        , public IUIAutomationEventHandler {
         volatile LONG refs = 1;
         volatile LONG focusEvents = 0;
         volatile LONG propertyEvents = 0;
@@ -847,7 +848,9 @@ namespace {
         volatile LONG valueEvents = 0;
         volatile LONG enabledEvents = 0;
         volatile LONG focusPropertyEvents = 0;
+        volatile LONG textEvents = 0;
         volatile LONG lastStructureType = -1;
+        volatile LONG lastStructureRuntimeIdLength = -1;
 
         HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
             if (out == nullptr) {
@@ -862,6 +865,8 @@ namespace {
                 *out = static_cast<IUIAutomationPropertyChangedEventHandler*>(this);
             } else if (IsEqualIID(iid, IID_IUIAutomationStructureChangedEventHandler)) {
                 *out = static_cast<IUIAutomationStructureChangedEventHandler*>(this);
+            } else if (IsEqualIID(iid, IID_IUIAutomationEventHandler)) {
+                *out = static_cast<IUIAutomationEventHandler*>(this);
             } else {
                 return E_NOINTERFACE;
             }
@@ -912,9 +917,33 @@ namespace {
 
         HRESULT STDMETHODCALLTYPE HandleStructureChangedEvent(IUIAutomationElement* sender, StructureChangeType changeType, SAFEARRAY* runtimeId) override {
             (void)sender;
-            (void)runtimeId;
+            LONG length = 0;
+
+            if (runtimeId != nullptr) {
+                LONG lower = 0;
+                LONG upper = -1;
+
+                if (SafeArrayGetLBound(runtimeId, 1, &lower) == S_OK && SafeArrayGetUBound(runtimeId, 1, &upper) == S_OK && upper >= lower) {
+                    length = upper - lower + 1;
+                }
+            }
+
+            InterlockedExchange(&lastStructureRuntimeIdLength, length);
             InterlockedIncrement(&structureEvents);
             InterlockedExchange(&lastStructureType, static_cast<LONG>(changeType));
+
+            return S_OK;
+        }
+
+        // UIA_Text_TextChangedEventId arrives on the generic automation-event
+        // route: the provider raises it with UiaRaiseAutomationEvent because
+        // text events have no dedicated handler interface (B22).
+        HRESULT STDMETHODCALLTYPE HandleAutomationEvent(IUIAutomationElement* sender, EVENTID eventId) override {
+            (void)sender;
+
+            if (eventId == UIA_Text_TextChangedEventId) {
+                InterlockedIncrement(&textEvents);
+            }
 
             return S_OK;
         }
@@ -1508,6 +1537,11 @@ STD_TEST_SUITE(HostWin32Uia) {
 
         registered = registered && automation->AddPropertyChangedEventHandler(root, TreeScope_Subtree, nullptr, recorder, watched) == S_OK;
         registered = registered && automation->AddStructureChangedEventHandler(root, TreeScope_Subtree, nullptr, recorder) == S_OK;
+        // B22: the provider raises UIA_Text_TextChangedEventId for a text-field
+        // value edit; text events have no dedicated handler interface and arrive
+        // on the generic automation-event route (UiaRaiseAutomationEvent), so
+        // this subscription is the only way to see them.
+        registered = registered && automation->AddAutomationEventHandler(UIA_Text_TextChangedEventId, root, TreeScope_Subtree, nullptr, recorder) == S_OK;
         SafeArrayDestroy(watched);
 
         if (!registered) {
@@ -1564,6 +1598,9 @@ STD_TEST_SUITE(HostWin32Uia) {
 
         STD_INSIST(valuePattern->get_CurrentIsReadOnly(&readOnly) == S_OK);
         STD_INSIST(readOnly == FALSE);
+        // No value changed yet, so the text channel must still be silent; the
+        // deltas below prove the write, not an earlier scripted change.
+        const LONG textBefore = recorder->textEvents;
         BSTR hello = SysAllocString(L"hello");
 
         STD_INSIST(hello != nullptr);
@@ -1594,6 +1631,10 @@ STD_TEST_SUITE(HostWin32Uia) {
         scene.page.arrange(Rect{0.0f, 0.0f, 400.0f, 300.0f});
         host.publishUia(scene.page);
         STD_INSIST(waitForUia([&recorder] { return recorder->valueEvents > 0; }));
+        // B22: the same edit must reach the text-changed channel. A client that
+        // only watched the value property would stay green with the provider's
+        // UIA_Text_TextChangedEventId raise dead.
+        STD_INSIST(waitForUia([&recorder, textBefore] { return recorder->textEvents > textBefore; }));
 
         IUIAutomationElementArray* fresh = nullptr;
 
@@ -1654,13 +1695,21 @@ STD_TEST_SUITE(HostWin32Uia) {
 
         STD_INSIST(enabled == FALSE);
 
+        // B22 limitation, recorded in the gate line: the provider passes a
+        // null runtime id to UiaRaiseStructureChangedEvent because every
+        // non-empty form drops the event (B19); what the dedicated handler then
+        // receives is UIA's own (empty) array, not that argument, so this is a
+        // provider-side limit. The generic automation route is what
+        // out-of-process clients see; both are raised.
         printf(
-            "win32uia: events live=1 focus=%ld name=%ld value=%ld enabled=%ld structure=%ld\n",
+            "win32uia: events live=1 focus=%ld name=%ld value=%ld enabled=%ld structure=%ld text=%ld structure_rid_len=%ld\n",
             (long)recorder->focusEvents,
             (long)recorder->nameEvents,
             (long)recorder->valueEvents,
             (long)recorder->enabledEvents,
-            (long)recorder->structureEvents
+            (long)recorder->structureEvents,
+            (long)recorder->textEvents,
+            (long)recorder->lastStructureRuntimeIdLength
         );
 
         valuePattern->Release();

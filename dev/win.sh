@@ -218,12 +218,14 @@ sdl3_host=$(grep '^sdl3: windows ' "$log" | tail -n 1 | tr -d '\r')
 [ "$sdl3_host" = 'sdl3: windows compiled=0 uia=win32-only' ] || die "the Windows build claims an SDL3 host ($sdl3_host); B3 rule: Win32 host on Windows (docs/ARCH.md §10)"
 say "test.exe: $sdl3_host"
 # UIA events: the live client must attach and receive the scripted focus,
-# property and structure events. A silent fallback (live=0) fails the gate.
+# property, structure and text-changed events. A silent fallback (live=0) fails
+# the gate; the text= field also proves B22's subscription is in the line and
+# not merely in a comment.
 uia_events=$(grep '^win32uia: events ' "$log" | tail -n 1)
 [ -n "$uia_events" ] || die "test.exe printed no win32uia events line"
 case "$uia_events" in
-    *live=1*) ;;
-    *) die "the UIA event client did not run live: $uia_events" ;;
+    *live=1*text=*) ;;
+    *) die "the UIA event client did not run live or reported no text channel: $uia_events" ;;
 esac
 say "test.exe: $uia_events"
 # The DirectWrite suite is the only place the Windows text backend is exercised;

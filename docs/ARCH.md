@@ -345,10 +345,25 @@ View tree ──dumpA11yTree──────────► deterministic text
   `todo --uia-provider` publishes the tree and waits, `app/uia_client` is a
   separate `.exe` (Windows SDK only, no cxmol code) that finds the window by
   pid, walks the automation tree, subscribes to focus/Name/Value/Enabled/
-  Structure events and writes the edit value through `IValueProvider`. The gate
-  fails unless both pids differ and every channel fired, so an in-process
+  Structure/Text events and writes the edit value through `IValueProvider`. The
+  gate fails unless both pids differ and every channel fired, so an in-process
   shortcut cannot look green. The same split exists on Linux as
   `todo --atspi` + `dev/atspi.sh`.
+- UIA text events (B22): `TextInserted`/`TextDeleted` from the snapshot diff
+  become `UIA_Text_TextChangedEventId`, which has no dedicated handler
+  interface, so the provider raises it with `UiaRaiseAutomationEvent` and a
+  client must subscribe with `AddAutomationEventHandler`. Both clients do:
+  `test.exe` asserts the delta after the `IValueProvider::SetValue` write and
+  reaches `text=2` in-process, `app/uia_client` requires `text≥1`
+  out-of-process (UIA coalesces the pair there, so the count is not fixed).
+- Structure events (B22, measured): the provider passes a **null** runtime id
+  to `UiaRaiseStructureChangedEvent` because every non-empty form drops the
+  event (B19), but that is a provider-side constraint, not what the client sees:
+  UIA hands the dedicated in-process handler its own empty `SAFEARRAY`
+  (`structure_rid_len=0`), and an out-of-process client only gets the generic
+  `UIA_StructureChangedEventId` route. The gate line records the length so a
+  shape change is visible; both the dedicated and generic raises stay, and the
+  in-process test asserts the event plus `StructureChangeType_ChildAdded`.
 
 ## 13. Build and gates
 
@@ -364,9 +379,9 @@ stdwin) and fails on the first red test.
 | --- | --- | --- |
 | native | `JOBS=8 ./dev/build.sh` | build + full suite, **391** tests, 0 ERR |
 | acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--bench4k`, `--gl-idle`; AT-SPI line |
-| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **349** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
+| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **365** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL; fails unless `sdl3: windows compiled=0 uia=win32-only` is still the honest B3 line |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener |
-| uia-xproc | `./dev/uia.sh` | two Windows processes: `todo --uia-provider` (pid/HWND printed) and the external `uia_client.exe`; the client walks the tree (10 nodes) and must receive focus/name/value/enabled/structure events, with `provider_pid != client_pid` and a value write the provider applied |
+| uia-xproc | `./dev/uia.sh` | two Windows processes: `todo --uia-provider` (pid/HWND printed) and the external `uia_client.exe`; the client walks the tree (10 nodes) and must receive focus/name/value/enabled/structure/text events, with `provider_pid != client_pid` and a value write the provider applied |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
 | matrix | `./dev/matrix.sh` | all of the above in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2 |
 
@@ -444,6 +459,12 @@ Environment facts and failure modes worth knowing before touching this code:
   subscription), so the provider additionally raises `UIA_StructureChangedEventId`
   through `UiaRaiseAutomationEvent`, which the external client subscribes to with
   `AddAutomationEventHandler`; `test.exe` keeps asserting the dedicated path.
+  The null is the *provider's* argument: the in-process handler still receives
+  UIA's own empty `SAFEARRAY` (length 0), so do not assert a null pointer there
+  (measured; `structure_rid_len` in the gate line). Text changes take the same
+  generic route — `UIA_Text_TextChangedEventId` has no dedicated handler, so
+  subscribing to it is mandatory; no subscription means no counter and a silent
+  "pass" of everything else (B22).
 - **An in-process UIA client proves nothing about events.** UIA delivers to a
   same-process handler without the subtree/scope matching an out-of-process
   client goes through, which is how a "green" event test can coexist with a
