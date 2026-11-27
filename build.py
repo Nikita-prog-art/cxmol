@@ -33,6 +33,12 @@ system_deps = []
 # headers degrade to inert stubs and no flag reaches the compiler.
 qt6 = None
 gtk4 = None
+# Toolkit libraries are linked into the test binary only: its gtk4_ut/qt6_ut
+# exercise the adapters. App binaries must not have GTK in their DT_NEEDED —
+# on Wayland SDL's libdecor dlopens GTK3 for client-side decorations, and a
+# preloaded GTK4 in the same process deadlocks in GType registration before the
+# first window is mapped (B15). Header flags stay global so the adapters compile.
+toolkit_link_deps = []
 if target_is_windows:
     # dev/win.sh builds stdwin for Windows into third_party/stdwin/.build-win
     # and exports CX_STDWIN_LIB; default to it so a bare ./build (and ./build
@@ -78,8 +84,6 @@ else:
         pkg_config("glesv2", required=False),
         pkg_config("pango", required=False),
         pkg_config("pangoft2", required=False),
-        qt6,
-        gtk4,
         pkg_config("dbus-1", required=False),
         pkg_config("atspi-2", required=False),
     ]
@@ -87,11 +91,17 @@ else:
     # the test binary sees them too: its *_ut.cpp files include the adapter
     # headers and need to know which toolkit this build actually has. They are
     # emitted only when pkg-config found the toolkit, so an absent Qt6/GTK4
-    # leaves the build's flags exactly as they were before this track.
+    # leaves the build's flags exactly as they were before this track. The
+    # toolkit libraries themselves stay out of every app binary (see
+    # toolkit_link_deps): only their headers/flags are global.
     if qt6:
+        system_deps.append(dependency(cflags=qt6.public_cflags))
         system_deps.append(dependency(cflags=["-DCX_WITH_QT6=1"]))
+        toolkit_link_deps.append(qt6)
     if gtk4:
+        system_deps.append(dependency(cflags=gtk4.public_cflags))
         system_deps.append(dependency(cflags=["-DCX_WITH_GTK4=1"]))
+        toolkit_link_deps.append(gtk4)
 
     # Linux AT-SPI2 adapter (mol/a11y/atspi) in two independent halves: libdbus
     # for the provider and libatspi for the live client check of
@@ -212,7 +222,7 @@ test = program(
         *sorted(build.glob("$(S)/app/*/*_ut.cpp")),
     ],
     output=f"$(B)/tst/test{exe_suffix}",
-    deps=[libmol],
+    deps=[libmol, *toolkit_link_deps],
     ldflags=[libstd],
     includes=["$(S)", "$(S)/third_party/stdwin", "$(B)"],
 )
