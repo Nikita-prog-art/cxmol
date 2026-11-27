@@ -1,5 +1,22 @@
 # cxmol — backlog
 
+## Done
+
+Closed by a merged gate; numbers come from the merge run. A done item keeps only
+what the gate proves — the historical detail lives in the commit.
+
+- **B23 — One matrix gate**
+  `dev/matrix.sh` runs build → accept → win → atspi → molc, writes one log per
+  step plus `report.md` with the numbers, prints PASS/FAIL naming the failed
+  step, WARNs when 1-min load exceeds nproc/2, flags `--quick`, `--no-win`,
+  `--no-atspi`, `--jobs N`. Quick 21.6 s, full matrix 50.7 s
+  (agent run); merge run on a quiet machine: 354 native tests, 0 ERR, bench
+  1440p p50 1521 µs / p95 2148 µs (max 2953), pango 1430/2136, 4K cpu p95
+  3480 µs, sdl+gl 10782 µs, compare mean 0.837 / fraction 0.0208. Windows side
+  of the matrix run: 333 tests, 0 ERR; 4K cpu p95 1927 µs, win32+gl 9911 µs;
+  compare mean 0.428 / fraction 0.0041. Not covered: the macOS gate; `--compare` prints no
+  `max_abs_diff`; `--quick` still runs the AT-SPI client inside `accept.sh`.
+
 ## Backlog
 
 ### Platform coverage
@@ -140,13 +157,6 @@ subscribe to it; the write is asserted through the property event and a fresh
 `ValuePattern` read. Also: structure events carry a null runtime id.
 
 ### Build, gates, developer workflow
-
-**B23 — One matrix gate**
-Four commands (`build.sh`, `accept.sh`, `win.sh`, `atspi.sh`) plus codegen, run by
-hand, and the 1440p bench is load-sensitive (p95 drifts to 4.6–5.0 ms under
-parallel builds). A single script that runs the matrix on a quiet machine and
-records numbers would remove the recurring "was this a real regression or
-scheduler noise?" question.
 
 **B24 — `win.sh` staging fragility**
 Windows temp staging falls back to a worktree UNC path when `/mnt/c` is read-only
