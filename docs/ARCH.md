@@ -381,7 +381,7 @@ stdwin) and fails on the first red test.
 | --- | --- | --- |
 | native | `JOBS=8 ./dev/build.sh` | build + full suite, **435** tests, 0 ERR |
 | acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--compare --scale=1.25|1.5|2.0`, `--bench4k`, `--gl-idle`; AT-SPI line |
-| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **384** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
+| windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **406** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener |
 | uia-xproc | `./dev/uia.sh` | two Windows processes: `todo --uia-provider` (pid/HWND printed) and the external `uia_client.exe`; the client walks the tree (10 nodes) and must receive focus/name/value/enabled/structure events, with `provider_pid != client_pid` and a value write the provider applied |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
