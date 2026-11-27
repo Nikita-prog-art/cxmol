@@ -201,6 +201,38 @@ namespace cx {
 
             return Size{static_cast<f32>(static_cast<i32>(width + 0.5f)), static_cast<f32>(static_cast<i32>(height + 0.5f))};
         }
+
+        // UTF-8 byte offset of a character (code point) index. GtkIMContext's
+        // preedit cursor is "in characters" (gtk_im_context_get_preedit_string),
+        // not bytes and not UTF-16 units, which is a third unit next to Qt's
+        // QString index. Clamps to the text; an index inside an invalid sequence
+        // rounds down to the sequence start.
+        inline u32 utf8OffsetFromChars(stl::StringView text, u32 chars) noexcept {
+            size_t at = 0;
+            u32 seen = 0;
+
+            while (at < text.length() && seen < chars) {
+                const u8 lead = static_cast<u8>(text[at]);
+                size_t width = 1;
+
+                if (lead >= 0xf0u) {
+                    width = 4;
+                } else if (lead >= 0xe0u) {
+                    width = 3;
+                } else if (lead >= 0xc0u) {
+                    width = 2;
+                }
+
+                if (at + width > text.length()) {
+                    break;
+                }
+
+                at += width;
+                ++seen;
+            }
+
+            return static_cast<u32>(at);
+        }
     }
 
     // A GtkDrawingArea-backed embed surface.
@@ -208,17 +240,21 @@ namespace cx {
     // Owns one GtkDrawingArea whose draw func blits an RGBA8 Canvas (converted to
     // a cairo image surface), plus the GtkEventControllerMotion/Key/Legacy/
     // Scroll/Focus instances that translate input into cx::Event values for an
-    // EmbedHost. The embedder appends widget() to its own container and feeds
-    // frames through present(); the surface forwards them to the attached host
-    // (damage-limited present copies only damaged pixels into canvas()), then
-    // converts the damaged pixels to cairo's byte order and calls
-    // gtk_widget_queue_draw(). No timeout, no frame clock: with no event and no
-    // damage the surface is idle.
+    // EmbedHost, plus a GtkIMContext for input methods: its "preedit-changed" and
+    // "commit" signals become Composition* events on the same queue, and the
+    // drawing area's key controller filters keys through it. The embedder appends
+    // widget() to its own container and feeds frames through present(); the
+    // surface forwards them to the attached host (damage-limited present copies
+    // only damaged pixels into canvas()), then converts the damaged pixels to
+    // cairo's byte order and calls gtk_widget_queue_draw(). No timeout, no frame
+    // clock: with no event and no damage the surface is idle.
     //
     // GTK has no offscreen backend, so a construction only initializes GTK
     // (gtk_init_check) when the process has not done so already; without a
     // display gtk_init_check fails, available() is false and every call is an
-    // inert no-op. Nothing here ever presents a window.
+    // inert no-op. Nothing here ever presents a window. The attached EmbedHost
+    // keeps working without a widget, which is what lets the IME and input
+    // bridges be driven (and tested) without a display.
     class Gtk4Surface final {
     public:
         Gtk4Surface();
@@ -271,6 +307,19 @@ namespace cx {
         // this adapter does not add one (EmbedHost semantics stay frozen).
         bool focused() const noexcept;
 
+        // IME caret and surrounding text, published by the app thread — normally
+        // straight from the focused String:
+        //
+        //     surface.setImeState({field.caretRect(), field.Value(), field.caret()});
+        //
+        // GTK uses the caret rectangle to place the candidate window
+        // (gtk_im_context_set_cursor_location). `surrounding`/`cursor` are
+        // accepted so the publish call is identical for both adapters, but are
+        // not forwarded to GtkIMContext: the unit of its surrounding-text cursor
+        // index cannot be verified without a display here, and guessing it would
+        // be worse than the candidate window alone.
+        void setImeState(ImeState const& state) noexcept;
+
         // Renders the current canvas through the same routine the drawing area's
         // draw func uses. Returns false when the surface has no canvas. Exposed
         // so a host (or the unit suite) can verify pixels without a mapped
@@ -288,13 +337,27 @@ namespace cx {
         void dispatchKey(bool down, u32 keyval, u32 state);
         void dispatchFocus(bool focused);
 
+        // IME entry points: the GtkIMContext "preedit-changed" and "commit"
+        // signal handlers call exactly these, so an embedder (or the suite) can
+        // drive the bridge without a GtkIMContext. `utf8` is the preedit or the
+        // committed text GTK reports; the surface queues a Composition* event and
+        // never touches the tree. `caret` is GTK's preedit cursor converted to a
+        // UTF-8 byte offset with gtk4::utf8OffsetFromChars (noTextCaret when the
+        // context reports none). Preedit attributes (underline segments) are not
+        // carried: cx::Event holds plain UTF-8 bytes and the field paints an
+        // unadorned preview. An empty preedit ends the composition (a Cancel).
+        void dispatchImePreedit(stl::StringView utf8, u32 caret = noTextCaret);
+        void dispatchImeCommit(stl::StringView utf8);
+
     private:
         [[maybe_unused]] Gtk4SurfaceImpl* impl_ = nullptr;
     };
 
     // A Host whose backend is the GTK4 surface above: it owns an EmbedHost plus a
     // Gtk4Surface, forwards poll/wait/size/dpi to the embed host, and presents
-    // into the surface (which converts the damage and queues one redraw).
+    // into the surface (which converts the damage and queues one redraw). The
+    // embed host is attached even when GTK cannot initialize (no display): its
+    // queue and the IME bridge keep working while the surface itself stays inert.
     class Gtk4Embed final: public Host {
     public:
         Gtk4Embed();
@@ -386,6 +449,9 @@ namespace cx {
         return false;
     }
 
+    inline void Gtk4Surface::setImeState(ImeState const&) noexcept {
+    }
+
     inline bool Gtk4Surface::paintToCairo(cairo_t*, i32, i32) {
         return false;
     }
@@ -403,6 +469,12 @@ namespace cx {
     }
 
     inline void Gtk4Surface::dispatchFocus(bool) {
+    }
+
+    inline void Gtk4Surface::dispatchImePreedit(stl::StringView, u32) {
+    }
+
+    inline void Gtk4Surface::dispatchImeCommit(stl::StringView) {
     }
 
     inline Gtk4Embed::Gtk4Embed()
