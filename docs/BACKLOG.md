@@ -188,6 +188,29 @@ what the gate proves — the historical detail lives in the commit.
   (`text=1..2`, only `>= 1` asserted); the provider raises text events
   unconditionally.
 
+- **B16 — IME beyond composition**
+  Qt6 bridges `QInputMethodEvent` into the `EmbedHost` queue (preedit, commit,
+  and the `Cursor` attribute as `Event::textCaret` in UTF-8 bytes) and answers
+  `inputMethodQuery` (`ImCursorRectangle`/`ImSurroundingText`/`ImCursorPosition`)
+  from the published `String::caretRect()`; GTK4 bridges `GtkIMContext`
+  preedit/commit, converts its character cursor to bytes and filters keys through
+  the IM context. `String` snaps the preview caret to an editing cluster, paints
+  it and commits the whole preview in one frame. Gate: `test EmbedIme` (7: 4 Qt,
+  3 GTK) — preedit visible, commit inserted, published caret equals the painted
+  one, exactly one frame per commit; four injections (no Qt bridge, no GTK
+  bridge, no caret, no wheel delta) turn it red. Not covered: a live system IME
+  (ibus/fcitx), a real `GtkIMContext` without a display, GTK preedit attributes
+  and surrounding text, and a candidate window.
+
+- **B25 — Ungated GTK controller field reads** (partially closed)
+  The Qt half is gated with real toolkit events: `QWheelEvent` (direction and
+  exactly one notch), `QMouseEvent` (hover + focus), `QKeyEvent` (typing,
+  Backspace) through the widget into `ViewRoot`, with a wheel-delta injection
+  proving the gate. The GTK half stays ungated by API, not by effort: GTK4 has no
+  public `GdkEvent` constructors, so the ~10 lines per controller that read fields
+  off a `GdkEvent` cannot be driven from a test — the `dispatch*` entry points are
+  covered and the field reads are compile-checked only (recorded in §15).
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -279,12 +302,6 @@ budget list is a special case. Revisit if the gate host changes.
 
 ### Hosts and interactivity
 
-**B16 — IME beyond composition**
-Candidate windows, Win32 dead keys and macOS IME are out of scope; Qt's
-`QInputMethodEvent` and GTK's `GtkIMContext` are not bridged to `Composition*`
-events, so an embedded widget gets no composition. Acceptance: composition
-commits through both embedding adapters with one frame per commit.
-
 **B17 — Windowed GL gates**
 `--win32-shot --gl` reads the back buffer and swaps afterwards; hidden windows are
 what make this deterministic. Keep documenting the swap-before-read rule, and add
@@ -306,12 +323,6 @@ property. Screen and window coordinates are identical because there is no
 decorated top-level window above the page. `GetApplicationBusAddress` returns `""`
 on purpose — returning a bus address makes libatspi openP connection the
 daemon drops. If a peer-to-peer bus is ever added, that is the switch.
-
-**B25 — Ungated GTK controller field reads**
-GTK4 has no public `GdkEvent` constructors, so the suite drives the `dispatch*`
-entry points directly; the ~10 lines per controller that read fields off a
-`GdkEvent` are not exercised. Same shape of gap: Qt wheel sign is unit-tested but
-not verified against a real wheel.
 
 **B26 — Property-test coverage**
 Layout has randomized seed-stable property tests; damage merging, the a11y event
