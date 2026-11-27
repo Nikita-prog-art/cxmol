@@ -200,19 +200,30 @@ namespace cx {
     void Sdl3GlSurface::swap() {
         if (window_ != nullptr && context_ != nullptr) {
             SDL_GL_SwapWindow(static_cast<SDL_Window*>(window_));
+            ++swaps_;
         }
     }
 
     bool Sdl3GlSurface::readPixels(u8* rgba8) noexcept {
-        if (rgba8 == nullptr || fbo_ == 0u || !makeCurrent()) {
+        return readPixels(rgba8, width_, height_);
+    }
+
+    bool Sdl3GlSurface::readPixels(u8* rgba8, i32 width, i32 height) noexcept {
+        // fbo_ == 0 is a windowed surface: bind the default framebuffer and
+        // read its back buffer (valid after draw(), before swap()).
+        if (rgba8 == nullptr || width <= 0 || height <= 0 || !makeCurrent()) {
             return false;
         }
 
         gl::Api& gl = gl::api();
         gl.BindFramebuffer(gl::Framebuffer, fbo_);
-        gl.ReadPixels(0, 0, width_, height_, gl::Rgba, gl::UnsignedByte, rgba8);
+        gl.ReadPixels(0, 0, width, height, gl::Rgba, gl::UnsignedByte, rgba8);
 
         return true;
+    }
+
+    u64 Sdl3GlSurface::swapCount() const noexcept {
+        return swaps_;
     }
 
     const char* Sdl3GlSurface::versionString() const noexcept {

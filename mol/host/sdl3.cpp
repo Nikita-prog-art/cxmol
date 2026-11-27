@@ -4,6 +4,8 @@
 #include <std/lib/buffer.h>
 #include <std/sys/plat.h>
 
+#include <cstring>
+
 #if __has_include(<SDL3/SDL.h>)
     #include <SDL3/SDL.h>
     #include <mol/host/sdl3_gl.h>
@@ -60,6 +62,10 @@ namespace cx {
         u8 textBuffer[128] = {};
         bool compositionActive = false;
         Sdl3GlSurface* glSurface = nullptr;
+        // Copied once: SDL_GetCurrentVideoDriver returns static storage, but a
+        // StringView over a char buffer keeps the host's answer valid without
+        // an API lifetime question.
+        char driver[32] = {};
 #endif
     };
 
@@ -269,12 +275,36 @@ namespace cx {
 
         impl_->initialized = true;
 
+        {
+            char const* driver = SDL_GetCurrentVideoDriver();
+
+            if (driver != nullptr) {
+                size_t length = 0;
+
+                while (driver[length] != '\0' && length + 1u < sizeof(impl_->driver)) {
+                    impl_->driver[length] = driver[length];
+                    ++length;
+                }
+                impl_->driver[length] = '\0';
+            }
+        }
+
         auto width = (int)(config.size.w > 0.0f ? config.size.w : 1024.0f);
         auto height = (int)(config.size.h > 0.0f ? config.size.h : 768.0f);
 
         stl::Buffer title(config.title);
+        // A real Wayland/X11 display refuses SDL_GL_CreateContext on a window
+        // that was not created for OpenGL; the offscreen driver happens to
+        // accept it, which is how the headless GL gates masked this. The flag
+        // is a construction-time property of the SDL window, so HostConfig
+        // carries it.
+        SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 
-        impl_->window = SDL_CreateWindow(title.cStr(), width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+        if (config.gl) {
+            flags |= SDL_WINDOW_OPENGL;
+        }
+
+        impl_->window = SDL_CreateWindow(title.cStr(), width, height, flags);
 
         if (!impl_->window) {
             return;
@@ -374,6 +404,96 @@ namespace cx {
 #if CX_HOST_HAS_SDL3
         return impl_ != nullptr && impl_->glSurface != nullptr;
 #else
+        return false;
+#endif
+    }
+
+    void SDL3Host::show() noexcept {
+#if CX_HOST_HAS_SDL3
+        if (impl_ && impl_->window) {
+            SDL_ShowWindow(impl_->window);
+        }
+#endif
+    }
+
+    Size SDL3Host::pixelSize() const noexcept {
+#if CX_HOST_HAS_SDL3
+        if (!impl_ || !impl_->window) {
+            return Size{};
+        }
+
+        int width = 0;
+        int height = 0;
+
+        SDL_GetWindowSizeInPixels(impl_->window, &width, &height);
+
+        return Size{(f32)width, (f32)height};
+#else
+        return Size{};
+#endif
+    }
+
+    stl::StringView SDL3Host::videoDriver() const noexcept {
+#if CX_HOST_HAS_SDL3
+        if (!impl_ || !impl_->window) {
+            return stl::StringView{};
+        }
+
+        return stl::StringView(reinterpret_cast<u8 const*>(impl_->driver), std::strlen(impl_->driver));
+#else
+        return stl::StringView{};
+#endif
+    }
+
+    u64 SDL3Host::glSwapCount() const noexcept {
+#if CX_HOST_HAS_SDL3
+        return impl_ != nullptr && impl_->glSurface != nullptr ? impl_->glSurface->swapCount() : 0ull;
+#else
+        return 0ull;
+#endif
+    }
+
+    bool SDL3Host::readGlPixels(stl::Buffer& rgba) noexcept {
+#if CX_HOST_HAS_SDL3
+        if (!impl_ || impl_->glSurface == nullptr) {
+            return false;
+        }
+
+        const Size pixels = pixelSize();
+        const i32 width = pixels.w > 0.0f ? static_cast<i32>(pixels.w + 0.5f) : 0;
+        const i32 height = pixels.h > 0.0f ? static_cast<i32>(pixels.h + 0.5f) : 0;
+
+        if (width <= 0 || height <= 0) {
+            return false;
+        }
+
+        const size_t stride = static_cast<size_t>(width) * 4u;
+        const size_t bytes = stride * static_cast<size_t>(height);
+
+        rgba.zero(bytes);
+        u8* data = static_cast<u8*>(rgba.mutData());
+
+        if (!impl_->glSurface->readPixels(data, width, height)) {
+            return false;
+        }
+
+        // glReadPixels is bottom-up; Canvas and the BMP writer are top-down.
+        for (i32 y = 0; y < height / 2; ++y) {
+            u8* top = data + static_cast<size_t>(y) * stride;
+            u8* bottom = data + static_cast<size_t>(height - 1 - y) * stride;
+
+            for (size_t i = 0; i < stride; ++i) {
+                const u8 tmp = top[i];
+
+                top[i] = bottom[i];
+                bottom[i] = tmp;
+            }
+        }
+
+        return true;
+#else
+        (void)rgba;
+
         return false;
 #endif
     }

@@ -37,8 +37,18 @@ namespace cx {
         void present(cx::Rect damage) override;
         void swap() override;
 
-        // Bottom-up RGBA8 (GL order).
+        // Bottom-up RGBA8 (GL order) of width_ x height_. For a windowed
+        // surface (framebuffer 0) that is the back buffer of the window; read
+        // it after draw() and before swap().
         bool readPixels(u8* rgba8) noexcept;
+        // Explicit extent, for a HiDPI window whose physical pixel size differs
+        // from the logical size the surface was created with (the surface's
+        // framebuffer is the window either way).
+        bool readPixels(u8* rgba8, i32 width, i32 height) noexcept;
+
+        // Number of swap() calls that reached the window. A live gate uses it
+        // as the present counter.
+        u64 swapCount() const noexcept;
 
         const char* versionString() const noexcept;
         const char* rendererString() const noexcept;
@@ -52,6 +62,7 @@ namespace cx {
         u32 texture_ = 0;
         i32 width_ = 0;
         i32 height_ = 0;
+        u64 swaps_ = 0;
         const char* version_ = "";
         const char* renderer_ = "";
     };
