@@ -268,8 +268,9 @@ STD_TEST_SUITE(MolViewDamage) {
         STD_INSIST(sameRect(damage.bounds(), cx::Rect{10.0f, 10.0f, 40.0f, 40.0f}));
     }
 
-    // Nine disjoint invalidations overflow the bounded list and collapse into
-    // bounds(); the paint still visits every dirty view.
+    // Nine disjoint invalidations hit the bounded list's capacity; the cheapest
+    // pair is merged and overflow() is bumped, but the damage stays local (much
+    // smaller than the whole bounds) and every dirty view is still repainted.
     STD_TEST(NineInvalidationsOverflowButStillRepaint) {
         cx::ViewRoot root;
         Shelf shelf;
@@ -294,9 +295,33 @@ STD_TEST_SUITE(MolViewDamage) {
         cx::Damage damage;
 
         root.takeDamage(damage);
-        STD_INSIST(damage.count() == 1);
         STD_INSIST(damage.overflow() == 1);
-        STD_INSIST(sameRect(damage.rects()[0], cx::Rect{0.0f, 0.0f, 170.0f, 10.0f}));
+
+        cx::f32 storedArea = 0.0f;
+
+        for (u32 i = 0; i < damage.count(); ++i) {
+            storedArea += damage.rects()[i].w * damage.rects()[i].h;
+        }
+
+        // The old overflow collapsed to bounds() (1700 px²); the refined list is
+        // strictly smaller and still far below the 200x20 window.
+        STD_INSIST(storedArea < 170.0f * 10.0f);
+        STD_INSIST(storedArea < 200.0f * 20.0f);
+
+        STD_INSIST(damage.count() == cx::Damage::maxRects);
+        STD_INSIST(sameRect(damage.bounds(), cx::Rect{0.0f, 0.0f, 170.0f, 10.0f}));
+
+        // Coverage: every invalidated cell is inside one damage rect, so a
+        // damage-limited present cannot miss a dirty view.
+        for (Ink& cell : cells) {
+            bool covered = false;
+
+            for (u32 i = 0; i < damage.count(); ++i) {
+                covered = covered || containsRect(damage.rects()[i], cell.bounds());
+            }
+
+            STD_INSIST(covered);
+        }
 
         cx::DrawList painted;
 
