@@ -160,6 +160,34 @@ what the gate proves — the historical detail lives in the commit.
   rebuilt per publish, O(nodes) on the app thread), a 512-node `GetItems` bench,
   and a middle-of-tree path shift beyond the unit test.
 
+- **B3 — SDL3 host on Windows has no UIA provider**
+  Resolved as the backlog's documented rule, with the reason measured: SDL3 is
+  not in the Windows target at all (the nix mingw-clang 23 sysroot has no
+  `<SDL3/SDL.h>`, pkg-config only finds the native ABI, `dev/win.sh` links no
+  SDL3), so `mol/host/sdl3.cpp` is the inert stub and there is no window to wrap.
+  `HostSDL3::WindowsBuildHasNoSdl3Window` asserts `!hasSDL3()`/`!available()` and
+  prints `sdl3: windows compiled=0 uia=win32-only`, and `dev/win.sh` fails unless
+  that exact line survives — a future Windows build cannot silently gain an
+  unprovidored SDL3 window. The correct wrapping for that day is also recorded:
+  `SDL_SetWindowsMessageHook` is pump-level and never sees a *sent*
+  `WM_GETOBJECT`, so the host must subclass the wndproc and answer with
+  `UiaReturnRawElementProvider`. Not covered: the subclass path itself is
+  untestable while SDL3 is absent from the cross target.
+
+- **B22 — UIA text-changed assertion**
+  Both UIA clients now subscribe to `UIA_Text_TextChangedEventId` through the
+  generic `AddAutomationEventHandler` route (no dedicated handler exists) and
+  assert arrival after the `IValueProvider::SetValue` write: `test.exe` reports a
+  `textEvents` delta and `structure_rid_len=`, `uia_client.exe` counts `text` and
+  `dev/uia.sh` fails on `text=0`. The null structure runtime id is a provider-side
+  limitation, pinned rather than fixed: the provider must pass null and UIA hands
+  the in-process handler its own empty SAFEARRAY, so the limitation is invisible to
+  clients — both raises stay and the test asserts the event plus
+  `StructureChangeType_ChildAdded`. Red before: omitting either subscription makes
+  `win.sh`/`uia.sh` fail. Not covered: cross-process text pairs coalesce
+  (`text=1..2`, only `>= 1` asserted); the provider raises text events
+  unconditionally.
+
 - **B7 — UAX#14 line breaking and cluster-aware splits**
   `breakLines` is one greedy pass over clusters with a last-opportunity record:
   an LB7/LB9/LB12/LB13/LB14/LB21/LB8a/LB28 subset, space runs skipped as whole
@@ -204,12 +232,6 @@ the Qt6 adapter and its tests. Done when it compiles, passes the embed tests and
 is skipped honestly elsewhere.
 The native-MSVC build path is dropped: stdwin has no MSVC support at all (no
 `_MSC_VER` branches, clang-only), so the Windows gate stays nix mingw-clang 23.
-
-**B3 — SDL3 host on Windows has no UIA provider**
-Only `Win32Host` answers `WM_GETOBJECT`. Either wrap the SDL3 HWND with the same
-provider or make "Win32 host on Windows" the documented rule.
-
-### Text
 
 **B4 — Shaped-glyph ink**
 `rasterize()` loads the glyph for `Glyph::codepoint`, so Arabic joining forms and
@@ -284,13 +306,6 @@ property. Screen and window coordinates are identical because there is no
 decorated top-level window above the page. `GetApplicationBusAddress` returns `""`
 on purpose — returning a bus address makes libatspi openP connection the
 daemon drops. If a peer-to-peer bus is ever added, that is the switch.
-
-**B22 — UIA text-changed assertion**
-The provider raises `UIA_Text_TextChangedEventId` but the client test does not
-subscribe to it; the write is asserted through the property event and a fresh
-`ValuePattern` read. Also: structure events carry a null runtime id.
-
-### Build, gates, developer workflow
 
 **B25 — Ungated GTK controller field reads**
 GTK4 has no public `GdkEvent` constructors, so the suite drives the `dispatch*`
