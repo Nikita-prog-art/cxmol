@@ -20,8 +20,7 @@ namespace {
     class CursorView: public cx::View {
     public:
         explicit CursorView(cx::Cursor shape)
-            : shape_(shape)
-        {
+            : shape_(shape) {
         }
 
         cx::Cursor cursor() const override {
@@ -128,7 +127,7 @@ STD_TEST_SUITE(HostCursor) {
             cx::SDL3Host host(cx::HostConfig{u8"cursor sdl", cx::Size{320.0f, 200.0f}, 1.0f});
 
             if (!host.available()) {
-                return;  // no video driver here: nothing to gate
+                return; // no video driver here: nothing to gate
             }
 
             STD_INSIST(host.appliedCursor() == cx::Cursor::Arrow);

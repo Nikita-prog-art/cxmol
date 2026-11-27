@@ -130,8 +130,8 @@ STD_TEST_SUITE(BricksStringEdit) {
     STD_TEST(SetValueTruncatesOnAClusterBoundary) {
         u8 text[65];
         fillAscii(text, 63);
-        text[63] = static_cast<u8>(0xC3);  // é = C3 A9: a byte cut at 64 would
-        text[64] = static_cast<u8>(0xA9);  // store the lead byte alone.
+        text[63] = static_cast<u8>(0xC3); // é = C3 A9: a byte cut at 64 would
+        text[64] = static_cast<u8>(0xA9); // store the lead byte alone.
 
         cx::String field;
         field.setValue(cx::StringView(text, sizeof(text)));
@@ -145,13 +145,13 @@ STD_TEST_SUITE(BricksStringEdit) {
     STD_TEST(SetValueTruncatesAFourByteCluster) {
         u8 text[66];
         fillAscii(text, 62);
-        text[62] = static_cast<u8>(0xF0);  // U+1F600 = F0 9F 98 80: a byte cut
-        text[63] = static_cast<u8>(0x9F);  // at 64 falls inside its lead bytes,
-        text[64] = static_cast<u8>(0x98);  // so the whole code point is dropped
-        text[65] = static_cast<u8>(0x80);  // rather than stored half-decoded.
+        text[62] = static_cast<u8>(0xF0); // U+1F600 = F0 9F 98 80: a byte cut
+        text[63] = static_cast<u8>(0x9F); // at 64 falls inside its lead bytes,
+        text[64] = static_cast<u8>(0x98); // so the whole code point is dropped
+        text[65] = static_cast<u8>(0x80); // rather than stored half-decoded.
 
         cx::String field;
-        field.setValue(cx::StringView(text, 64));  // 62 ASCII + 2 of 4 bytes
+        field.setValue(cx::StringView(text, 64)); // 62 ASCII + 2 of 4 bytes
 
         // The two leading bytes belong to one cluster and cannot be stored.
         STD_INSIST(field.Value().length() == 62);
@@ -312,10 +312,16 @@ STD_TEST_SUITE(BricksStringEdit) {
         STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Semicolon)));
 
         static const u8 expected[] = {
-            static_cast<u8>(0xD7), static_cast<u8>(0xA9), static_cast<u8>(0xD7), static_cast<u8>(0x9C), static_cast<u8>(0xD7), static_cast<u8>(0x95),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0xA9),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0x9C),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0x95),
             static_cast<u8>('?'),
             static_cast<u8>(';'),
-            static_cast<u8>(0xD7), static_cast<u8>(0x9D),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0x9D),
         };
 
         STD_INSIST(field.Value() == cx::StringView(expected, sizeof(expected)));
@@ -327,7 +333,7 @@ STD_TEST_SUITE(BricksStringEdit) {
         // Qt6/GTK4 attach the layout's character to the key event; a composed
         // character may not even have a logical key (Unknown here).
         cx::Event event{};
-        u8 text[] = {static_cast<u8>(0xC3), static_cast<u8>(0xA9)};  // é
+        u8 text[] = {static_cast<u8>(0xC3), static_cast<u8>(0xA9)}; // é
 
         event.type = cx::EventType::KeyDown;
         event.key = cx::Key::Unknown;
@@ -541,7 +547,14 @@ STD_TEST_SUITE(BricksStringEdit) {
 
     STD_TEST(RtlShiftArrowsExtendInVisualOrder) {
         static const u8 hebrewShalom[] = {
-            static_cast<u8>(0xD7), static_cast<u8>(0xA9), static_cast<u8>(0xD7), static_cast<u8>(0x9C), static_cast<u8>(0xD7), static_cast<u8>(0x95), static_cast<u8>(0xD7), static_cast<u8>(0x9D),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0xA9),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0x9C),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0x95),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0x9D),
         };
 
         cx::String field;
@@ -651,7 +664,14 @@ STD_TEST_SUITE(BricksStringEdit) {
         resetClipboard();
 
         static const u8 hebrewShalom[] = {
-            static_cast<u8>(0xD7), static_cast<u8>(0xA9), static_cast<u8>(0xD7), static_cast<u8>(0x9C), static_cast<u8>(0xD7), static_cast<u8>(0x95), static_cast<u8>(0xD7), static_cast<u8>(0x9D),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0xA9),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0x9C),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0x95),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0x9D),
         };
 
         cx::String field;
@@ -740,7 +760,14 @@ STD_TEST_SUITE(BricksStringEdit) {
 
     STD_TEST(DeleteInRtlTextRemovesTheLogicalNextCluster) {
         static const u8 mixed[] = {
-            static_cast<u8>(0xD7), static_cast<u8>(0xA9), static_cast<u8>(0xD7), static_cast<u8>(0x9C), static_cast<u8>(0xD7), static_cast<u8>(0x95), static_cast<u8>(0xD7), static_cast<u8>(0x9D),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0xA9),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0x9C),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0x95),
+            static_cast<u8>(0xD7),
+            static_cast<u8>(0x9D),
         };
 
         cx::String field;
