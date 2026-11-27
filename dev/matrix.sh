@@ -316,7 +316,7 @@ if [ -f "$win_log" ]; then
     win_err=$(suite_err "$win_log")
 fi
 
-bench1440_default= bench1440_pango= bench4k= compare_line= compare_source=
+bench1440_default= bench1440_pango= bench4k= compare_line= compare_source= scaled_compare=
 gl_idle=
 if [ -f "$accept_log" ]; then
     bench1440_default=$(grep 'accept: ok: renderer=' "$accept_log" | grep 'canvas=2560x1440' | sed -n '1p')
@@ -324,6 +324,7 @@ if [ -f "$accept_log" ]; then
     bench4k=$(grep 'accept: ok: renderer=' "$accept_log" | grep -v 'canvas=')
     compare_line=$(grep 'accept: compare: todo compare ok' "$accept_log" | tail -n 1)
     compare_source='accept.sh'
+    scaled_compare=$(grep 'accept: compare scale=' "$accept_log")
     gl_idle=$(grep 'accept: ok: todo gl-idle ok' "$accept_log" | tail -n 1)
 fi
 
@@ -445,6 +446,16 @@ fi
     if [ -n "$win_compare" ] && [ -n "$compare_line" ]; then
         printf -- '- windows (cpu vs win32+gl): mean_abs_diff **%s**, diff_fraction **%s**\n' \
             "$(kv "$win_compare" mean_abs_diff)" "$(kv "$win_compare" diff_fraction)"
+    fi
+    if [ -n "$scaled_compare" ]; then
+        # B5: the same scene at a display density. Both halves rasterize at the
+        # physical size, so a magnified glyph atlas moves these numbers.
+        printf '%s\n' "$scaled_compare" | while IFS= read -r line; do
+            printf -- '- scale %s (cpu vs gl): mean_abs_diff **%s**, diff_fraction **%s**\n' \
+                "$(printf '%s\n' "$line" | sed -n 's/.*compare scale=\([0-9.]*\):.*/\1/p')" \
+                "$(kv "$line" mean_abs_diff)" \
+                "$(kv "$line" diff_fraction)"
+        done
     fi
     printf '\n'
 
