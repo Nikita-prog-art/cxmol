@@ -337,10 +337,17 @@ Environment facts and failure modes worth knowing before touching this code:
   glibc with apt SDL3 segfaults at runtime (dlopen/dbus). The Windows cross build
   is nix mingw-clang 23 end to end and must link `-static` (otherwise
   `libc++.dll` is missing at launch).
-- **A `.exe` started from WSL cannot open `\\wsl.localhost` paths** and only
-  receives variables named in `WSLENV`. Pass `C:\…`/`%TEMP%` paths and export
-  through `WSLENV`; `/mnt/c` may be read-only under the sandbox, so gate scripts
-  keep a worktree-UNC fallback.
+- **Windows sees a different filesystem.** A `.exe` started from WSL only
+  receives variables named in `WSLENV`, and every path it gets must be a Windows
+  path. The worktree is reachable as `\\wsl.localhost\<distro>\…` (both that and
+  `\\wsl$\` work; `wslpath -w` picks the right server) and a native process can
+  read it through `CreateFileW`, which is what the staged DirectWrite font and
+  the UIA gate rely on. `/mnt/c` may be read-only under the file sandbox, so
+  `dev/win.sh` stages inside `.tmp/win-stage` and only reads `/mnt/c`; the BMP
+  outputs stay in `%TEMP%` because the `.exe` writes them and the shell only
+  reads them back. `cmd.exe` started from a UNC working directory prints a
+  banner and falls back to `C:\Windows`, so every interop call goes through
+  `win_cmd`, which runs from `C:\`.
 - **DirectWrite's own font loader rejects the WSL UNC path**
   (`DWRITE_E_FILENOTFOUND`, `0x88985003`) although `CreateFileW` reads it, hence
   the custom `IDWriteFontFileLoader` over bytes the backend reads itself.
