@@ -86,27 +86,6 @@ namespace cx {
 
             return true;
         }
-
-        // Largest editing-cluster boundary at or before `offset`. A toolkit's
-        // composition cursor arrives as a byte offset and may be stale (the
-        // preview was truncated) or land inside a glyph (a combining mark); snap
-        // it back so the caret never splits a cluster. Malformed bytes decode as
-        // one-byte clusters, exactly like every other decoder in mol/text.
-        u32 clusterFloor(cx::StringView text, u32 offset) noexcept {
-            u32 boundary = 0;
-
-            while (boundary < offset) {
-                const u32 next = cx::nextClusterBoundary(text, boundary);
-
-                if (next <= boundary || next > offset) {
-                    break;
-                }
-
-                boundary = next;
-            }
-
-            return boundary;
-        }
     }
 
     String::String() noexcept {
