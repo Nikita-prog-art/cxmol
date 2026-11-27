@@ -319,6 +319,14 @@ View tree ──dumpA11yTree──────────► deterministic text
   object before the reply, so the embed wait loop keeps dispatching.
 - The snapshot is taken on the app thread; provider calls never walk the live
   tree. Bounds are already scroll-translated, exactly like `paintTree`.
+- Cross-process verification is a gate of its own (`./dev/uia.sh`):
+  `todo --uia-provider` publishes the tree and waits, `app/uia_client` is a
+  separate `.exe` (Windows SDK only, no cxmol code) that finds the window by
+  pid, walks the automation tree, subscribes to focus/Name/Value/Enabled/
+  Structure events and writes the edit value through `IValueProvider`. The gate
+  fails unless both pids differ and every channel fired, so an in-process
+  shortcut cannot look green. The same split exists on Linux as
+  `todo --atspi` + `dev/atspi.sh`.
 
 ## 13. Build and gates
 
@@ -336,6 +344,7 @@ stdwin) and fails on the first red test.
 | acceptance | `./dev/accept.sh` | M0/M1 gates; suite 3× byte-identical; the embedded font blob generator produces the same source twice; `counter --headless`; `todo --headless`, `--bench` (1440p CPU), `--text=pango --bench`, `--compare`, `--bench4k`, `--gl-idle`; AT-SPI line |
 | windows | `JOBS=8 ./dev/win.sh` | nix mingw-clang 23 cross build, `test.exe` **349** tests run natively in WSL, dwrite, `--compare`, `--bench4k`, `--win32-idle`/`--win32-shot` for stub, DirectWrite and GL |
 | a11y | `./dev/atspi.sh` | private `dbus-run-session`, real registryd, libatspi client and event listener |
+| uia-xproc | `./dev/uia.sh` | two Windows processes: `todo --uia-provider` (pid/HWND printed) and the external `uia_client.exe`; the client walks the tree (10 nodes) and must receive focus/name/value/enabled/structure events, with `provider_pid != client_pid` and a value write the provider applied |
 | codegen | `bash tools/molc/selftest.sh` | determinism, unknown property = compile error, `line:col` on malformed trees, locale catalogs |
 | matrix | `./dev/matrix.sh` | all of the above in one run: one log per step, extracted numbers and a PASS/FAIL verdict in `.tmp/matrix-<timestamp>/report.md`; `--quick` = native + acceptance + codegen, `--no-win`/`--no-atspi`/`--jobs N`/`--keep-logs`; warns when the 1-minute load is above nproc/2 |
 
@@ -371,10 +380,17 @@ Environment facts and failure modes worth knowing before touching this code:
   glibc with apt SDL3 segfaults at runtime (dlopen/dbus). The Windows cross build
   is nix mingw-clang 23 end to end and must link `-static` (otherwise
   `libc++.dll` is missing at launch).
-- **A `.exe` started from WSL cannot open `\\wsl.localhost` paths** and only
-  receives variables named in `WSLENV`. Pass `C:\…`/`%TEMP%` paths and export
-  through `WSLENV`; `/mnt/c` may be read-only under the sandbox, so gate scripts
-  keep a worktree-UNC fallback.
+- **Windows sees a different filesystem.** A `.exe` started from WSL only
+  receives variables named in `WSLENV`, and every path it gets must be a Windows
+  path. The worktree is reachable as `\\wsl.localhost\<distro>\…` (both that and
+  `\\wsl$\` work; `wslpath -w` picks the right server) and a native process can
+  read it through `CreateFileW`, which is what the staged DirectWrite font and
+  the UIA gate rely on. `/mnt/c` may be read-only under the file sandbox, so
+  `dev/win.sh` stages inside `.tmp/win-stage` and only reads `/mnt/c`; the BMP
+  outputs stay in `%TEMP%` because the `.exe` writes them and the shell only
+  reads them back. `cmd.exe` started from a UNC working directory prints a
+  banner and falls back to `C:\Windows`, so every interop call goes through
+  `win_cmd`, which runs from `C:\`.
 - **DirectWrite's own font loader rejects the WSL UNC path**
   (`DWRITE_E_FILENOTFOUND`, `0x88985003`) although `CreateFileW` reads it, hence
   the custom `IDWriteFontFileLoader` over bytes the backend reads itself.
@@ -395,9 +411,24 @@ Environment facts and failure modes worth knowing before touching this code:
 - **UIA:** answer `IID_IRawElementProviderFragmentRoot` and return
   `UiaHostProviderFromHwnd` from `get_HostRawElementProvider` or UIA quietly
   serves the default HWND provider; expose patterns via `GetPatternProvider`
-  **and** `QueryInterface`; raise events outside the snapshot lock; a
-  `StructureChangedEvent` with a null runtime id fires where the child id did
-  not; `SetFocus` calls arrive asynchronously, so the focus slot is latest-wins.
+  **and** `QueryInterface`; implement `IRawElementProviderAdviseEvents` (UIA
+  calls `AdviseEventAdded` for every subscription of an out-of-process client);
+  raise events outside the snapshot lock; `SetFocus` calls arrive asynchronously,
+  so the focus slot is latest-wins. `UiaRaiseStructureChangedEvent` accepts only
+  a **null** runtime id from this provider: with the child's or the parent's
+  runtime id the dedicated structure-changed handler is never called, in-process
+  or out-of-process. That handler is also never called for an out-of-process
+  client at all (checked with `Subtree`, `Children` and a desktop-root
+  subscription), so the provider additionally raises `UIA_StructureChangedEventId`
+  through `UiaRaiseAutomationEvent`, which the external client subscribes to with
+  `AddAutomationEventHandler`; `test.exe` keeps asserting the dedicated path.
+- **An in-process UIA client proves nothing about events.** UIA delivers to a
+  same-process handler without the subtree/scope matching an out-of-process
+  client goes through, which is how a "green" event test can coexist with a
+  provider that never delivers a name or structure event to a real client.
+  `dev/uia.sh` is the gate for that, and it ignores events whose sender pid is
+  not the provider (the focus handler is desktop-wide: a human moving the mouse
+  during a run is otherwise a false positive).
 - **GTK4** has no offscreen backend and no public `GdkEvent` constructors, so the
   adapters expose `dispatch*` entry points and `paintToCairo` for testing;
   `CAIRO_FORMAT_ARGB32` is premultiplied BGRA, not RGBA. Qt allows one
