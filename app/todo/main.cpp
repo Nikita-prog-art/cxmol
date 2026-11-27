@@ -387,6 +387,17 @@ namespace {
         int childrenRemoved = 0;
         int enabled = 0;
         int disabled = 0;
+        // B18 channels: the span of each TextChanged and the caret/selection
+        // payload of TextCaretMoved/TextSelectionChanged, in characters.
+        int caretMoved = 0;
+        int selectionChanged = 0;
+        int lastInsertStart = -1;
+        int lastInsertLength = -1;
+        int lastDeleteStart = -1;
+        int lastDeleteLength = -1;
+        int lastCaret = -1;
+        int lastSelectionStart = -1;
+        int lastSelectionEnd = -1;
         char lastName[128]{};
         char lastValue[128]{};
         char lastText[128]{};
@@ -431,9 +442,20 @@ namespace {
             copyEventString(events->lastValue, sizeof(events->lastValue), &event->any_data);
         } else if (strstr(event->type, "text-changed:delete") != nullptr) {
             ++events->textDeleted;
+            events->lastDeleteStart = event->detail1;
+            events->lastDeleteLength = event->detail2;
             copyEventString(events->lastText, sizeof(events->lastText), &event->any_data);
+        } else if (strstr(event->type, "text-caret-moved") != nullptr) {
+            ++events->caretMoved;
+            events->lastCaret = event->detail1;
+        } else if (strstr(event->type, "text-selection-changed") != nullptr) {
+            ++events->selectionChanged;
+            events->lastSelectionStart = event->detail1;
+            events->lastSelectionEnd = event->detail2;
         } else if (strstr(event->type, "text-changed") != nullptr) {
             ++events->textInserted;
+            events->lastInsertStart = event->detail1;
+            events->lastInsertLength = event->detail2;
             copyEventString(events->lastText, sizeof(events->lastText), &event->any_data);
         } else if (strstr(event->type, "children-changed:add") != nullptr) {
             ++events->childrenAdded;
@@ -489,10 +511,30 @@ namespace {
         }
 
         stl::Buffer text;
+        cx::A11yTextEdit edit;
 
-        while (provider.takeEdit(target, text)) {
+        while (provider.takeEdit(target, edit, text)) {
             if (target != nullptr && viewInTree(app, target)) {
-                const_cast<cx::View*>(target)->a11ySetValue(stl::StringView(static_cast<const u8*>(text.data()), text.length()));
+                cx::View* view = const_cast<cx::View*>(target);
+                const cx::StringView value(static_cast<const u8*>(text.data()), text.length());
+
+                switch (edit.kind) {
+                    case cx::A11yTextEditKind::SetValue:
+                        view->a11ySetValue(value);
+                        break;
+                    case cx::A11yTextEditKind::Insert:
+                        view->a11yInsertText(edit.start, value);
+                        break;
+                    case cx::A11yTextEditKind::Delete:
+                        view->a11yDeleteText(edit.start, edit.end);
+                        break;
+                    case cx::A11yTextEditKind::SetCaret:
+                        view->a11ySetCaretOffset(edit.start);
+                        break;
+                    case cx::A11yTextEditKind::SetSelection:
+                        view->a11ySetSelection(edit.start, edit.end);
+                        break;
+                }
             }
         }
     }
@@ -1461,6 +1503,8 @@ namespace {
             "object:property-change:accessible-name",
             "object:property-change:accessible-value",
             "object:text-changed",
+            "object:text-caret-moved",
+            "object:text-selection-changed",
             "object:children-changed",
         };
         for (char const* type : eventTypes) {
@@ -1599,6 +1643,322 @@ namespace {
 
             return 1;
         }
+
+        // ---- B18: granular edits at a caret offset ------------------------
+        //
+        // Every write below is a real libatspi call: the provider validates the
+        // view and queues it, drainAtspiRequests() applies it through the View
+        // a11y text seam on this (app) thread, and harness.pump() counts the
+        // frames it cost. A screen reader gets the selection/caret from the
+        // published snapshot, which is republished after each write.
+        AtspiText* entryText = atspi_accessible_get_text(refs.entry);
+        AtspiEditableText* entryEditable = atspi_accessible_get_editable_text(refs.entry);
+
+        if (entryText == nullptr || entryEditable == nullptr) {
+            fprintf(stderr, "todo: --atspi: the entry exposes no Text/EditableText interface for granular edits\n");
+
+            return 1;
+        }
+
+        const int caretBefore = atspi_text_get_caret_offset(entryText, nullptr);
+        const int insertedEventsBefore = events.textInserted;
+        const int deletedEventsBefore = events.textDeleted;
+        const int caretEventsBefore = events.caretMoved;
+        const int selectionEventsBefore = events.selectionChanged;
+        const u32 insertOffset = 4u;
+        const u32 insertChars = 5u;
+        const u32 deleteStart = 4u;
+        const u32 deleteEnd = 9u;
+        const u32 caretTarget = 3u;
+        const u32 selectionStart = 0u;
+        const u32 selectionEnd = 3u;
+        u64 caretFrames = 0;
+        u64 insertFrames = 0;
+        u64 deleteFrames = 0;
+        u64 caretAfterFrames = 0;
+        u64 selectionFrames = 0;
+        u64 removeSelectionFrames = 0;
+        u64 utf8InsertFrames = 0;
+        u64 utf8DeleteFrames = 0;
+        int caretOffset = -1;
+        int nSelections = -1;
+        int selectionReadStart = -1;
+        int selectionReadEnd = -1;
+        int nSelectionsAfterRemove = -1;
+        int charsAfterInsert = -1;
+        int utf8Chars = -1;
+        char utf8TextRead[16]{};
+        char editTextFinal[80]{};
+
+        // 1. Text.SetCaretOffset(4): one frame, and the property plus the
+        // TextCaretMoved signal both report character 4.
+        if (!atspi_text_set_caret_offset(entryText, static_cast<gint>(insertOffset), nullptr)) {
+            fprintf(stderr, "todo: --atspi: Text.SetCaretOffset(%u) returned false\n", (unsigned)insertOffset);
+
+            return 1;
+        }
+
+        drainAtspiRequests(provider, app, harness);
+        caretFrames = harness.pump();
+        provider.publish(app);
+
+        if (caretFrames != 1u) {
+            fprintf(stderr, "todo: --atspi: SetCaretOffset took %llu frames, want 1\n", static_cast<unsigned long long>(caretFrames));
+
+            return 1;
+        }
+
+        caretOffset = atspi_text_get_caret_offset(entryText, nullptr);
+
+        if (caretOffset != static_cast<int>(insertOffset)) {
+            fprintf(stderr, "todo: --atspi: caret reads %d after SetCaretOffset(%u)\n", caretOffset, (unsigned)insertOffset);
+
+            return 1;
+        }
+
+        if (!waitForAtspi([&events, caretEventsBefore] {
+                return events.caretMoved > caretEventsBefore && events.lastCaret == static_cast<int>(insertOffset);
+            })) {
+            fprintf(stderr, "todo: --atspi: no TextCaretMoved(position=%u) after SetCaretOffset (caret events=%d)\n", (unsigned)insertOffset, events.caretMoved);
+
+            return 1;
+        }
+
+        // 2. EditableText.InsertText(4, "cold ", 5) in the middle of the value:
+        // one frame, the String gains the text at the caret, and TextChanged
+        // reports the insert span at character 4 with length 5.
+        if (!atspi_editable_text_insert_text(entryEditable, static_cast<gint>(insertOffset), "cold ", static_cast<gint>(insertChars), nullptr)) {
+            fprintf(stderr, "todo: --atspi: EditableText.InsertText returned false\n");
+
+            return 1;
+        }
+
+        drainAtspiRequests(provider, app, harness);
+        insertFrames = harness.pump();
+        provider.publish(app);
+
+        if (insertFrames != 1u) {
+            fprintf(stderr, "todo: --atspi: InsertText took %llu frames, want 1\n", static_cast<unsigned long long>(insertFrames));
+
+            return 1;
+        }
+
+        if (cx::StringView(app.Input()->Value()) != u8"buy cold milk") {
+            fprintf(stderr, "todo: --atspi: InsertText produced \"%.*s\", want \"buy cold milk\"\n", (int)app.Input()->Value().length(), reinterpret_cast<char const*>(app.Input()->Value().data()));
+
+            return 1;
+        }
+
+        charsAfterInsert = atspi_text_get_character_count(entryText, nullptr);
+
+        {
+            gchar* span = atspi_text_get_text(entryText, static_cast<gint>(insertOffset), static_cast<gint>(insertOffset + insertChars), nullptr);
+            const bool spanOk = span != nullptr && strcmp(span, "cold ") == 0;
+
+            if (span != nullptr) {
+                g_free(span);
+            }
+
+            if (!spanOk || charsAfterInsert != 13) {
+                fprintf(stderr, "todo: --atspi: after InsertText the Text interface reads chars=%d, span=[4,9)=\"cold \" failed\n", charsAfterInsert);
+
+                return 1;
+            }
+        }
+
+        if (!waitForAtspi([&events, insertedEventsBefore] {
+                return events.textInserted > insertedEventsBefore && events.lastInsertStart == 4 && events.lastInsertLength == 5;
+            })) {
+            fprintf(stderr, "todo: --atspi: no TextChanged insert span 4+5 after InsertText (events=%d start=%d len=%d)\n", events.textInserted, events.lastInsertStart, events.lastInsertLength);
+
+            return 1;
+        }
+
+        // 3. EditableText.DeleteText(4, 9) removes exactly that span: one frame
+        // and a TextChanged delete span of the same shape.
+        if (!atspi_editable_text_delete_text(entryEditable, static_cast<gint>(deleteStart), static_cast<gint>(deleteEnd), nullptr)) {
+            fprintf(stderr, "todo: --atspi: EditableText.DeleteText returned false\n");
+
+            return 1;
+        }
+
+        drainAtspiRequests(provider, app, harness);
+        deleteFrames = harness.pump();
+        provider.publish(app);
+
+        if (deleteFrames != 1u) {
+            fprintf(stderr, "todo: --atspi: DeleteText took %llu frames, want 1\n", static_cast<unsigned long long>(deleteFrames));
+
+            return 1;
+        }
+
+        if (cx::StringView(app.Input()->Value()) != u8"buy milk") {
+            fprintf(stderr, "todo: --atspi: DeleteText produced \"%.*s\", want \"buy milk\"\n", (int)app.Input()->Value().length(), reinterpret_cast<char const*>(app.Input()->Value().data()));
+
+            return 1;
+        }
+
+        if (!waitForAtspi([&events, deletedEventsBefore] {
+                return events.textDeleted > deletedEventsBefore && events.lastDeleteStart == 4 && events.lastDeleteLength == 5;
+            })) {
+            fprintf(stderr, "todo: --atspi: no TextChanged delete span 4+5 after DeleteText (events=%d start=%d len=%d)\n", events.textDeleted, events.lastDeleteStart, events.lastDeleteLength);
+
+            return 1;
+        }
+
+        // 4. The caret is usable inside the value, not only at its end.
+        if (!atspi_text_set_caret_offset(entryText, static_cast<gint>(caretTarget), nullptr)) {
+            fprintf(stderr, "todo: --atspi: Text.SetCaretOffset(%u) returned false\n", (unsigned)caretTarget);
+
+            return 1;
+        }
+
+        drainAtspiRequests(provider, app, harness);
+        caretAfterFrames = harness.pump();
+        provider.publish(app);
+
+        caretOffset = atspi_text_get_caret_offset(entryText, nullptr);
+
+        if (caretAfterFrames != 1u || caretOffset != static_cast<int>(caretTarget)) {
+            fprintf(stderr, "todo: --atspi: caret did not land on %u (frames=%llu)\n", (unsigned)caretTarget, static_cast<unsigned long long>(caretAfterFrames));
+
+            return 1;
+        }
+
+        // 5. A selection is visible to a client as one Text selection range.
+        if (!atspi_text_add_selection(entryText, static_cast<gint>(selectionStart), static_cast<gint>(selectionEnd), nullptr)) {
+            fprintf(stderr, "todo: --atspi: Text.AddSelection returned false\n");
+
+            return 1;
+        }
+
+        drainAtspiRequests(provider, app, harness);
+        selectionFrames = harness.pump();
+        provider.publish(app);
+
+        nSelections = atspi_text_get_n_selections(entryText, nullptr);
+
+        {
+            AtspiRange* range = atspi_text_get_selection(entryText, 0, nullptr);
+
+            if (range != nullptr) {
+                selectionReadStart = range->start_offset;
+                selectionReadEnd = range->end_offset;
+                g_free(range);
+            }
+        }
+
+        if (selectionFrames != 1u || nSelections != 1 || selectionReadStart != static_cast<int>(selectionStart) || selectionReadEnd != static_cast<int>(selectionEnd)) {
+            fprintf(
+                stderr,
+                "todo: --atspi: AddSelection reads n=%d range=%d,%d frames=%llu, want n=1 range=%u,%u frames=1\n",
+                nSelections,
+                selectionReadStart,
+                selectionReadEnd,
+                static_cast<unsigned long long>(selectionFrames),
+                (unsigned)selectionStart,
+                (unsigned)selectionEnd
+            );
+
+            return 1;
+        }
+
+        if (!waitForAtspi([&events, selectionEventsBefore] {
+                return events.selectionChanged > selectionEventsBefore && events.lastSelectionStart == 0 && events.lastSelectionEnd == 3;
+            })) {
+            fprintf(stderr, "todo: --atspi: no TextSelectionChanged 0..3 after AddSelection (events=%d)\n", events.selectionChanged);
+
+            return 1;
+        }
+
+        // 6. RemoveSelection collapses onto the caret: no selection again, one
+        // frame, one TextSelectionChanged.
+        if (!atspi_text_remove_selection(entryText, 0, nullptr)) {
+            fprintf(stderr, "todo: --atspi: Text.RemoveSelection returned false\n");
+
+            return 1;
+        }
+
+        drainAtspiRequests(provider, app, harness);
+        removeSelectionFrames = harness.pump();
+        provider.publish(app);
+
+        nSelectionsAfterRemove = atspi_text_get_n_selections(entryText, nullptr);
+
+        if (removeSelectionFrames != 1u || nSelectionsAfterRemove != 0) {
+            fprintf(stderr, "todo: --atspi: RemoveSelection left n=%d frames=%llu, want n=0 frames=1\n", nSelectionsAfterRemove, static_cast<unsigned long long>(removeSelectionFrames));
+
+            return 1;
+        }
+
+        if (!waitForAtspi([&events, selectionEventsBefore] { return events.selectionChanged > selectionEventsBefore; })) {
+            fprintf(stderr, "todo: --atspi: no TextSelectionChanged after RemoveSelection\n");
+
+            return 1;
+        }
+
+        // 7. Character offsets, not bytes: "é" is two UTF-8 bytes but one
+        // AT-SPI character, so InsertText(0, "é", 2) inserts one character and
+        // the Text interface reports 9 of them.
+        if (!atspi_text_set_caret_offset(entryText, 0, nullptr)) {
+            fprintf(stderr, "todo: --atspi: Text.SetCaretOffset(0) returned false\n");
+
+            return 1;
+        }
+
+        drainAtspiRequests(provider, app, harness);
+        (void)harness.pump();
+        provider.publish(app);
+
+        if (!atspi_editable_text_insert_text(entryEditable, 0, "\xC3\xA9", 2, nullptr)) {
+            fprintf(stderr, "todo: --atspi: EditableText.InsertText of a two-byte character returned false\n");
+
+            return 1;
+        }
+
+        drainAtspiRequests(provider, app, harness);
+        utf8InsertFrames = harness.pump();
+        provider.publish(app);
+
+        utf8Chars = atspi_text_get_character_count(entryText, nullptr);
+
+        {
+            gchar* first = atspi_text_get_text(entryText, 0, 1, nullptr);
+
+            if (first != nullptr) {
+                snprintf(utf8TextRead, sizeof(utf8TextRead), "%s", first);
+                g_free(first);
+            }
+        }
+
+        if (utf8InsertFrames != 1u || utf8Chars != 9 || strcmp(utf8TextRead, "\xC3\xA9") != 0) {
+            fprintf(stderr, "todo: --atspi: UTF-8 insert reads chars=%d first=\"%s\" frames=%llu\n", utf8Chars, utf8TextRead, static_cast<unsigned long long>(utf8InsertFrames));
+
+            return 1;
+        }
+
+        // 8. Delete exactly that one character (character offset, two bytes).
+        if (!atspi_editable_text_delete_text(entryEditable, 0, 1, nullptr)) {
+            fprintf(stderr, "todo: --atspi: EditableText.DeleteText of a two-byte character returned false\n");
+
+            return 1;
+        }
+
+        drainAtspiRequests(provider, app, harness);
+        utf8DeleteFrames = harness.pump();
+        provider.publish(app);
+
+        snprintf(editTextFinal, sizeof(editTextFinal), "%.*s", static_cast<int>(app.Input()->Value().length()), reinterpret_cast<char const*>(app.Input()->Value().data()));
+
+        if (utf8DeleteFrames != 1u || cx::StringView(app.Input()->Value()) != u8"buy milk") {
+            fprintf(stderr, "todo: --atspi: UTF-8 delete did not restore \"buy milk\" (frames=%llu)\n", static_cast<unsigned long long>(utf8DeleteFrames));
+
+            return 1;
+        }
+
+        g_object_unref(entryEditable);
+        g_object_unref(entryText);
+
         // The Add button: name, control type, extents, Contains and the Action
         // interface that must change the todo model.
         AtspiAccessible* button = atspiFind(refs.frame, "Add", ATSPI_ROLE_BUTTON, 0);
@@ -2131,7 +2491,13 @@ namespace {
             "focused=entry name=\"What needs doing?\" text=\"buy milk\" chars=%d rows=%u rows_after_remove=%u action=click "
             "write_frames=%llu cache_items=%u cache_after_add=%u cache_after_remove=%u cache_adds=%u cache_removes=%u "
             "cache_getitems=%llu cache_builds=%llu cache_walk_nodes=%u cache_walk_calls=%llu cache_property_calls=%llu "
-            "events=focus,name,value,text,children,enabled cache=items,add,remove\n",
+            "insert_offset=%u insert_chars=%u insert_frames=%llu chars_after_insert=%d edit_text=\"%s\" "
+            "delete_start=%u delete_chars=%u delete_frames=%llu "
+            "caret_before=%d caret_offset=%d caret_frames=%llu caret_after_frames=%llu "
+            "selection_start=%u selection_end=%u n_selections=%d selection_frames=%llu remove_selection_frames=%llu n_selections_after_remove=%d "
+            "utf8_insert_chars=%d utf8_insert_frames=%llu utf8_delete_frames=%llu utf8_text=\"%s\" "
+            "spans=insert:%u+%u,delete:%u+%u edit_frames=%llu "
+            "events=focus,name,value,text,children,enabled,caret,selection cache=items,add,remove\n",
             atspiAppName,
             (unsigned)snapshot.nodeCount,
             (int)wantX,
@@ -2151,7 +2517,36 @@ namespace {
             static_cast<unsigned long long>(provider.cacheBuilds()),
             walkNodes,
             static_cast<unsigned long long>(walkCalls),
-            static_cast<unsigned long long>(perPropertyCalls)
+            static_cast<unsigned long long>(perPropertyCalls),
+            (unsigned)insertOffset,
+            (unsigned)insertChars,
+            static_cast<unsigned long long>(insertFrames),
+            charsAfterInsert,
+            editTextFinal,
+            (unsigned)deleteStart,
+            (unsigned)(deleteEnd - deleteStart),
+            static_cast<unsigned long long>(deleteFrames),
+            caretBefore,
+            caretOffset,
+            static_cast<unsigned long long>(caretFrames),
+            static_cast<unsigned long long>(caretAfterFrames),
+            (unsigned)selectionStart,
+            (unsigned)selectionEnd,
+            nSelections,
+            static_cast<unsigned long long>(selectionFrames),
+            static_cast<unsigned long long>(removeSelectionFrames),
+            nSelectionsAfterRemove,
+            utf8Chars,
+            static_cast<unsigned long long>(utf8InsertFrames),
+            static_cast<unsigned long long>(utf8DeleteFrames),
+            utf8TextRead,
+            (unsigned)insertOffset,
+            (unsigned)insertChars,
+            (unsigned)deleteStart,
+            (unsigned)(deleteEnd - deleteStart),
+            static_cast<unsigned long long>(
+                caretFrames + insertFrames + deleteFrames + caretAfterFrames + selectionFrames + removeSelectionFrames + utf8InsertFrames + utf8DeleteFrames
+            )
         );
 
         return 0;
@@ -3457,6 +3852,7 @@ namespace {
         u64 appliedFocus = 0;
         u64 appliedEdit = 0;
         u64 appliedInvoke = 0;
+        u64 appliedSelect = 0;
         bool clientAttached = false;
         bool scriptDone = false;
 
@@ -3493,6 +3889,18 @@ namespace {
 
                     if (app.Input()->a11ySetValue(text)) {
                         ++appliedEdit;
+                        changed = true;
+                    }
+                }
+            }
+
+            u32 selectStart = 0;
+            u32 selectEnd = 0;
+
+            while (host.takeUiaSelection(target, selectStart, selectEnd)) {
+                if (target == app.Input()) {
+                    if (app.Input()->a11ySetSelection(selectStart, selectEnd)) {
+                        ++appliedSelect;
                         changed = true;
                     }
                 }
@@ -3583,13 +3991,14 @@ namespace {
         }
 
         printf(
-            "uia-provider: done pid=%lu client=%s script=%u applied_focus=%llu applied_edit=%llu applied_invoke=%llu\n",
+            "uia-provider: done pid=%lu client=%s script=%u applied_focus=%llu applied_edit=%llu applied_invoke=%llu applied_select=%llu\n",
             static_cast<unsigned long>(pid),
             clientAttached ? "yes" : "no",
             static_cast<unsigned>(scriptStep),
             static_cast<unsigned long long>(appliedFocus),
             static_cast<unsigned long long>(appliedEdit),
-            static_cast<unsigned long long>(appliedInvoke)
+            static_cast<unsigned long long>(appliedInvoke),
+            static_cast<unsigned long long>(appliedSelect)
         );
         fflush(stdout);
 
@@ -3605,6 +4014,11 @@ namespace {
 
         if (appliedEdit == 0u) {
             fprintf(stderr, "todo: --uia-provider never received the client's value write\n");
+            return 1;
+        }
+
+        if (appliedSelect == 0u) {
+            fprintf(stderr, "todo: --uia-provider never applied the client's text selection/caret\n");
             return 1;
         }
 

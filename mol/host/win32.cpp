@@ -1919,6 +1919,22 @@ namespace cx {
         return true;
     }
 
+    bool Win32Host::takeUiaSelection(View const*& target, u32& start, u32& end) noexcept {
+        if (impl_ == nullptr || impl_->uia == nullptr) {
+            return false;
+        }
+
+        const View* pending = win32UiaTakeSelection(impl_->uia, start, end);
+
+        if (pending == nullptr) {
+            return false;
+        }
+
+        target = pending;
+
+        return true;
+    }
+
     void* Win32Host::uiaProvider() const noexcept {
         return impl_ != nullptr ? impl_->uia : nullptr;
     }

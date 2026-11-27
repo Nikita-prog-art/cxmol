@@ -210,6 +210,11 @@ namespace cx {
         // Opaque provider pointer for direct-provider tests and diagnostics.
         void* uiaProvider() const noexcept;
 
+        // One queued ITextRangeProvider::Select()/AddToSelection()/
+        // RemoveFromSelection() write, as UTF-8 byte offsets into the value.
+        // The caller applies it through View::a11ySetSelection() on its loop.
+        bool takeUiaSelection(View const*& target, u32& start, u32& end) noexcept;
+
         // How many times this process registered the window class: 0 before
         // the first host, 1 forever after.
         static u32 classRegistrationCount() noexcept;

@@ -81,6 +81,83 @@ namespace cx {
             return SysAllocStringLen(wide, static_cast<UINT>(length));
         }
 
+        // ---- UTF-16 offsets over the snapshot's UTF-8 value -----------------
+        //
+        // UI Automation's TextPattern addresses text in UTF-16 code units, while
+        // the snapshot stores the UTF-8 bytes String edits in. These helpers are
+        // the only conversion point; a surrogate pair counts as two units and
+        // an offset inside it clamps to the code point start.
+
+        u32 codePointAt(stl::StringView text, u32 index) noexcept {
+            const u32 length = static_cast<u32>(text.length());
+            const u32 want = sequenceLength(text.data(), length, index);
+
+            if (want == 0u) {
+                return 0u;
+            }
+
+            const u8 lead = text.data()[index];
+
+            if (want == 1u) {
+                return lead;
+            }
+
+            u32 value = lead & (0xFFu >> (want + 1u));
+
+            for (u32 i = 1u; i < want; ++i) {
+                value = (value << 6u) | (text.data()[index + i] & 0x3Fu);
+            }
+
+            return value;
+        }
+
+        u32 utf16UnitsOfCodePoint(u32 codePoint) noexcept {
+            return codePoint > 0xFFFFu ? 2u : 1u;
+        }
+
+        u32 utf16LengthOf(stl::StringView text) noexcept {
+            const u32 length = static_cast<u32>(text.length());
+            u32 units = 0;
+
+            for (u32 index = 0; index < length;) {
+                units += utf16UnitsOfCodePoint(codePointAt(text, index));
+                index += sequenceLength(text.data(), length, index);
+            }
+
+            return units;
+        }
+
+        u32 utf16OffsetOfByte(stl::StringView text, u32 byte) noexcept {
+            const u32 limit = byte > text.length() ? static_cast<u32>(text.length()) : byte;
+            u32 units = 0;
+
+            for (u32 index = 0; index < limit;) {
+                units += utf16UnitsOfCodePoint(codePointAt(text, index));
+                index += sequenceLength(text.data(), static_cast<u32>(text.length()), index);
+            }
+
+            return units;
+        }
+
+        u32 byteOffsetOfUtf16(stl::StringView text, u32 unit) noexcept {
+            const u32 length = static_cast<u32>(text.length());
+            u32 units = 0;
+            u32 index = 0;
+
+            while (index < length) {
+                const u32 unitsOfChar = utf16UnitsOfCodePoint(codePointAt(text, index));
+
+                if (units + unitsOfChar > unit) {
+                    return index;
+                }
+
+                units += unitsOfChar;
+                index += sequenceLength(text.data(), length, index);
+            }
+
+            return length;
+        }
+
         // AT-SPI and UIA agree on the role vocabulary; this is the UIA mapping.
         long controlTypeOf(A11yRole role) noexcept {
             switch (role) {
@@ -148,6 +225,9 @@ namespace cx {
         View const* takeAction() noexcept;
         View const* takeFocus() noexcept;
         bool takeEdit(View const*& target, stl::Buffer& text) noexcept;
+        // App thread: one queued ITextRangeProvider::Select()/AddToSelection()/
+        // RemoveFromSelection() write, as UTF-8 byte offsets into the value.
+        bool takeSelection(View const*& target, u32& start, u32& end) noexcept;
         bool handleGetObject(u64 wParam, i64 lParam, i64& result) noexcept;
 
         // Borrowed root node for WM_GETOBJECT; null before the first publish.
@@ -178,7 +258,24 @@ namespace cx {
         void queueAction(u32 index) noexcept;
         void queueFocus(u32 index) noexcept;
         void queueEdit(u32 index, LPCWSTR value) noexcept;
+        void queueSelection(u32 index, u32 startByte, u32 endByte) noexcept;
         bool nodeRole(u32 index, A11yRole& role) noexcept;
+
+        // ---- text pattern queries used by UiaTextRange ------------------
+        //
+        // Offsets on this boundary are UTF-16 code units, the unit UI
+        // Automation's TextPattern speaks; the snapshot keeps UTF-8 bytes.
+        struct TextCopy {
+            u8 bytes[1024]{};
+            u32 length = 0;
+        };
+
+        bool textValue(u32 index, TextCopy& out) noexcept;
+        bool selectionUnits(u32 index, u32& startUnits, u32& endUnits) noexcept;
+        u32 documentUnits(u32 index) noexcept;
+        BSTR textRangeBstr(u32 index, u32 startUnits, u32 endUnits) noexcept;
+        bool rangeBounds(u32 index, double& x, double& y, double& width, double& height) noexcept;
+        IRawElementProviderSimple* nodeProvider(u32 index) noexcept;
 
         mutable std::mutex mutex;
 
@@ -206,8 +303,492 @@ namespace cx {
         std::atomic<View const*> pending_{nullptr};
         std::atomic<View const*> pendingFocus_{nullptr};
         std::atomic<View const*> pendingEdit_{nullptr};
+        std::atomic<View const*> pendingSelect_{nullptr};
         std::mutex editMutex_;
         char editText_[1024]{};
+        u32 selectStart_ = 0;
+        u32 selectEnd_ = 0;
+    };
+
+    // One ITextRangeProvider over a node's value. The range stores UTF-16 code
+    // unit endpoints, the UIA TextPattern unit; every call re-reads the current
+    // snapshot value through the provider (the value can change between calls).
+    // Element identity is the node index, so a range a client holds keeps
+    // pointing at the same accessible node across a republish.
+    class UiaTextRange final: public ITextRangeProvider {
+    public:
+        UiaTextRange(Win32UiaProvider* owner, u32 index, u32 startUnits, u32 endUnits) noexcept
+            : owner_(owner)
+            , index_(index)
+            , start_(startUnits)
+            , end_(endUnits) {
+            owner_->addRef();
+        }
+
+        ~UiaTextRange() {
+            owner_->release();
+        }
+
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = nullptr;
+
+            if (IsEqualIID(iid, IID_IUnknown) || IsEqualIID(iid, IID_ITextRangeProvider)) {
+                *out = static_cast<ITextRangeProvider*>(this);
+                addRef();
+
+                return S_OK;
+            }
+
+            return E_NOINTERFACE;
+        }
+
+        ULONG STDMETHODCALLTYPE AddRef() override {
+            return static_cast<ULONG>(addRef());
+        }
+
+        ULONG STDMETHODCALLTYPE Release() override {
+            const LONG refs = InterlockedDecrement(&refs_);
+
+            if (refs == 0) {
+                delete this;
+            }
+
+            return static_cast<ULONG>(refs);
+        }
+
+        HRESULT STDMETHODCALLTYPE Clone(ITextRangeProvider** out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = nullptr;
+
+            auto* clone = new (std::nothrow) UiaTextRange(owner_, index_, start_, end_);
+
+            if (clone == nullptr) {
+                return E_OUTOFMEMORY;
+            }
+
+            *out = static_cast<ITextRangeProvider*>(clone);
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE Compare(ITextRangeProvider* range, WINBOOL* out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            auto* other = dynamic_cast<UiaTextRange*>(range);
+
+            if (other == nullptr) {
+                return E_INVALIDARG;
+            }
+
+            *out = other->index_ == index_ && other->start_ == start_ && other->end_ == end_ ? TRUE : FALSE;
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE CompareEndpoints(
+            TextPatternRangeEndpoint endpoint,
+            ITextRangeProvider* targetRange,
+            TextPatternRangeEndpoint targetEndpoint,
+            int* out
+        ) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            auto* other = dynamic_cast<UiaTextRange*>(targetRange);
+
+            if (other == nullptr || other->index_ != index_) {
+                return E_INVALIDARG;
+            }
+
+            const u32 mine = endpoint == TextPatternRangeEndpoint_Start ? start_ : end_;
+            const u32 theirs = targetEndpoint == TextPatternRangeEndpoint_Start ? other->start_ : other->end_;
+
+            *out = mine < theirs ? -1 : (mine > theirs ? 1 : 0);
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE ExpandToEnclosingUnit(TextUnit unit) override {
+            Win32UiaProvider::TextCopy copy;
+
+            if (!owner_->textValue(index_, copy)) {
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            }
+
+            const stl::StringView text(copy.bytes, copy.length);
+
+            if (unit == TextUnit_Document) {
+                start_ = 0;
+                end_ = utf16LengthOf(text);
+
+                return S_OK;
+            }
+
+            if (unit != TextUnit_Character) {
+                // A single-line field only distinguishes characters from the
+                // document; word/line/paragraph expansion is a no-op.
+                return S_OK;
+            }
+
+            // Expand each endpoint outward to whole code points (a surrogate
+            // pair is one character, two units, and must not be split).
+            const u32 startByte = byteOffsetOfUtf16(text, start_);
+            const u32 endByte = byteOffsetOfUtf16(text, end_);
+
+            start_ = utf16OffsetOfByte(text, startByte);
+            end_ = utf16OffsetOfByte(text, endByte);
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE FindAttribute(TEXTATTRIBUTEID, VARIANT, WINBOOL, ITextRangeProvider** out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = nullptr;
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE FindText(BSTR, WINBOOL, WINBOOL, ITextRangeProvider** out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = nullptr;
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE GetAttributeValue(TEXTATTRIBUTEID, VARIANT* out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            VariantInit(out);
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE GetBoundingRectangles(SAFEARRAY** out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            SAFEARRAY* array = SafeArrayCreateVector(VT_R8, 0, start_ == end_ ? 0 : 4);
+
+            if (array == nullptr) {
+                return E_OUTOFMEMORY;
+            }
+
+            if (start_ != end_) {
+                double x = 0.0;
+                double y = 0.0;
+                double width = 0.0;
+                double height = 0.0;
+
+                if (owner_->rangeBounds(index_, x, y, width, height)) {
+                    double values[4] = {x, y, width, height};
+
+                    for (LONG i = 0; i < 4; ++i) {
+                        SafeArrayPutElement(array, &i, &values[i]);
+                    }
+                }
+            }
+
+            *out = array;
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE GetEnclosingElement(IRawElementProviderSimple** out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = owner_->nodeProvider(index_);
+
+            return *out != nullptr ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+        }
+
+        HRESULT STDMETHODCALLTYPE GetText(int maxLength, BSTR* out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = nullptr;
+
+            Win32UiaProvider::TextCopy copy;
+
+            if (!owner_->textValue(index_, copy)) {
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            }
+
+            const stl::StringView text(copy.bytes, copy.length);
+
+            const u32 length = utf16LengthOf(text);
+            const u32 start = start_ > length ? length : start_;
+            u32 end = end_ > length ? length : end_;
+
+            if (end < start) {
+                end = start;
+            }
+
+            if (maxLength >= 0 && static_cast<u32>(maxLength) < end - start) {
+                end = start + static_cast<u32>(maxLength);
+            }
+
+            *out = owner_->textRangeBstr(index_, start, end);
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE Move(TextUnit unit, int count, int* out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = 0;
+
+            Win32UiaProvider::TextCopy copy;
+
+            if (!owner_->textValue(index_, copy)) {
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            }
+
+            const stl::StringView text(copy.bytes, copy.length);
+
+            const u32 length = utf16LengthOf(text);
+
+            if (count == 0) {
+                return S_OK;
+            }
+
+            if (unit == TextUnit_Document) {
+                const u32 target = count < 0 ? 0u : length;
+
+                if (target != start_ || target != end_) {
+                    start_ = target;
+                    end_ = target;
+                    *out = 1;
+                }
+
+                return S_OK;
+            }
+
+            if (unit != TextUnit_Character) {
+                return S_OK;
+            }
+
+            const u32 oldStart = start_;
+
+            start_ = shiftUtf16(text, start_, count);
+            end_ = shiftUtf16(text, end_, count);
+
+            if (start_ > length) {
+                start_ = length;
+            }
+
+            if (end_ > length) {
+                end_ = length;
+            }
+
+            if (end_ < start_) {
+                end_ = start_;
+            }
+
+            *out = static_cast<int>(start_) - static_cast<int>(oldStart);
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE MoveEndpointByUnit(
+            TextPatternRangeEndpoint endpoint,
+            TextUnit unit,
+            int count,
+            int* out
+        ) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = 0;
+
+            Win32UiaProvider::TextCopy copy;
+
+            if (!owner_->textValue(index_, copy)) {
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            }
+
+            const stl::StringView text(copy.bytes, copy.length);
+
+            const u32 length = utf16LengthOf(text);
+
+            if (count == 0) {
+                return S_OK;
+            }
+
+            const u32 before = endpoint == TextPatternRangeEndpoint_Start ? start_ : end_;
+            u32 target = before;
+
+            if (unit == TextUnit_Document) {
+                target = count < 0 ? 0u : length;
+            } else if (unit == TextUnit_Character) {
+                target = shiftUtf16(text, target, count);
+
+                if (target > length) {
+                    target = length;
+                }
+            } else {
+                return S_OK;
+            }
+
+            *out = static_cast<int>(target) - static_cast<int>(before);
+
+            // Endpoints may not cross: a moved start stops at the end and a
+            // moved end stops at the start.
+            if (endpoint == TextPatternRangeEndpoint_Start) {
+                start_ = target > end_ ? end_ : target;
+            } else {
+                end_ = target < start_ ? start_ : target;
+            }
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE MoveEndpointByRange(
+            TextPatternRangeEndpoint endpoint,
+            ITextRangeProvider* targetRange,
+            TextPatternRangeEndpoint targetEndpoint
+        ) override {
+            auto* other = dynamic_cast<UiaTextRange*>(targetRange);
+
+            if (other == nullptr || other->index_ != index_) {
+                return E_INVALIDARG;
+            }
+
+            const u32 target = targetEndpoint == TextPatternRangeEndpoint_Start ? other->start_ : other->end_;
+
+            if (endpoint == TextPatternRangeEndpoint_Start) {
+                start_ = target > end_ ? end_ : target;
+            } else {
+                end_ = target < start_ ? start_ : target;
+            }
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE Select() override {
+            Win32UiaProvider::TextCopy copy;
+
+            if (!owner_->textValue(index_, copy)) {
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            }
+
+            const stl::StringView text(copy.bytes, copy.length);
+
+            const u32 length = utf16LengthOf(text);
+            const u32 start = start_ > length ? length : start_;
+            const u32 end = end_ > length ? length : end_;
+
+            owner_->queueSelection(
+                index_,
+                byteOffsetOfUtf16(text, start),
+                byteOffsetOfUtf16(text, end > start ? end : start)
+            );
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE AddToSelection() override {
+            // A single-line field has one selection slot; adding is selecting.
+            return Select();
+        }
+
+        HRESULT STDMETHODCALLTYPE RemoveFromSelection() override {
+            // Collapse onto the start of this range instead of dropping the
+            // caret somewhere unrelated.
+            Win32UiaProvider::TextCopy copy;
+
+            if (!owner_->textValue(index_, copy)) {
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            }
+
+            const stl::StringView text(copy.bytes, copy.length);
+
+            const u32 byte = byteOffsetOfUtf16(text, start_);
+
+            owner_->queueSelection(index_, byte, byte);
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE ScrollIntoView(WINBOOL) override {
+            // The field is one visible line; nothing to scroll.
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE GetChildren(SAFEARRAY** out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            SAFEARRAY* array = SafeArrayCreateVector(VT_UNKNOWN, 0, 0);
+
+            if (array == nullptr) {
+                return E_OUTOFMEMORY;
+            }
+
+            *out = array;
+
+            return S_OK;
+        }
+
+    private:
+        LONG addRef() noexcept {
+            return InterlockedIncrement(&refs_);
+        }
+
+        // Moves a UTF-16 offset by `count` code points, never splitting a
+        // surrogate pair or a UTF-8 sequence.
+        static u32 shiftUtf16(stl::StringView text, u32 unit, int count) noexcept {
+            const u32 length = static_cast<u32>(text.length());
+            u32 byte = byteOffsetOfUtf16(text, unit);
+
+            while (count > 0 && byte < length) {
+                byte += sequenceLength(text.data(), length, byte);
+                --count;
+            }
+
+            while (count < 0 && byte > 0u) {
+                --byte;
+
+                while (byte > 0u && isContinuationByte(text.data()[byte])) {
+                    --byte;
+                }
+
+                ++count;
+            }
+
+            return utf16OffsetOfByte(text, byte);
+        }
+
+        Win32UiaProvider* owner_;
+        u32 index_;
+        u32 start_;
+        u32 end_;
+        LONG refs_ = 1;
     };
 
     // One accessible node. All five interfaces are implemented on every node
@@ -218,7 +799,8 @@ namespace cx {
         , public IRawElementProviderFragmentRoot
         , public IRawElementProviderAdviseEvents
         , public IInvokeProvider
-        , public IValueProvider {
+        , public IValueProvider
+        , public ITextProvider {
     public:
         UiaNode(Win32UiaProvider* owner, u32 index) noexcept
             : owner_(owner)
@@ -254,6 +836,8 @@ namespace cx {
                 *out = static_cast<IInvokeProvider*>(this);
             } else if (IsEqualIID(iid, IID_IValueProvider) && patternApplies(UIA_ValuePatternId)) {
                 *out = static_cast<IValueProvider*>(this);
+            } else if (IsEqualIID(iid, IID_ITextProvider) && patternApplies(UIA_TextPatternId)) {
+                *out = static_cast<ITextProvider*>(this);
             } else {
                 return E_NOINTERFACE;
             }
@@ -304,6 +888,8 @@ namespace cx {
 
             if (patternId == UIA_InvokePatternId) {
                 *out = static_cast<IInvokeProvider*>(this);
+            } else if (patternId == UIA_TextPatternId) {
+                *out = static_cast<ITextProvider*>(this);
             } else {
                 *out = static_cast<IValueProvider*>(this);
             }
@@ -606,6 +1192,112 @@ namespace cx {
             return S_OK;
         }
 
+        // ---- ITextProvider --------------------------------------------
+        //
+        // Minimal but real: the document range, the caret/selection as one
+        // range, and range text/bounds. Select()/AddToSelection()/
+        // RemoveFromSelection() queue a selection write for the app thread.
+        // Labels and containers have no text pattern (only text fields do).
+
+        HRESULT STDMETHODCALLTYPE GetSelection(SAFEARRAY** out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = nullptr;
+
+            if (!current() || !patternApplies(UIA_TextPatternId)) {
+                return UIA_E_NOTSUPPORTED;
+            }
+
+            u32 start = 0;
+            u32 end = 0;
+
+            if (!owner_->selectionUnits(index_, start, end)) {
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            }
+
+            SAFEARRAY* array = SafeArrayCreateVector(VT_UNKNOWN, 0, 1);
+
+            if (array == nullptr) {
+                return E_OUTOFMEMORY;
+            }
+
+            auto* range = new (std::nothrow) UiaTextRange(owner_, index_, start, end);
+
+            if (range == nullptr) {
+                SafeArrayDestroy(array);
+
+                return E_OUTOFMEMORY;
+            }
+
+            LONG slot = 0;
+            IUnknown* value = static_cast<ITextRangeProvider*>(range);
+            SafeArrayPutElement(array, &slot, value);
+            // The array owns its reference now.
+            range->Release();
+
+            *out = array;
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE GetVisibleRanges(SAFEARRAY** out) override {
+            return GetSelection(out);
+        }
+
+        HRESULT STDMETHODCALLTYPE RangeFromChild(IRawElementProviderSimple*, ITextRangeProvider** out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = nullptr;
+
+            return UIA_E_NOTSUPPORTED;
+        }
+
+        HRESULT STDMETHODCALLTYPE RangeFromPoint(UiaPoint, ITextRangeProvider** out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = nullptr;
+
+            return UIA_E_NOTSUPPORTED;
+        }
+
+        HRESULT STDMETHODCALLTYPE get_DocumentRange(ITextRangeProvider** out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = nullptr;
+
+            if (!current() || !patternApplies(UIA_TextPatternId)) {
+                return UIA_E_NOTSUPPORTED;
+            }
+
+            auto* range = new (std::nothrow) UiaTextRange(owner_, index_, 0, owner_->documentUnits(index_));
+
+            if (range == nullptr) {
+                return E_OUTOFMEMORY;
+            }
+
+            *out = static_cast<ITextRangeProvider*>(range);
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE get_SupportedTextSelection(SupportedTextSelection* out) override {
+            if (out == nullptr) {
+                return E_POINTER;
+            }
+
+            *out = SupportedTextSelection_Single;
+
+            return S_OK;
+        }
+
     private:
         LONG addRef() noexcept {
             return InterlockedIncrement(&refs_);
@@ -631,6 +1323,10 @@ namespace cx {
             }
 
             if (patternId == UIA_ValuePatternId) {
+                return role == A11yRole::TextField;
+            }
+
+            if (patternId == UIA_TextPatternId) {
                 return role == A11yRole::TextField;
             }
 
@@ -760,6 +1456,146 @@ namespace cx {
         text.append(editText_, strlen(editText_));
 
         return true;
+    }
+
+    bool Win32UiaProvider::takeSelection(View const*& target, u32& start, u32& end) noexcept {
+        std::lock_guard<std::mutex> lock(editMutex_);
+
+        View const* pending = pendingSelect_.exchange(nullptr);
+
+        if (pending == nullptr) {
+            return false;
+        }
+
+        target = pending;
+        start = selectStart_;
+        end = selectEnd_;
+
+        return true;
+    }
+
+    void Win32UiaProvider::queueSelection(u32 index, u32 startByte, u32 endByte) noexcept {
+        View const* view = nullptr;
+        u32 length = 0;
+
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+
+            if (index >= snapshot_.nodeCount || snapshot_.nodes[index].view == nullptr
+                || !snapshot_.nodes[index].enabled || snapshot_.nodes[index].role != A11yRole::TextField) {
+                return;
+            }
+
+            view = snapshot_.nodes[index].view;
+            length = snapshot_.nodes[index].valueLength;
+        }
+
+        if (startByte > length) {
+            startByte = length;
+        }
+
+        if (endByte > length) {
+            endByte = length;
+        }
+
+        if (endByte < startByte) {
+            endByte = startByte;
+        }
+
+        std::lock_guard<std::mutex> lock(editMutex_);
+        selectStart_ = startByte;
+        selectEnd_ = endByte;
+        // Latest wins, like focus: a client can move a caret twice in one burst.
+        pendingSelect_.store(view);
+    }
+
+    bool Win32UiaProvider::textValue(u32 index, TextCopy& out) noexcept {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        if (index >= snapshot_.nodeCount) {
+            return false;
+        }
+
+        const stl::StringView text = snapshot_.valueOf(index);
+        const u32 length = static_cast<u32>(text.length() < sizeof(out.bytes) ? text.length() : sizeof(out.bytes));
+
+        if (length != 0u) {
+            memcpy(out.bytes, text.data(), length);
+        }
+
+        out.length = length;
+
+        return true;
+    }
+
+    bool Win32UiaProvider::selectionUnits(u32 index, u32& startUnits, u32& endUnits) noexcept {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        if (index >= snapshot_.nodeCount) {
+            return false;
+        }
+
+        const A11ySnapshotNode& node = snapshot_.nodes[index];
+        const stl::StringView text = snapshot_.valueOf(index);
+        const u32 caret = node.caret == a11yNoOffset ? 0u : node.caret;
+
+        if (node.selectionStart != a11yNoOffset && node.selectionEnd != a11yNoOffset
+            && node.selectionEnd > node.selectionStart) {
+            startUnits = utf16OffsetOfByte(text, node.selectionStart);
+            endUnits = utf16OffsetOfByte(text, node.selectionEnd);
+        } else {
+            startUnits = utf16OffsetOfByte(text, caret);
+            endUnits = startUnits;
+        }
+
+        return true;
+    }
+
+    u32 Win32UiaProvider::documentUnits(u32 index) noexcept {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        return index < snapshot_.nodeCount ? utf16LengthOf(snapshot_.valueOf(index)) : 0u;
+    }
+
+    BSTR Win32UiaProvider::textRangeBstr(u32 index, u32 startUnits, u32 endUnits) noexcept {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        if (index >= snapshot_.nodeCount) {
+            return SysAllocString(L"");
+        }
+
+        const stl::StringView text = snapshot_.valueOf(index);
+        const u32 start = byteOffsetOfUtf16(text, startUnits);
+        const u32 end = byteOffsetOfUtf16(text, endUnits);
+
+        return bstrFromUtf8(stl::StringView(text.data() + start, end > start ? end - start : 0u));
+    }
+
+    bool Win32UiaProvider::rangeBounds(u32 index, double& x, double& y, double& width, double& height) noexcept {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        if (index >= snapshot_.nodeCount) {
+            return false;
+        }
+
+        POINT origin{0, 0};
+        ClientToScreen(static_cast<HWND>(hwnd_), &origin);
+
+        const Rect bounds = snapshot_.nodes[index].bounds;
+        const double scale = scale_;
+
+        x = origin.x + static_cast<double>(bounds.x) * scale;
+        y = origin.y + static_cast<double>(bounds.y) * scale;
+        width = static_cast<double>(bounds.w) * scale;
+        height = static_cast<double>(bounds.h) * scale;
+
+        return true;
+    }
+
+    IRawElementProviderSimple* Win32UiaProvider::nodeProvider(u32 index) noexcept {
+        UiaNode* node = nodeObject(index);
+
+        return node != nullptr ? static_cast<IRawElementProviderSimple*>(node) : nullptr;
     }
 
     bool Win32UiaProvider::handleGetObject(u64 wParam, i64 lParam, i64& result) noexcept {
@@ -1132,6 +1968,12 @@ namespace cx {
                 case A11yEventKind::TextDeleted:
                     raiseAutomationEvent(event.node, UIA_Text_TextChangedEventId);
                     break;
+                case A11yEventKind::TextCaretMoved:
+                case A11yEventKind::TextSelectionChanged:
+                    // UIA has one text-selection event and no dedicated caret
+                    // event; a caret move is an empty selection to a client.
+                    raiseAutomationEvent(event.node, UIA_Text_TextSelectionChangedEventId);
+                    break;
                 case A11yEventKind::ChildAdded:
                     raiseStructureChanged(event.node, StructureChangeType_ChildAdded, event.child);
                     break;
@@ -1167,6 +2009,11 @@ namespace cx {
             case UIA_IsEnabledPropertyId:
                 value->vt = VT_BOOL;
                 value->boolVal = node.enabled ? VARIANT_TRUE : VARIANT_FALSE;
+                return S_OK;
+            case UIA_IsValuePatternAvailablePropertyId:
+            case UIA_IsTextPatternAvailablePropertyId:
+                value->vt = VT_BOOL;
+                value->boolVal = node.role == A11yRole::TextField ? VARIANT_TRUE : VARIANT_FALSE;
                 return S_OK;
             case UIA_HasKeyboardFocusPropertyId:
                 value->vt = VT_BOOL;
@@ -1289,6 +2136,12 @@ namespace cx {
         return provider != nullptr && provider->takeEdit(target, text) ? target : nullptr;
     }
 
+    View const* win32UiaTakeSelection(Win32UiaProvider* provider, u32& start, u32& end) noexcept {
+        View const* target = nullptr;
+
+        return provider != nullptr && provider->takeSelection(target, start, end) ? target : nullptr;
+    }
+
     void* win32UiaRootProvider(Win32UiaProvider* provider) noexcept {
         return provider != nullptr ? static_cast<void*>(provider->root()) : nullptr;
     }
@@ -1329,6 +2182,10 @@ namespace cx {
     }
 
     View const* win32UiaTakeEdit(Win32UiaProvider*, stl::Buffer&) noexcept {
+        return nullptr;
+    }
+
+    View const* win32UiaTakeSelection(Win32UiaProvider*, u32&, u32&) noexcept {
         return nullptr;
     }
 

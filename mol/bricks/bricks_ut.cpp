@@ -643,7 +643,19 @@ STD_TEST_SUITE(BricksString) {
         STD_INSIST(!field->onEvent(ime));
         STD_INSIST(!field->composing());
         STD_INSIST(!field->a11ySetValue(StringView(u8"nope")));
+        // B18's granular seam obeys the same one enabled state: no insert,
+        // delete, caret or selection write lands on a disabled field.
+        STD_INSIST(!field->a11yInsertText(0u, StringView(u8"x")));
+        STD_INSIST(!field->a11yDeleteText(0u, 2u));
+        STD_INSIST(!field->a11ySetCaretOffset(2u));
+        STD_INSIST(!field->a11ySetSelection(0u, 4u));
         STD_INSIST(field->Value() == StringView(u8"keep"));
+        // Reads stay honest (setValue() left the caret at the end); only the
+        // writes are refused, so the caret did not move to 2 and nothing got
+        // selected.
+        STD_INSIST(field->a11yCaretOffset() == 4u);
+        STD_INSIST(field->a11ySelectionStart() == cx::a11yNoOffset);
+        STD_INSIST(field->a11ySelectionEnd() == cx::a11yNoOffset);
 
         // Tab starts at the button: the disabled field is not in the cycle.
         STD_INSIST(bench.handle(keyEvent(cx::Key::Tab)));
