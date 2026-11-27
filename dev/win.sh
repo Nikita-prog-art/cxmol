@@ -206,6 +206,17 @@ grep -q 'OK:' "$log" || die "test.exe printed no OK summary"
 # a gate that silently lost them (a stale object, a wrong guard) must not pass.
 grep -q 'HostWin32::' "$log" || die "test.exe did not run the HostWin32 suite"
 grep -q 'HostWin32Uia::' "$log" || die "test.exe did not run the HostWin32Uia suite"
+# B3 rule: the Windows build has no SDL3 host, so UIA is Win32-host-only. The
+# line is printed by HostSDL3::WindowsBuildHasNoSdl3Window; the exact match
+# fails if a future Windows build gains SDL3 without the provider work
+# (docs/ARCH.md §10 records the rule and the wndproc-subclass path).
+grep -q 'HostSDL3::' "$log" || die "test.exe did not run the HostSDL3 suite"
+# WSL interop gives the .exe's stdout CRLF line endings; strip the CR while
+# capturing, so both the exact match and the echoed line are clean.
+sdl3_host=$(grep '^sdl3: windows ' "$log" | tail -n 1 | tr -d '\r')
+[ -n "$sdl3_host" ] || die "test.exe printed no sdl3 Windows host line"
+[ "$sdl3_host" = 'sdl3: windows compiled=0 uia=win32-only' ] || die "the Windows build claims an SDL3 host ($sdl3_host); B3 rule: Win32 host on Windows (docs/ARCH.md §10)"
+say "test.exe: $sdl3_host"
 # UIA events: the live client must attach and receive the scripted focus,
 # property and structure events. A silent fallback (live=0) fails the gate.
 uia_events=$(grep '^win32uia: events ' "$log" | tail -n 1)
