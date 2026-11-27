@@ -216,6 +216,7 @@ namespace cx {
     class UiaNode final: public IRawElementProviderSimple
         , public IRawElementProviderFragment
         , public IRawElementProviderFragmentRoot
+        , public IRawElementProviderAdviseEvents
         , public IInvokeProvider
         , public IValueProvider {
     public:
@@ -247,6 +248,8 @@ namespace cx {
                 *out = static_cast<IRawElementProviderFragment*>(this);
             } else if (IsEqualIID(iid, IID_IRawElementProviderFragmentRoot) && index_ == 0u) {
                 *out = static_cast<IRawElementProviderFragmentRoot*>(this);
+            } else if (IsEqualIID(iid, IID_IRawElementProviderAdviseEvents)) {
+                *out = static_cast<IRawElementProviderAdviseEvents*>(this);
             } else if (IsEqualIID(iid, IID_IInvokeProvider) && patternApplies(UIA_InvokePatternId)) {
                 *out = static_cast<IInvokeProvider*>(this);
             } else if (IsEqualIID(iid, IID_IValueProvider) && patternApplies(UIA_ValuePatternId)) {
@@ -273,6 +276,8 @@ namespace cx {
 
             return static_cast<ULONG>(refs);
         }
+
+        std::atomic<i32> advised_{0};
 
         // ---- IRawElementProviderSimple ---------------------------------
 
@@ -336,6 +341,35 @@ namespace cx {
             // Required: without it UiaReturnRawElementProvider fails and UIA
             // serves the default HWND provider instead.
             return UiaHostProviderFromHwnd(static_cast<HWND>(owner_->hostWindow()), out);
+        }
+
+        // ---- IRawElementProviderAdviseEvents ---------------------------
+        //
+        // UI Automation tells a server-side provider which events a client has
+        // started and stopped listening to. The counts are diagnostics only
+        // (CX_UIA_TRACE); the provider raises every event unconditionally and
+        // lets UI Automation filter, which keeps the event path identical for
+        // in-process and out-of-process clients.
+        HRESULT STDMETHODCALLTYPE AdviseEventAdded(EVENTID eventId, SAFEARRAY* propertyIds) override {
+            (void)propertyIds;
+            advised_.fetch_add(1);
+
+            if (getenv("CX_UIA_TRACE") != nullptr) {
+                fprintf(stderr, "uia trace: advise added event=%d\n", static_cast<int>(eventId));
+            }
+
+            return S_OK;
+        }
+
+        HRESULT STDMETHODCALLTYPE AdviseEventRemoved(EVENTID eventId, SAFEARRAY* propertyIds) override {
+            (void)propertyIds;
+            advised_.fetch_sub(1);
+
+            if (getenv("CX_UIA_TRACE") != nullptr) {
+                fprintf(stderr, "uia trace: advise removed event=%d\n", static_cast<int>(eventId));
+            }
+
+            return S_OK;
         }
 
         // ---- IRawElementProviderFragment -------------------------------
@@ -990,7 +1024,12 @@ namespace cx {
             return;
         }
 
-        UiaRaiseAutomationPropertyChangedEvent(static_cast<IRawElementProviderSimple*>(node), id, oldValue, newValue);
+        const HRESULT hr = UiaRaiseAutomationPropertyChangedEvent(static_cast<IRawElementProviderSimple*>(node), id, oldValue, newValue);
+
+        if (getenv("CX_UIA_TRACE") != nullptr) {
+            fprintf(stderr, "uia trace: property index=%u id=%d vt=%d hr=0x%08lx\n", static_cast<unsigned>(index), static_cast<int>(id), static_cast<int>(newValue.vt), static_cast<unsigned long>(hr));
+        }
+
         node->Release();
     }
 
@@ -1001,13 +1040,27 @@ namespace cx {
             return;
         }
 
-        int runtimeId[2] = {UiaAppendRuntimeId, static_cast<int>(child) + 1};
+        // Null runtime id: this is the only shape UIA accepts from this
+        // provider. Every non-empty form (the child's or the parent's runtime
+        // id) drops the event for the dedicated structure-changed handler,
+        // in-process and out-of-process alike (measured on Windows 11; see
+        // docs/ARCH.md §15).
         const HRESULT hr = UiaRaiseStructureChangedEvent(
             static_cast<IRawElementProviderSimple*>(node),
             type,
             nullptr,
             0
         );
+        // The same change on the generic automation-event route. Measured on
+        // Windows 11 under WSL interop: the dedicated structure-changed handler
+        // of an *out-of-process* client is never called (checked with a null,
+        // the child's and the parent's runtime id, and with Subtree/Children/
+        // desktop scopes), while UIA_StructureChangedEventId raised with
+        // UiaRaiseAutomationEvent is delivered to a subscriber of the same
+        // event id. Both are raised, so in-process clients (test.exe, the
+        // dedicated handler) and out-of-process clients (app/uia_client, the
+        // automation-event handler) see the structure change.
+        UiaRaiseAutomationEvent(static_cast<IRawElementProviderSimple*>(node), UIA_StructureChangedEventId);
 
         if (getenv("CX_UIA_TRACE") != nullptr) {
             fprintf(stderr, "uia trace: structure parent=%u type=%d child=%u hr=0x%08lx\n", static_cast<unsigned>(parent), static_cast<int>(type), static_cast<unsigned>(child), static_cast<unsigned long>(hr));
