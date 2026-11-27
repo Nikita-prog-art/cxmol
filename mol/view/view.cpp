@@ -1163,6 +1163,45 @@ namespace cx {
         return false;
     }
 
+    u32 View::a11yCaretOffset() const noexcept {
+        return a11yNoOffset;
+    }
+
+    u32 View::a11ySelectionStart() const noexcept {
+        return a11yNoOffset;
+    }
+
+    u32 View::a11ySelectionEnd() const noexcept {
+        return a11yNoOffset;
+    }
+
+    bool View::a11yInsertText(u32 offset, stl::StringView text) {
+        (void)offset;
+        (void)text;
+
+        return false;
+    }
+
+    bool View::a11yDeleteText(u32 start, u32 end) {
+        (void)start;
+        (void)end;
+
+        return false;
+    }
+
+    bool View::a11ySetCaretOffset(u32 offset) {
+        (void)offset;
+
+        return false;
+    }
+
+    bool View::a11ySetSelection(u32 start, u32 end) {
+        (void)start;
+        (void)end;
+
+        return false;
+    }
+
     void dumpViewTree(View const& root, stl::Buffer& out) {
         dumpViewLine(root, out, 0);
     }

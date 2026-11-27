@@ -118,6 +118,9 @@ namespace cx {
             node.parent = parent;
             node.focused = view.focused();
             node.enabled = view.a11yEnabled();
+            node.caret = view.a11yCaretOffset();
+            node.selectionStart = view.a11ySelectionStart();
+            node.selectionEnd = view.a11ySelectionEnd();
 
             state.scratch.reset();
             view.a11yName(state.scratch);
