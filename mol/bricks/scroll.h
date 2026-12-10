@@ -56,7 +56,8 @@ namespace cx {
         Size measureContent(Constraints constraints) const override;
         void arrangeContent(Rect content) override;
 
-    private:
+        // A subclass that paints its own background (a transcript on the page
+        // background, a tinted panel) still wants the standard indicator bars.
         void paintIndicators(DrawList& out) const;
     };
 }
