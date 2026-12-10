@@ -5,6 +5,12 @@
 #include <std/sys/crt.h>
 #include <std/sys/plat.h>
 
+#if defined(_WIN32)
+    #include <windows.h>
+#else
+    #include <unistd.h>
+#endif
+
 namespace cx {
     namespace {
         // Wait slice. A real wait sleeps in 1 ms slices so an event injected
@@ -17,18 +23,14 @@ namespace cx {
                 return;
             }
 
-            // stdPoll with no descriptors is the portable sleep(stdwin has no
-            // public sleep; this is its millisecond-granularity wait).
-            auto ms = (int)((us + 999) / 1000);
-
-            if (ms < 1) {
-                ms = 1;
-            }
-
-            while (stl::stdPoll(nullptr, 0, ms) < 0) {
-                // EINTR: the remaining time is not tracked, so just give up.
-                break;
-            }
+            // A real sleep, not stdPoll(nullptr, 0, ms): stdwin's poll returns 0
+            // for an empty descriptor set without waiting, so polling it turned
+            // every HeadlessHost::wait() into a spin that burned a full core.
+#if defined(_WIN32)
+            ::Sleep(static_cast<DWORD>((us + 999) / 1000));
+#else
+            ::usleep(static_cast<useconds_t>(us));
+#endif
         }
     }
 
