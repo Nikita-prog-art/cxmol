@@ -10,7 +10,9 @@
 #include <mol/bricks/label.h>
 #include <mol/bricks/list.h>
 #include <mol/bricks/page.h>
+#include <mol/bricks/paragraph.h>
 #include <mol/bricks/row.h>
 #include <mol/bricks/scroll.h>
 #include <mol/bricks/string.h>
+#include <mol/bricks/text_area.h>
 #include <mol/bricks/theme.h>
