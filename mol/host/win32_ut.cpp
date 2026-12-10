@@ -451,6 +451,70 @@ STD_TEST_SUITE(HostWin32) {
     // smaller presented canvas is scaled like present()), and byte-identical
     // across two captures. The window stays hidden, so this test neither shows
     // a window nor steals focus; the readback comes from the retained DIB.
+    // Typed text follows the keyboard layout: ToUnicode rides on the KeyDown
+    // event, a duplicate WM_CHAR is dropped, and a surrogate pair (an emoji)
+    // commits once as UTF-8.
+    STD_TEST(TypesLayoutTextAndCombinesSurrogates) {
+        Win32Host host(HostConfig{u8"win32 text input", Size{64.0f, 48.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+
+        HWND window = static_cast<HWND>(host.windowHandle());
+
+        STD_INSIST(window != nullptr);
+
+        Event event;
+
+        while (host.poll(event)) {
+        }
+
+        // Cyrillic П: a Russian layout key with no ASCII meaning.
+        SendMessageW(window, WM_CHAR, 0x041Fu, 0);
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::CompositionCommit);
+        STD_INSIST(event.text == StringView(u8"П"));
+
+        // U+1F600 arrives as two UTF-16 units and commits once.
+        SendMessageW(window, WM_CHAR, 0xD83Du, 0);
+        SendMessageW(window, WM_CHAR, 0xDE00u, 0);
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::CompositionCommit);
+        STD_INSIST(event.text == StringView(u8"\xF0\x9F\x98\x80"));
+
+        bool extra = false;
+
+        while (host.poll(event)) {
+            extra = extra || event.type == EventType::CompositionCommit;
+        }
+
+        STD_INSIST(!extra);
+
+        // A printable key types with the KeyDown event; its WM_CHAR is dropped.
+        SendMessageW(window, WM_KEYDOWN, 'A', 0x001E0001);
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::KeyDown);
+        STD_INSIST(!event.text.empty());
+
+        // The layout decides the character (this machine types Cyrillic from the
+        // same key); the WM_CHAR for that keystroke must be the duplicate.
+        const u8* bytes = event.text.data();
+        u32 unit = static_cast<u8>(bytes[0]);
+
+        if (event.text.length() == 2) {
+            unit = ((static_cast<u32>(bytes[0] & 0x1Fu)) << 6) | static_cast<u32>(bytes[1] & 0x3Fu);
+        }
+
+        SendMessageW(window, WM_CHAR, unit, 0);
+
+        bool typedAgain = false;
+
+        while (host.poll(event)) {
+            typedAgain = typedAgain || event.type == EventType::CompositionCommit;
+        }
+
+        STD_INSIST(!typedAgain);
+    }
+
     // present(canvas, damage) copies only the damage rectangles into the
     // retained DIB: the rest of the previously presented frame stays byte for
     // byte, so the next WM_PAINT still shows the whole window.
