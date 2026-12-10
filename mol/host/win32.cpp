@@ -456,6 +456,14 @@ namespace cx {
         u8 textBuffer[128] = {};
         u32 textLength = 0;
         bool hasPending = false;
+        // The character ToUnicode resolved for the last KeyDown. A printable key
+        // delivers its text with the key event, so the WM_CHAR Windows generates
+        // for the same keystroke must not type it a second time.
+        u8 lastKeyText[16] = {};
+        u32 lastKeyTextLength = 0;
+        // A WM_CHAR for an astral code point arrives as a high surrogate and then
+        // a low one; 0 when no half pair is pending.
+        u32 pendingHighSurrogate = 0;
 
         // Retained frame: a top-down 32bpp DIB, so WM_PAINT can repaint the
         // window without the app handing the canvas over again.
@@ -503,6 +511,13 @@ namespace cx {
         bool ensureDib(i32 width, i32 height);
         void deleteDib();
         void copyCanvas(Canvas const& canvas);
+        // Decodes one UTF-16 unit of typed text (surrogate pairs included) and
+        // commits it, unless the last KeyDown already delivered the same bytes.
+        void emitChar(u32 codepoint);
+        // Resolves the text a key produces in the current keyboard layout, as
+        // UTF-8; returns 0 for a control character (Enter, Tab, Escape) or a dead
+        // key, which stay key events.
+        u32 keyText(UINT vk, UINT scan, u8* out, u32 capacity) const;
         void copyCanvasDamage(Canvas const& canvas, Rect const* rects, u32 count);
         void blitDamage(HDC dc, Rect const* rects, u32 count);
         u64 hashDib() const;
@@ -732,6 +747,92 @@ namespace cx {
         dibWidth = 0;
         dibHeight = 0;
         checksum = 0;
+    }
+
+    void Win32Host::Impl::emitChar(u32 codepoint) {
+        if (codepoint >= 0xD800u && codepoint <= 0xDBFFu) {
+            pendingHighSurrogate = codepoint;
+
+            return;
+        }
+
+        if (codepoint >= 0xDC00u && codepoint <= 0xDFFFu) {
+            if (pendingHighSurrogate == 0) {
+                return;
+            }
+
+            codepoint = 0x10000u + ((pendingHighSurrogate - 0xD800u) << 10) + (codepoint - 0xDC00u);
+            pendingHighSurrogate = 0;
+        } else if (pendingHighSurrogate != 0) {
+            pendingHighSurrogate = 0;
+        }
+
+        textLength = utf8Encode(codepoint, textBuffer);
+
+        bool duplicate = textLength == lastKeyTextLength;
+
+        for (u32 i = 0; duplicate && i < textLength; ++i) {
+            duplicate = textBuffer[i] == lastKeyText[i];
+        }
+
+        if (duplicate) {
+            lastKeyTextLength = 0;
+            textLength = 0;
+
+            return;
+        }
+
+        lastKeyTextLength = 0;
+
+        Event event;
+
+        event.type = EventType::CompositionCommit;
+        event.text = stl::StringView(textBuffer, static_cast<size_t>(textLength));
+        emit(event);
+    }
+
+    u32 Win32Host::Impl::keyText(UINT vk, UINT scan, u8* out, u32 capacity) const {
+        BYTE keyState[256];
+
+        if (!GetKeyboardState(keyState)) {
+            return 0;
+        }
+
+        wchar_t wide[8];
+        const int units = ToUnicode(vk, scan, keyState, wide, 8, 0);
+
+        if (units <= 0) {
+            // Dead key (-1) or nothing: the key event carries no text.
+            return 0;
+        }
+
+        u32 length = 0;
+
+        for (int i = 0; i < units; ++i) {
+            u32 codepoint = static_cast<u32>(static_cast<u16>(wide[i]));
+
+            if (codepoint < 0x20u || codepoint == 0x7Fu) {
+                // Enter, Tab, Backspace, Escape: editing keys, not text.
+                return 0;
+            }
+
+            if (codepoint >= 0xD800u && codepoint <= 0xDBFFu && i + 1 < units) {
+                const u32 low = static_cast<u32>(static_cast<u16>(wide[i + 1]));
+
+                if (low >= 0xDC00u && low <= 0xDFFFu) {
+                    codepoint = 0x10000u + ((codepoint - 0xD800u) << 10) + (low - 0xDC00u);
+                    ++i;
+                }
+            }
+
+            if (length + 4u > capacity) {
+                break;
+            }
+
+            length += utf8Encode(codepoint, out + length);
+        }
+
+        return length;
     }
 
     void Win32Host::Impl::copyCanvas(Canvas const& canvas) {
@@ -1007,6 +1108,10 @@ namespace cx {
                 event.type = EventType::KeyDown;
                 event.key = Win32Host::keyFromVirtualKey(static_cast<u32>(wParam));
                 event.mods = modsNow();
+                // The keyboard layout decides the character: a Russian layout
+                // types Cyrillic here, and Shift produces the uppercase form.
+                lastKeyTextLength = keyText(static_cast<UINT>(wParam), static_cast<UINT>((lParam >> 16) & 0xFFu), lastKeyText, sizeof(lastKeyText));
+                event.text = stl::StringView(lastKeyText, static_cast<size_t>(lastKeyTextLength));
                 emit(event);
                 return 0;
             }
@@ -1043,8 +1148,19 @@ namespace cx {
 
                             textLength = 0;
 
-                            for (LONG i = 0; i < copied / static_cast<LONG>(sizeof(wchar_t)); ++i) {
-                                const u32 codepoint = static_cast<u32>(static_cast<u16>(wide[i]));
+                            const LONG units = copied / static_cast<LONG>(sizeof(wchar_t));
+
+                            for (LONG i = 0; i < units; ++i) {
+                                u32 codepoint = static_cast<u32>(static_cast<u16>(wide[i]));
+
+                                if (codepoint >= 0xD800u && codepoint <= 0xDBFFu && i + 1 < units) {
+                                    const u32 low = static_cast<u32>(static_cast<u16>(wide[i + 1]));
+
+                                    if (low >= 0xDC00u && low <= 0xDFFFu) {
+                                        codepoint = 0x10000u + ((codepoint - 0xD800u) << 10) + (low - 0xDC00u);
+                                        ++i;
+                                    }
+                                }
 
                                 if (textLength + 4u < sizeof(textBuffer)) {
                                     textLength += utf8Encode(codepoint, textBuffer + textLength);
@@ -1073,13 +1189,28 @@ namespace cx {
                 return 0;
             }
             case WM_IME_CHAR: {
-                textLength = utf8Encode(static_cast<u32>(wParam), textBuffer);
+                emitChar(static_cast<u32>(static_cast<u16>(wParam)));
+                return 0;
+            }
+            case WM_CHAR: {
+                const u32 codepoint = static_cast<u32>(static_cast<u16>(wParam));
 
-                Event event;
+                // Control characters are editing keys (Enter, Tab, Backspace) and
+                // already arrived as KeyDown.
+                if (codepoint < 0x20u || codepoint == 0x7Fu) {
+                    return 0;
+                }
 
-                event.type = EventType::CompositionCommit;
-                event.text = stl::StringView(textBuffer, static_cast<size_t>(textLength));
-                emit(event);
+                emitChar(codepoint);
+                return 0;
+            }
+            case WM_UNICHAR: {
+                if (wParam == 0xFFFFu) {
+                    // UNICODE_NOCHAR: answer TRUE to say this window wants text.
+                    return TRUE;
+                }
+
+                emitChar(static_cast<u32>(wParam));
                 return 0;
             }
             case WM_IME_SETCONTEXT:
@@ -1087,7 +1218,6 @@ namespace cx {
             case WM_IME_NOTIFY:
             case WM_IME_SELECT:
             case WM_IME_COMPOSITIONFULL:
-            case WM_CHAR:
             case WM_SYSCHAR:
                 return 0;
             default:
