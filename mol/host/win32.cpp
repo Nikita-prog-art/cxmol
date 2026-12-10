@@ -4,6 +4,7 @@
 #include <mol/host/win32_uia.h>
 
 #include <mol/gl/gl_api.h>
+#include <mol/paint/damage.h>
 #include <mol/time/clock.h>
 
 #include <std/sys/atomic.h>
@@ -465,6 +466,7 @@ namespace cx {
         i32 dibWidth = 0;
         i32 dibHeight = 0;
         u64 checksum = 0;
+        bool checksumDirty = false;
         u64 presents = 0;
 
         // UI Automation provider (mol/host/win32_uia.cpp); null until
@@ -501,6 +503,9 @@ namespace cx {
         bool ensureDib(i32 width, i32 height);
         void deleteDib();
         void copyCanvas(Canvas const& canvas);
+        void copyCanvasDamage(Canvas const& canvas, Rect const* rects, u32 count);
+        void blitDamage(HDC dc, Rect const* rects, u32 count);
+        u64 hashDib() const;
 
         bool createGl();
         bool makeGlCurrent();
@@ -763,6 +768,60 @@ namespace cx {
         }
 
         checksum = hash;
+        checksumDirty = false;
+    }
+
+    void Win32Host::Impl::copyCanvasDamage(Canvas const& canvas, Rect const* rects, u32 count) {
+        // Same byte swap as copyCanvas, restricted to the damage rectangles: the
+        // rest of the DIB still holds the last presented frame.
+        for (u32 i = 0; i < count; ++i) {
+            const i32 x0 = static_cast<i32>(rects[i].x);
+            const i32 y0 = static_cast<i32>(rects[i].y);
+            const i32 x1 = static_cast<i32>(rects[i].right());
+            const i32 y1 = static_cast<i32>(rects[i].bottom());
+
+            for (i32 y = y0; y < y1; ++y) {
+                const u8* src = canvas.row(y) + static_cast<size_t>(x0) * 4u;
+                u8* dst = dibBits + static_cast<size_t>(y) * static_cast<size_t>(dibWidth) * 4u + static_cast<size_t>(x0) * 4u;
+
+                for (i32 x = x0; x < x1; ++x) {
+                    dst[0] = src[2];
+                    dst[1] = src[1];
+                    dst[2] = src[0];
+                    dst[3] = src[3];
+                    src += 4;
+                    dst += 4;
+                }
+            }
+        }
+
+        checksumDirty = true;
+    }
+
+    void Win32Host::Impl::blitDamage(HDC dc, Rect const* rects, u32 count) {
+        for (u32 i = 0; i < count; ++i) {
+            const i32 x = static_cast<i32>(rects[i].x);
+            const i32 y = static_cast<i32>(rects[i].y);
+            const i32 width = static_cast<i32>(rects[i].w);
+            const i32 height = static_cast<i32>(rects[i].h);
+
+            if (width > 0 && height > 0) {
+                BitBlt(dc, x, y, width, height, memDc, x, y, SRCCOPY);
+            }
+        }
+    }
+
+    u64 Win32Host::Impl::hashDib() const {
+        constexpr u64 fnvOffset = 14695981039346656037ull;
+        constexpr u64 fnvPrime = 1099511628211ull;
+        u64 hash = fnvOffset;
+        const size_t bytes = static_cast<size_t>(dibWidth) * static_cast<size_t>(dibHeight) * 4u;
+
+        for (size_t i = 0; i < bytes; ++i) {
+            hash = (hash ^ static_cast<u64>(dibBits[i])) * fnvPrime;
+        }
+
+        return hash;
     }
 
     bool Win32Host::Impl::ensureClass() noexcept {
@@ -1666,6 +1725,40 @@ namespace cx {
         }
     }
 
+    void Win32Host::present(Canvas const& canvas, Damage const& damage) {
+        if (!impl_) {
+            return;
+        }
+
+        // A partial present is a pure 1:1 BitBlt. When the canvas is not exactly
+        // the client's pixel rectangle (the scale mismatch the full present
+        // stretches, or a window still being resized) the whole frame goes
+        // through the full path instead of blitting the wrong pixels.
+        if (canvas.empty() || canvas.width != impl_->dibWidth || canvas.height != impl_->dibHeight ||
+            canvas.width != static_cast<i32>(impl_->pixels.w) ||
+            canvas.height != static_cast<i32>(impl_->pixels.h)) {
+            present(canvas);
+
+            return;
+        }
+
+        Rect rects[Damage::maxRects];
+        const u32 count = pixelDamage(damage, canvas.width, canvas.height, rects);
+
+        if (!impl_->hwnd || impl_->destroyed || count == 0) {
+            return;
+        }
+
+        ++impl_->presents;
+        impl_->frameNeeded = false;
+
+        impl_->copyCanvasDamage(canvas, rects, count);
+
+        if (impl_->windowDc) {
+            impl_->blitDamage(impl_->windowDc, rects, count);
+        }
+    }
+
     bool Win32Host::enableGl() noexcept {
         if (!impl_ || !impl_->hwnd || impl_->destroyed) {
             return false;
@@ -1832,7 +1925,19 @@ namespace cx {
     }
 
     u64 Win32Host::presentedChecksum() const noexcept {
-        return impl_ ? impl_->checksum : 0;
+        if (!impl_) {
+            return 0;
+        }
+
+        // A damage-limited present only copies the changed rectangles, so the
+        // checksum of the retained DIB is rebuilt on demand instead of after
+        // every partial copy (the full path keeps it current for free).
+        if (impl_->checksumDirty) {
+            impl_->checksum = impl_->hashDib();
+            impl_->checksumDirty = false;
+        }
+
+        return impl_->checksum;
     }
 
     Color Win32Host::presentedPixel(i32 x, i32 y) const noexcept {
