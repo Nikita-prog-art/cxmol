@@ -6,6 +6,7 @@
     #include <mol/host/win32.h>
     #include <mol/time/clock.h>
 
+    #include <std/lib/buffer.h>
     #include <std/tst/ut.h>
 
     #include <stdio.h>
@@ -450,6 +451,96 @@ STD_TEST_SUITE(HostWin32) {
     // smaller presented canvas is scaled like present()), and byte-identical
     // across two captures. The window stays hidden, so this test neither shows
     // a window nor steals focus; the readback comes from the retained DIB.
+    // present(canvas, damage) copies only the damage rectangles into the
+    // retained DIB: the rest of the previously presented frame stays byte for
+    // byte, so the next WM_PAINT still shows the whole window.
+    STD_TEST(PresentDamageLimitedCopiesOnlyThatRect) {
+        Win32Host host(HostConfig{u8"win32 damage present", Size{64.0f, 48.0f}, 1.0f});
+
+        STD_INSIST(host.available());
+
+        Event event;
+
+        while (host.poll(event)) {
+        }
+
+        const Size pixels = host.pixelSize();
+        const i32 width = (i32)pixels.w;
+        const i32 height = (i32)pixels.h;
+
+        STD_INSIST(width > 8);
+        STD_INSIST(height > 8);
+
+        Buffer first;
+        Buffer second;
+
+        first.zero((size_t)width * (size_t)height * 4u);
+        second.zero((size_t)width * (size_t)height * 4u);
+
+        const Color a{10, 20, 30, 255};
+        const Color b{200, 100, 50, 255};
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                const size_t at = ((size_t)y * (size_t)width + (size_t)x) * 4u;
+
+                static_cast<u8*>(first.mutData())[at + 0] = a.r;
+                static_cast<u8*>(first.mutData())[at + 1] = a.g;
+                static_cast<u8*>(first.mutData())[at + 2] = a.b;
+                static_cast<u8*>(first.mutData())[at + 3] = a.a;
+                static_cast<u8*>(second.mutData())[at + 0] = b.r;
+                static_cast<u8*>(second.mutData())[at + 1] = b.g;
+                static_cast<u8*>(second.mutData())[at + 2] = b.b;
+                static_cast<u8*>(second.mutData())[at + 3] = b.a;
+            }
+        }
+
+        Canvas canvasA{width, height, width * 4, static_cast<u8*>(first.mutData())};
+        Canvas canvasB{width, height, width * 4, static_cast<u8*>(second.mutData())};
+
+        host.present(canvasA);
+
+        Damage damage;
+
+        damage.add(Rect{0.0f, 0.0f, 8.0f, 8.0f});
+        host.present(canvasB, damage);
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                const bool inside = x < 8 && y < 8;
+
+                STD_INSIST(host.presentedPixel(x, y) == (inside ? b : a));
+            }
+        }
+
+        // The lazy checksum describes the merged DIB, so it matches a full
+        // present of the same pixels.
+        const u64 merged = host.presentedChecksum();
+
+        Buffer mergedPixels;
+
+        mergedPixels.zero((size_t)width * (size_t)height * 4u);
+
+        for (i32 y = 0; y < height; ++y) {
+            for (i32 x = 0; x < width; ++x) {
+                const size_t at = ((size_t)y * (size_t)width + (size_t)x) * 4u;
+                const Color color = (x < 8 && y < 8) ? b : a;
+                u8* pixel = static_cast<u8*>(mergedPixels.mutData()) + at;
+
+                pixel[0] = color.r;
+                pixel[1] = color.g;
+                pixel[2] = color.b;
+                pixel[3] = color.a;
+            }
+        }
+
+        Canvas mergedCanvas{width, height, width * 4,
+                            static_cast<u8*>(mergedPixels.mutData())};
+
+        host.present(mergedCanvas);
+        STD_INSIST(host.presentedChecksum() == merged);
+    }
+
     STD_TEST(CaptureClientAreaIsNonBlankAndDeterministic) {
         // Large enough that Windows' minimum tracking size does not clamp the
         // client rectangle, so the capture extent is exactly the requested

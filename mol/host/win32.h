@@ -90,6 +90,12 @@ namespace cx {
         // Client area in physical pixels.
         Size pixelSize() const noexcept override;
 
+        // Damage-limited present: copies only the pixel rectangles covered by
+        // `damage` into the retained DIB and BitBlts exactly those rectangles,
+        // so an unchanged frame costs no pixels. Falls back to the full present
+        // when the canvas is not the client's pixel size (the stretch path).
+        void present(Canvas const& canvas, Damage const& damage) override;
+
         // Shows the window normally (SW_SHOWNORMAL) for the interactive path.
         // The host itself never shows the window on construction, so apps own
         // visibility; a destroyed/absent window makes this a no-op.
