@@ -19,15 +19,21 @@ namespace cx {
     // pools, not by frames.
     namespace {
         struct DeadArena {
+            DeadArena(ObjPool::Ref arena, DeadArena* next);
+
             ObjPool::Ref arena;
             DeadArena* next;
         };
 
+        // The quarantine list itself lives in an arena of its own: its nodes hold
+        // the refs that keep dead pools alive, so no pool it manages could own it.
+        // That arena is released when the graveyard goes, which destroys the nodes
+        // and with them the pools they were holding.
         struct ArenaGraveyard {
-            DeadArena* head;
+            ObjPool::Ref nodes;
+            DeadArena* head = nullptr;
 
             ArenaGraveyard();
-            ~ArenaGraveyard();
 
             void bury(ObjPool::Ref arena);
         };
@@ -48,21 +54,19 @@ namespace cx {
         }
     }
 
-    ArenaGraveyard::ArenaGraveyard()
-        : head(nullptr)
+    DeadArena::DeadArena(ObjPool::Ref arena, DeadArena* next)
+        : arena(stl::move(arena))
+        , next(next)
     {
     }
 
-    ArenaGraveyard::~ArenaGraveyard() {
-        while (head) {
-            DeadArena* next = head->next;
-            delete head;
-            head = next;
-        }
+    ArenaGraveyard::ArenaGraveyard()
+        : nodes(ObjPool::fromMemory())
+    {
     }
 
     void ArenaGraveyard::bury(ObjPool::Ref arena) {
-        head = new DeadArena{stl::move(arena), head};
+        head = nodes.mutPtr()->make<DeadArena>(stl::move(arena), head);
     }
 
     FlagGuard::FlagGuard(bool& f) noexcept
