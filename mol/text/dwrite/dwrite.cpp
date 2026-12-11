@@ -1,6 +1,7 @@
 #include <mol/text/dwrite/dwrite.h>
 
 #if CX_DWRITE_COMPILED_IN
+#include <stdio.h>
 #include <stdlib.h>
 
 #include <windows.h>
@@ -388,6 +389,14 @@ namespace cx {
                 , lengths_(lengths)
                 , capacity_(capacity)
             {
+                // 'ccmp' has no enum name; the tag is the four characters.
+                features_[0] = DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, 1};
+                features_[1] = DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_REQUIRED_LIGATURES, 1};
+                features_[2] = DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES, 1};
+                features_[3] = DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_GLYPH_COMPOSITION_DECOMPOSITION, 1};
+
+                typographic_.features = features_;
+                typographic_.featureCount = 4;
             }
 
             HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** object) override {
@@ -437,6 +446,8 @@ namespace cx {
             UINT32* positions_;
             UINT32* lengths_;
             UINT32 capacity_;
+            DWRITE_FONT_FEATURE features_[4] = {};
+            DWRITE_TYPOGRAPHIC_FEATURES typographic_{};
             UINT32 count = 0;
         };
 
@@ -1277,7 +1288,50 @@ namespace cx {
             built = true;
         }
 
+#ifdef _WIN32
+        // A cross-built .exe runs as a Windows process: the checkout path the
+        // compiler saw above is a Linux path it cannot open, so the committed
+        // asset is not a usable default there. Fall back to the system UI face,
+        // which every Windows install has (the app resolves its faces itself;
+        // this default keeps the library and its tests usable on their own).
+        {
+            FILE* readable = fopen(reinterpret_cast<const char*>(buffer), "rb");
+
+            if (readable != nullptr) {
+                fclose(readable);
+                return stl::StringView(buffer, length);
+            }
+
+            static u8 systemPath[maxPathBytes];
+            static size_t systemLength = 0;
+            static bool systemBuilt = false;
+
+            if (!systemBuilt) {
+                const char* windir = getenv("WINDIR");
+                const char suffix[] = "\\Fonts\\segoeui.ttf";
+                constexpr size_t suffixLength = sizeof(suffix) - 1;
+                size_t written = 0;
+
+                if (windir != nullptr) {
+                    while (windir[written] != '\0' && written + suffixLength < sizeof(systemPath)) {
+                        systemPath[written] = static_cast<u8>(windir[written]);
+                        ++written;
+                    }
+                }
+
+                for (size_t i = 0; i < suffixLength && written < sizeof(systemPath); ++i) {
+                    systemPath[written++] = static_cast<u8>(suffix[i]);
+                }
+
+                systemLength = written;
+                systemBuilt = true;
+            }
+
+            return stl::StringView(systemPath, systemLength);
+        }
+#else
         return stl::StringView(buffer, length);
+#endif
     }
 
     bool directWriteAvailable() noexcept {
@@ -1400,7 +1454,14 @@ namespace cx {
             const UINT32 maxGlyphs = runLength * 3 / 2 + 16;
             UINT32 glyphCount = 0;
 
-            const HRESULT shapedRun = impl.analyzer->GetGlyphs(impl.scratch.text + start, runLength, impl.face, FALSE, FALSE, &sink.analyses_[run], L"en-us", nullptr, nullptr, nullptr, 0, maxGlyphs, impl.scratch.clusterMap, impl.scratch.textProps, impl.scratch.glyphIndices, impl.scratch.glyphProps, &glyphCount);
+            // Typographic features that make a font's GSUB turn an emoji
+            // sequence into its single glyph: 'ccmp' composes the ZWJ family and
+            // the keycap, 'rlig'/'liga' cover fonts that express them as
+            // ligatures. They are on by default for text runs, but an emoji run
+            // is script "Common", where some fonts only substitute when asked.
+            const DWRITE_TYPOGRAPHIC_FEATURES* featureArray[1] = {&sink.typographic_};
+            const UINT32 featureRangeLengths[1] = {runLength};
+            const HRESULT shapedRun = impl.analyzer->GetGlyphs(impl.scratch.text + start, runLength, impl.face, FALSE, FALSE, &sink.analyses_[run], L"en-us", nullptr, featureArray, featureRangeLengths, 1, maxGlyphs, impl.scratch.clusterMap, impl.scratch.textProps, impl.scratch.glyphIndices, impl.scratch.glyphProps, &glyphCount);
 
             if (FAILED(shapedRun)) {
                 impl.fail("GetGlyphs", shapedRun);
@@ -1475,8 +1536,6 @@ namespace cx {
             }
         }
 
-        const i32 baseX = roundToI32(origin.x);
-        const i32 baseY = roundToI32(origin.y);
         const f32 baselineY = origin.y + shaped.ascent;
         bool inked = false;
 
@@ -1617,10 +1676,12 @@ namespace cx {
                 averageClearType(impl.texture, pixels);
             }
 
-            // The bounds are absolute device pixels (the analysis origin is
-            // included), so the mask column/row is the bound minus the caller's
-            // (rounded) origin.
-            blitMask(impl.texture, textureWidth, textureHeight, static_cast<i32>(bounds.left) - baseX, static_cast<i32>(bounds.top) - baseY, mask, width, height, stride);
+            // The analysis origin is penX/baselineY, i.e. the caller's origin
+            // plus the glyph's position, so the bounds are already mask
+            // pixels: a group rendered at a non-zero origin (the font chain
+            // rasterizes each face into its own mask) would otherwise be
+            // shifted by the origin and land outside the mask.
+            blitMask(impl.texture, textureWidth, textureHeight, static_cast<i32>(bounds.left), static_cast<i32>(bounds.top), mask, width, height, stride);
             analysis->Release();
             inked = true;
         }

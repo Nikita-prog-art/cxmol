@@ -102,6 +102,7 @@ else:
         pkg_config("pangoft2", required=False),
         pkg_config("dbus-1", required=False),
         pkg_config("atspi-2", required=False),
+        pkg_config("harfbuzz", required=False),
     ]
     # stdwin's hash.cpp picks the system xxhash header when it is installed, so
     # libstd.a then carries XXH3_64bits references. The library has no pkg-config
