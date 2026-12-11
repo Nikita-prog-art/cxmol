@@ -1,5 +1,7 @@
 #pragma once
 
+#include <std/mem/obj_pool.h>
+
 #include <mol/host/embed.h>
 
 #include <std/sys/types.h>
@@ -271,6 +273,9 @@ namespace cx {
         // exists; otherwise the surface stays unavailable and every call is a
         // no-op, exactly like SDL3Host without a display.
         Qt6Surface();
+        // `pool` owns the surface's state; the default form makes a pool of its
+        // own, so an embedder can keep one on the stack.
+        explicit Qt6Surface(stl::ObjPool* pool);
         ~Qt6Surface();
 
         Qt6Surface(Qt6Surface const&) = delete;
@@ -340,6 +345,13 @@ namespace cx {
 
     private:
         // Defined in mol/host/qt6.cpp; opaque so this header stays toolkit-free.
+        struct OwnPool {};
+
+        Qt6Surface(OwnPool);
+        void init();
+
+        stl::ObjPool::Ref ownedPool_;
+        stl::ObjPool* pool_ = nullptr;
         [[maybe_unused]] Qt6SurfaceImpl* impl_ = nullptr;
     };
 

@@ -1,5 +1,8 @@
 #include <mol/host/gtk4.h>
 
+#include <std/alg/destruct.h>
+#include <new>
+
 #include <mol/host/embed.h>
 
 #include <std/lib/buffer.h>
@@ -398,7 +401,25 @@ namespace cx {
     }
 
     Gtk4Surface::Gtk4Surface()
-        : impl_(new Gtk4SurfaceImpl()) {
+        : Gtk4Surface(OwnPool{}) {
+    }
+
+    Gtk4Surface::Gtk4Surface(OwnPool)
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr())
+        , impl_(nullptr) {
+        init();
+    }
+
+    Gtk4Surface::Gtk4Surface(stl::ObjPool* pool)
+        : ownedPool_(pool)
+        , pool_(pool)
+        , impl_(nullptr) {
+        init();
+    }
+
+    void Gtk4Surface::init() {
+        impl_ = new (pool_->allocate(sizeof(Gtk4SurfaceImpl))) Gtk4SurfaceImpl();
         impl_->owner = this;
 
         // GTK has no offscreen backend: when the process is not already
@@ -473,7 +494,12 @@ namespace cx {
             impl_->area = nullptr;
         }
 
-        delete impl_;
+        // The drawing area belongs to GTK until this destructor unparents it, and
+        // the surface borrows it: destroy the state here, keep the memory.
+        if (impl_ != nullptr) {
+            stl::destruct(impl_);
+            impl_ = nullptr;
+        }
     }
 
     bool Gtk4Surface::available() const noexcept {

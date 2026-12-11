@@ -2118,7 +2118,7 @@ namespace cx {
             return true;
         }
 
-        impl_->uia = win32UiaCreate(root, impl_->hwnd, impl_->scale());
+        impl_->uia = win32UiaCreate(pool_, root, impl_->hwnd, impl_->scale());
 
         return impl_->uia != nullptr;
     }

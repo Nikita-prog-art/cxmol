@@ -206,13 +206,14 @@ namespace cx {
     }
 
     class UiaNode;
+    class UiaTextRange;
 
     // The provider: one published snapshot, one cached COM object per node, the
     // window handle and the queued action. Reference-counted so a client holding
     // a node keeps the provider alive after the host drops it.
     class Win32UiaProvider final {
     public:
-        Win32UiaProvider(void* hwnd, View const& root, f32 dpiScale) noexcept;
+        Win32UiaProvider(stl::ObjPool* pool, void* hwnd, View const& root, f32 dpiScale) noexcept;
         ~Win32UiaProvider();
 
         Win32UiaProvider(Win32UiaProvider const&) = delete;
@@ -221,6 +222,13 @@ namespace cx {
         void addRef() noexcept;
         void release() noexcept;
 
+        // Takes a text range from the recycle list or the arena. Ranges are made
+        // per UIA query, so they are recycled: the arena would grow with every
+        // screen-reader call otherwise.
+        UiaTextRange* takeRange(u32 index, u32 startUnits, u32 endUnits) noexcept;
+        void recycleRange(UiaTextRange* range) noexcept;
+
+        void shutdown() noexcept;
         void publish(View const& root, f32 dpiScale) noexcept;
         View const* takeAction() noexcept;
         View const* takeFocus() noexcept;
@@ -297,6 +305,8 @@ namespace cx {
         stl::Buffer scratch_;
         // Host logical -> physical scale (Win32Host::dpiScale()); the snapshot is
         // in logical pixels and UIA wants physical screen coordinates.
+        stl::ObjPool* pool_ = nullptr;
+        UiaTextRange* freeRanges_ = nullptr;
         f32 scale_ = 1.0f;
         UiaNode* nodes_[a11ySnapshotMaxNodes]{};
         std::atomic<bool> live_{true};
@@ -317,6 +327,8 @@ namespace cx {
     // pointing at the same accessible node across a republish.
     class UiaTextRange final: public ITextRangeProvider {
     public:
+        UiaTextRange* nextFree_ = nullptr;
+
         UiaTextRange(Win32UiaProvider* owner, u32 index, u32 startUnits, u32 endUnits) noexcept
             : owner_(owner)
             , index_(index)
@@ -326,7 +338,15 @@ namespace cx {
         }
 
         ~UiaTextRange() {
-            owner_->release();
+        }
+
+        // Reused from the provider's recycle list: fields are re-pointed and the
+        // owner reference taken again, so the object never gets destroyed.
+        void reset(u32 index, u32 startUnits, u32 endUnits) noexcept {
+            index_ = index;
+            start_ = startUnits;
+            end_ = endUnits;
+            refs_ = 1;
         }
 
         HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
@@ -354,7 +374,7 @@ namespace cx {
             const LONG refs = InterlockedDecrement(&refs_);
 
             if (refs == 0) {
-                delete this;
+                owner_->recycleRange(this);
             }
 
             return static_cast<ULONG>(refs);
@@ -367,11 +387,7 @@ namespace cx {
 
             *out = nullptr;
 
-            auto* clone = new (std::nothrow) UiaTextRange(owner_, index_, start_, end_);
-
-            if (clone == nullptr) {
-                return E_OUTOFMEMORY;
-            }
+            UiaTextRange* clone = owner_->takeRange(index_, start_, end_);
 
             *out = static_cast<ITextRangeProvider*>(clone);
 
@@ -852,13 +868,9 @@ namespace cx {
         }
 
         ULONG STDMETHODCALLTYPE Release() override {
-            const LONG refs = InterlockedDecrement(&refs_);
-
-            if (refs == 0) {
-                delete this;
-            }
-
-            return static_cast<ULONG>(refs);
+            // Arena-owned and cached by index in the provider: reaching zero
+            // retires the object, the next nodeObject() brings it back.
+            return static_cast<ULONG>(InterlockedDecrement(&refs_));
         }
 
         std::atomic<i32> advised_{0};
@@ -1223,13 +1235,7 @@ namespace cx {
                 return E_OUTOFMEMORY;
             }
 
-            auto* range = new (std::nothrow) UiaTextRange(owner_, index_, start, end);
-
-            if (range == nullptr) {
-                SafeArrayDestroy(array);
-
-                return E_OUTOFMEMORY;
-            }
+            UiaTextRange* range = owner_->takeRange(index_, start, end);
 
             LONG slot = 0;
             IUnknown* value = static_cast<ITextRangeProvider*>(range);
@@ -1277,7 +1283,7 @@ namespace cx {
                 return UIA_E_NOTSUPPORTED;
             }
 
-            auto* range = new (std::nothrow) UiaTextRange(owner_, index_, 0, owner_->documentUnits(index_));
+            UiaTextRange* range = owner_->takeRange(index_, 0, owner_->documentUnits(index_));
 
             if (range == nullptr) {
                 return E_OUTOFMEMORY;
@@ -1374,14 +1380,14 @@ namespace cx {
         LONG refs_ = 1;
     };
 
-    Win32UiaProvider::Win32UiaProvider(void* hwnd, View const& root, f32 dpiScale) noexcept
-        : hwnd_(hwnd) {
+    Win32UiaProvider::Win32UiaProvider(stl::ObjPool* pool, void* hwnd, View const& root, f32 dpiScale) noexcept
+        : pool_(pool)
+        , hwnd_(hwnd) {
         publish(root, dpiScale);
     }
 
     Win32UiaProvider::~Win32UiaProvider() {
-        live_.store(false);
-        clearNodes();
+        shutdown();
     }
 
     void Win32UiaProvider::addRef() noexcept {
@@ -1390,8 +1396,38 @@ namespace cx {
 
     void Win32UiaProvider::release() noexcept {
         if (refs_.fetch_sub(1) == 1) {
-            delete this;
+            // The arena owns the object; dropping the last reference stops it
+            // talking to the system instead of freeing it.
+            shutdown();
         }
+    }
+
+    void Win32UiaProvider::shutdown() noexcept {
+        if (!live_.exchange(false)) {
+            return;
+        }
+
+        clearNodes();
+    }
+
+    UiaTextRange* Win32UiaProvider::takeRange(u32 index, u32 startUnits, u32 endUnits) noexcept {
+        UiaTextRange* range = freeRanges_;
+
+        if (range != nullptr) {
+            freeRanges_ = range->nextFree_;
+            range->reset(index, startUnits, endUnits);
+            addRef();
+
+            return range;
+        }
+
+        return pool_->make<UiaTextRange>(this, index, startUnits, endUnits);
+    }
+
+    void Win32UiaProvider::recycleRange(UiaTextRange* range) noexcept {
+        range->nextFree_ = freeRanges_;
+        freeRanges_ = range;
+        release();
     }
 
     void Win32UiaProvider::clearNodes() noexcept {
@@ -1640,11 +1676,7 @@ namespace cx {
             return nodes_[index];
         }
 
-        UiaNode* node = new (std::nothrow) UiaNode(this, index);
-
-        if (node == nullptr) {
-            return nullptr;
-        }
+        UiaNode* node = pool_->make<UiaNode>(this, index);
 
         nodes_[index] = node;
         node->AddRef();
@@ -2102,12 +2134,12 @@ namespace cx {
         return true;
     }
 
-    Win32UiaProvider* win32UiaCreate(View const& root, void* hwnd, f32 dpiScale) noexcept {
+    Win32UiaProvider* win32UiaCreate(stl::ObjPool* pool, View const& root, void* hwnd, f32 dpiScale) noexcept {
         if (hwnd == nullptr) {
             return nullptr;
         }
 
-        return new Win32UiaProvider(hwnd, root, dpiScale);
+        return pool->make<Win32UiaProvider>(pool, hwnd, root, dpiScale);
     }
 
     void win32UiaDestroy(Win32UiaProvider* provider) noexcept {
@@ -2163,7 +2195,7 @@ namespace cx {
         return false;
     }
 
-    Win32UiaProvider* win32UiaCreate(View const&, void*, f32) noexcept {
+    Win32UiaProvider* win32UiaCreate(stl::ObjPool*, View const&, void*, f32) noexcept {
         return nullptr;
     }
 

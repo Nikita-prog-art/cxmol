@@ -11,6 +11,10 @@
 
 #include <mol/paint/geom.h>
 
+namespace stl {
+    class ObjPool;
+}
+
 #include <std/lib/buffer.h>
 #include <std/sys/types.h>
 
@@ -26,7 +30,9 @@ namespace cx {
 
     // Creates the provider for `hwnd` and publishes `root`. The returned object
     // is owned by the caller (release it with win32UiaDestroy).
-    Win32UiaProvider* win32UiaCreate(View const& root, void* hwnd, f32 dpiScale) noexcept;
+    // `pool` owns the provider and every UIA object it hands out: the window can
+    // drop it with win32UiaDestroy (which shuts it down) and the arena frees it.
+    Win32UiaProvider* win32UiaCreate(stl::ObjPool* pool, View const& root, void* hwnd, f32 dpiScale) noexcept;
 
     // Drops the caller's reference; the provider (and its node objects) stay
     // alive while a UI Automation client still holds a reference. Safe to call

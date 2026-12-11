@@ -1,5 +1,7 @@
 #pragma once
 
+#include <std/mem/obj_pool.h>
+
 #include <mol/host/embed.h>
 
 #include <std/sys/types.h>
@@ -256,6 +258,9 @@ namespace cx {
     class Gtk4Surface final {
     public:
         Gtk4Surface();
+        // `pool` owns the surface's state; the default form makes a pool of its
+        // own, so an embedder can keep one on the stack.
+        explicit Gtk4Surface(stl::ObjPool* pool);
         ~Gtk4Surface();
 
         Gtk4Surface(Gtk4Surface const&) = delete;
@@ -348,6 +353,13 @@ namespace cx {
         void dispatchImeCommit(stl::StringView utf8);
 
     private:
+        struct OwnPool {};
+
+        Gtk4Surface(OwnPool);
+        void init();
+
+        stl::ObjPool::Ref ownedPool_;
+        stl::ObjPool* pool_ = nullptr;
         [[maybe_unused]] Gtk4SurfaceImpl* impl_ = nullptr;
     };
 

@@ -1,5 +1,8 @@
 #include <mol/host/qt5.h>
 
+#include <std/alg/destruct.h>
+#include <new>
+
 #include <mol/host/embed.h>
 
 #include <std/lib/buffer.h>
@@ -512,7 +515,25 @@ namespace cx {
     }
 
     Qt5Surface::Qt5Surface()
-        : impl_(new Qt5SurfaceImpl()) {
+        : Qt5Surface(OwnPool{}) {
+    }
+
+    Qt5Surface::Qt5Surface(OwnPool)
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr())
+        , impl_(nullptr) {
+        init();
+    }
+
+    Qt5Surface::Qt5Surface(stl::ObjPool* pool)
+        : ownedPool_(pool)
+        , pool_(pool)
+        , impl_(nullptr) {
+        init();
+    }
+
+    void Qt5Surface::init() {
+        impl_ = new (pool_->allocate(sizeof(Qt5SurfaceImpl))) Qt5SurfaceImpl();
         // A QWidget cannot exist without a QApplication/QGuiApplication. The
         // embedder owns the application object; this class only checks for it,
         // so an inert surface is always safe to construct.
@@ -521,14 +542,21 @@ namespace cx {
         }
 
 
-        impl_->widget = new Qt5Widget(impl_);
+        // No parent owns the widget; a QWidget must also die before the
+        // QApplication, so its destructor runs in the surface destructor.
+        impl_->widget = new (pool_->allocate(sizeof(Qt5Widget))) Qt5Widget(impl_);
         impl_->applyGeometry();
     }
 
     Qt5Surface::~Qt5Surface() {
         if (impl_ != nullptr) {
-            delete impl_->widget;
-            delete impl_;
+            if (impl_->widget != nullptr) {
+                stl::destruct(impl_->widget);
+                impl_->widget = nullptr;
+            }
+
+            stl::destruct(impl_);
+            impl_ = nullptr;
         }
     }
 
