@@ -48,21 +48,30 @@ namespace cx {
         // more glyphs than that; the fixed slots hold any cacheable run whole.
         static_assert(shapeGlyphSlots >= shapeKeyBytes);
 
-        stl::StringView buildFontPath() noexcept {
+        // __FILE__ is the path the build passed to the compiler: the face lives
+        // next to the SDL_ttf backend, so the same asset is used by both and works
+        // from a checkout or a linked worktree. Built once per backend into its
+        // own storage: the same bytes, but no file-static memo shared by every
+        // instance.
+        stl::StringView buildFontPath(u8* buffer, size_t& length) noexcept {
             const char* overridePath = getenv("CX_FONT_PATH");
 
+            length = 0;
+
             if (overridePath != nullptr && overridePath[0] != '\0') {
-                return stl::StringView(overridePath);
+                size_t i = 0;
+
+                while (overridePath[i] != '\0' && i + 1 < static_cast<size_t>(maxPathBytes)) {
+                    buffer[i] = static_cast<u8>(overridePath[i]);
+                    ++i;
+                }
+
+                length = i;
+
+                return stl::StringView(buffer, length);
             }
 
-            // __FILE__ is the path the build passed to the compiler: the face
-            // lives next to the SDL_ttf backend, so the same asset is used by
-            // both and works from a checkout or a linked worktree.
-            static u8 buffer[maxPathBytes];
-            static size_t length = 0;
-            static bool built = false;
-
-            if (!built) {
+            {
                 const char* source = __FILE__;
                 size_t end = 0;
 
@@ -79,7 +88,7 @@ namespace cx {
                 static const char suffix[] = "../sdl_ttf/DejaVuSans.ttf";
                 constexpr size_t suffixLength = sizeof(suffix) - 1;
 
-                if (cut + suffixLength < sizeof(buffer)) {
+                if (cut + suffixLength < static_cast<size_t>(maxPathBytes)) {
                     for (size_t i = 0; i < cut; ++i) {
                         buffer[i] = static_cast<u8>(source[i]);
                     }
@@ -88,7 +97,6 @@ namespace cx {
                     }
 
                     length = cut + suffixLength;
-                    built = true;
                 }
             }
 
@@ -324,6 +332,9 @@ namespace cx {
         u32 glyphLiveBytes = 0;
         u32 shapeEntries = 0;
         u32 metricsEntries = 0;
+        // The resolved face path, built once when the backend starts.
+        u8 fontPath[maxPathBytes] = {};
+        size_t fontPathLength = 0;
         u64 useClock = 0;
 
         u64 shapeHits = 0;
@@ -682,10 +693,6 @@ namespace cx {
         }
     };
 
-    stl::StringView PangoTextBackend::fontPath() noexcept {
-        return buildFontPath();
-    }
-
     PangoTextBackend::PangoTextBackend() noexcept
         : PangoTextBackend(OwnPool{}) {
     }
@@ -720,7 +727,7 @@ namespace cx {
             return;
         }
 
-        const stl::StringView path = buildFontPath();
+        const stl::StringView path = buildFontPath(impl_->fontPath, impl_->fontPathLength);
         if (path.length() == 0 || FT_New_Face(impl_->library, reinterpret_cast<const char*>(path.data()), 0, &impl_->face) != 0) {
             impl_->face = nullptr;
         }
