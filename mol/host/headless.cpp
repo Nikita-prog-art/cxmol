@@ -240,6 +240,12 @@ namespace cx {
             } else {
                 sleepUs(waitSliceUs);
             }
+
+            // A headless host honours the same wait contract as a window one: the
+            // owner's work runs during the wait, and doing something wakes it.
+            if (runWaitHook()) {
+                return true;
+            }
         }
     }
 
