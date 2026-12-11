@@ -103,6 +103,12 @@ else:
         pkg_config("dbus-1", required=False),
         pkg_config("atspi-2", required=False),
     ]
+    # stdwin's hash.cpp picks the system xxhash header when it is installed, so
+    # libstd.a then carries XXH3_64bits references. The library has no pkg-config
+    # file here; the plain -lxxhash is what the linker needs (same rule as the
+    # mini-llm-chat app build).
+    if os.path.exists("/usr/include/xxhash.h") or os.path.exists("/usr/local/include/xxhash.h"):
+        system_deps.append(dependency(ldflags=["-lxxhash"]))
     # The defines are dependencies (public compile flags), not plain cflags, so
     # the test binary sees them too: its *_ut.cpp files include the adapter
     # headers and need to know which toolkit this build actually has. They are

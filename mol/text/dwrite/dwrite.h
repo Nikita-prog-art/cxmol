@@ -71,6 +71,14 @@ namespace cx {
         // and the generic sans aliases; never claims an unrelated family.
         bool match(stl::StringView family) const noexcept override;
 
+        // The face's cmap decides coverage; the font chain asks this per
+        // cluster.
+        bool covers(u32 codepoint) const noexcept override;
+
+        // True when the face is a COLR/CPAL color font (Segoe UI Emoji); the run
+        // then goes through rasterizeColor(), which renders the palette layers.
+        bool hasColor() const noexcept override;
+
         // Shapes at `style.size` DIPs, clamped to [1, 512]; a non-positive size
         // falls back to the constructor size. The size of the most recent call
         // is stamped on the backend, because TextBackend::rasterize carries no
@@ -85,6 +93,10 @@ namespace cx {
         // antialiasing), never just 0/255 on a curved glyph. Uses the size
         // stamped by the last shape().
         bool rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept override;
+
+        // Premultiplied RGBA8 for a run with color glyphs: each COLR/CPAL layer
+        // in its palette color, a monochrome glyph of the same face in textColor.
+        bool rasterizeColor(const ShapedText& shaped, Point origin, Color textColor, u8* rgba, i32 width, i32 height, i32 stride) const noexcept override;
 
         TextMetrics metrics(TextStyle style) const noexcept override;
 

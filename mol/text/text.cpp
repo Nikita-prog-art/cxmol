@@ -1072,7 +1072,16 @@ void cx::bidiGlyphs(Glyph* glyphs, size_t count, u8 baseLevel) noexcept {
     }
 }
 
-u32 cx::nextClusterBoundary(stl::StringView text, u32 offset) noexcept {
+size_t cx::utf8Decode(stl::StringView text, size_t offset, u32& codepoint) noexcept {
+        if (offset >= text.length()) {
+            codepoint = 0;
+            return 0;
+        }
+
+        return decodeUtf8(text.data() + offset, text.length() - offset, codepoint);
+    }
+
+    u32 cx::nextClusterBoundary(stl::StringView text, u32 offset) noexcept {
     const u32 length = static_cast<u32>(text.length());
 
     if (offset >= length) {
@@ -1118,7 +1127,19 @@ u32 cx::prevClusterBoundary(stl::StringView text, u32 offset) noexcept {
 TextBackend::~TextBackend() noexcept {
 }
 
-f32 TextBackend::lineAdvance(stl::StringView text, TextStyle style) const noexcept {
+bool TextBackend::covers(u32) const noexcept {
+        return true;
+    }
+
+    bool TextBackend::hasColor() const noexcept {
+        return false;
+    }
+
+    bool TextBackend::rasterizeColor(const ShapedText&, Point, Color, u8*, i32, i32, i32) const noexcept {
+        return false;
+    }
+
+    f32 TextBackend::lineAdvance(stl::StringView text, TextStyle style) const noexcept {
     // One nominal advance per code point. Exact for the stub (8 px per code
     // point at every size); a proportional backend overrides this.
     return metrics(style).advance * static_cast<f32>(codepointCount(text, 0, static_cast<u32>(text.length())));

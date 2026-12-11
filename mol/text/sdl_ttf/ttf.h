@@ -155,6 +155,14 @@ namespace cx {
         // and the generic sans aliases; never claims an unrelated family.
         bool match(stl::StringView family) const noexcept override;
 
+        // FreeType's cmap decides coverage; the fallback chain asks this per
+        // cluster.
+        bool covers(u32 codepoint) const noexcept override;
+
+        // True for a color face (FT_HAS_COLOR: CBDT/CBLC or COLR/CPAL); the run
+        // then goes through rasterizeColor(), which renders palette bitmaps.
+        bool hasColor() const noexcept override;
+
         // Shapes at `style.size` pixels (clamped to [1, 512]); a non-positive
         // size falls back to the constructor size. The size and DPI of the most
         // recent call are stamped on the backend, because TextBackend::rasterize
@@ -167,6 +175,10 @@ namespace cx {
         // ink combines with max(), and every mask pixel is written (padding
         // bytes are not). Uses the size/DPI stamped by the last shape().
         bool rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept override;
+
+        // Premultiplied RGBA8 for a run with color glyphs: FreeType's BGRA
+        // bitmap for a color glyph, the text color for a monochrome one.
+        bool rasterizeColor(const ShapedText& shaped, Point origin, Color textColor, u8* rgba, i32 width, i32 height, i32 stride) const noexcept override;
 
         TextMetrics metrics(TextStyle style) const noexcept override;
 

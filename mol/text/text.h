@@ -155,6 +155,12 @@ namespace cx {
     // one-byte clusters, like every decoder in mol/text.
     u32 nextClusterBoundary(stl::StringView text, u32 offset) noexcept;
 
+    // The code point at `offset` and the byte length of its UTF-8 sequence.
+    // Malformed or truncated input advances one byte and reports that byte, the
+    // same rule the shapers use, so iteration always terminates. Returns 0 past
+    // the end.
+    size_t utf8Decode(stl::StringView text, size_t offset, u32& codepoint) noexcept;
+
     // Byte offset of the editing cluster boundary before `offset`. When
     // `offset` is not itself a boundary the result is the last boundary at or
     // before it, so the caller can never cut a code point in half.
@@ -211,6 +217,11 @@ namespace cx {
         f32 descent;
         size_t clusters;
         bool truncated;
+        // How many of `glyphs` come from a face with color glyphs (COLR/CPAL,
+        // CBDT/CBLC, sbix). The raster module reads it to decide between the A8
+        // path and rasterizeColor(). A single-face backend sets it when its face
+        // is a color font; the font chain counts the glyphs of color faces.
+        size_t colorGlyphs = 0;
     };
 
     // Applies the line algorithm and L4 to a logical run in place: `glyphs`
@@ -306,6 +317,25 @@ namespace cx {
         // Fixed metrics for a style. The stub returns stubTextMetrics for every
         // style.
         virtual TextMetrics metrics(TextStyle style) const noexcept = 0;
+
+        // True when the face behind this backend has a glyph for `codepoint`.
+        // The stub claims everything it is asked for; a real face answers from
+        // its cmap (FT_Get_Char_Index, IDWriteFontFace::GetGlyphIndices). The
+        // font chain uses it to pick the face for each cluster; a single-face
+        // app can ignore it.
+        virtual bool covers(u32 codepoint) const noexcept;
+
+        // True when the face carries color glyphs. A backend that reports true
+        // must implement rasterizeColor().
+        virtual bool hasColor() const noexcept;
+
+        // Draws the whole run into a premultiplied RGBA8 buffer, for runs that
+        // contain color glyphs: monochrome glyphs are tinted with textColor,
+        // color glyphs keep their palette/bitmap colors. Every pixel of the
+        // buffer is written (padding bytes are not). The default implementation
+        // returns false: a monochrome backend has nothing to say here, and the
+        // raster module only asks when ShapedText::colorGlyphs is non-zero.
+        virtual bool rasterizeColor(const ShapedText& shaped, Point origin, Color textColor, u8* rgba, i32 width, i32 height, i32 stride) const noexcept;
 
         // Width of `text` as greedy line breaking sees it. The default is one
         // nominal advance (metrics(style).advance) per code point, which is exact

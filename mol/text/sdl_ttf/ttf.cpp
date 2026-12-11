@@ -207,6 +207,245 @@ namespace cx {
                 }
             }
         }
+
+        // Box-averaged downscale of a gray coverage mask: bitmap strikes (Noto
+        // Color Emoji ships only 128 px strikes) are rendered at their strike
+        // size and averaged into the requested em size. Coverage merges with
+        // max(), exactly like the unscaled blit.
+        void blitGlyphScaled(const GlyphMask& glyph, f32 scale, i32 targetX, i32 targetY, u8* mask, i32 width, i32 height, i32 stride) noexcept {
+            if (glyph.pixels == nullptr || glyph.width <= 0 || glyph.height <= 0 || !(scale > 0.0f)) {
+                return;
+            }
+
+            const i32 outWidth = glyph.width * scale > 1.0f ? static_cast<i32>(glyph.width * scale + 0.5f) : 1;
+            const i32 outHeight = glyph.height * scale > 1.0f ? static_cast<i32>(glyph.height * scale + 0.5f) : 1;
+
+            for (i32 y = 0; y < outHeight; ++y) {
+                const i32 targetYp = targetY + y;
+
+                if (targetYp < 0 || targetYp >= height) {
+                    continue;
+                }
+
+                const i32 sy0 = static_cast<i32>(static_cast<f32>(y) / scale);
+                i32 sy1 = static_cast<i32>(static_cast<f32>(y + 1) / scale);
+
+                if (sy1 <= sy0) {
+                    sy1 = sy0 + 1;
+                }
+                if (sy1 > glyph.height) {
+                    sy1 = glyph.height;
+                }
+
+                for (i32 x = 0; x < outWidth; ++x) {
+                    const i32 targetXp = targetX + x;
+
+                    if (targetXp < 0 || targetXp >= width) {
+                        continue;
+                    }
+
+                    const i32 sx0 = static_cast<i32>(static_cast<f32>(x) / scale);
+                    i32 sx1 = static_cast<i32>(static_cast<f32>(x + 1) / scale);
+
+                    if (sx1 <= sx0) {
+                        sx1 = sx0 + 1;
+                    }
+                    if (sx1 > glyph.width) {
+                        sx1 = glyph.width;
+                    }
+
+                    u32 sum = 0;
+                    u32 count = 0;
+
+                    for (i32 sy = sy0; sy < sy1; ++sy) {
+                        const u8* row = glyph.pixels + static_cast<size_t>(sy) * static_cast<size_t>(glyph.pitch);
+
+                        for (i32 sx = sx0; sx < sx1; ++sx) {
+                            sum += row[sx];
+                            ++count;
+                        }
+                    }
+
+                    if (count == 0) {
+                        continue;
+                    }
+
+                    const u8 value = static_cast<u8>((sum + count / 2u) / count);
+                    u8* target = mask + static_cast<size_t>(targetYp) * static_cast<size_t>(stride) + static_cast<size_t>(targetXp);
+
+                    if (value > *target) {
+                        *target = value;
+                    }
+                }
+            }
+        }
+
+        // Box-averaged downscale of a premultiplied BGRA bitmap into a
+        // premultiplied RGBA buffer, source-over. Averaging premultiplied
+        // channels is valid, so the edge pixels blend correctly after the scale.
+        void blitColorScaled(const u8* src, i32 srcWidth, i32 srcHeight, i32 pitch, f32 scale, i32 targetX, i32 targetY, u8* rgba, i32 width, i32 height, i32 stride) noexcept {
+            if (src == nullptr || srcWidth <= 0 || srcHeight <= 0 || !(scale > 0.0f)) {
+                return;
+            }
+
+            const i32 outWidth = srcWidth * scale > 1.0f ? static_cast<i32>(srcWidth * scale + 0.5f) : 1;
+            const i32 outHeight = srcHeight * scale > 1.0f ? static_cast<i32>(srcHeight * scale + 0.5f) : 1;
+
+            for (i32 y = 0; y < outHeight; ++y) {
+                const i32 targetYp = targetY + y;
+
+                if (targetYp < 0 || targetYp >= height) {
+                    continue;
+                }
+
+                const i32 sy0 = static_cast<i32>(static_cast<f32>(y) / scale);
+                i32 sy1 = static_cast<i32>(static_cast<f32>(y + 1) / scale);
+
+                if (sy1 <= sy0) {
+                    sy1 = sy0 + 1;
+                }
+                if (sy1 > srcHeight) {
+                    sy1 = srcHeight;
+                }
+
+                for (i32 x = 0; x < outWidth; ++x) {
+                    const i32 targetXp = targetX + x;
+
+                    if (targetXp < 0 || targetXp >= width) {
+                        continue;
+                    }
+
+                    const i32 sx0 = static_cast<i32>(static_cast<f32>(x) / scale);
+                    i32 sx1 = static_cast<i32>(static_cast<f32>(x + 1) / scale);
+
+                    if (sx1 <= sx0) {
+                        sx1 = sx0 + 1;
+                    }
+                    if (sx1 > srcWidth) {
+                        sx1 = srcWidth;
+                    }
+
+                    u32 blue = 0;
+                    u32 green = 0;
+                    u32 red = 0;
+                    u32 alpha = 0;
+                    u32 count = 0;
+
+                    for (i32 sy = sy0; sy < sy1; ++sy) {
+                        const u8* row = src + static_cast<size_t>(sy) * static_cast<size_t>(pitch);
+
+                        for (i32 sx = sx0; sx < sx1; ++sx) {
+                            const u8* pixel = row + static_cast<size_t>(sx) * 4u;
+
+                            blue += pixel[0];
+                            green += pixel[1];
+                            red += pixel[2];
+                            alpha += pixel[3];
+                            ++count;
+                        }
+                    }
+
+                    if (count == 0) {
+                        continue;
+                    }
+
+                    blue = (blue + count / 2u) / count;
+                    green = (green + count / 2u) / count;
+                    red = (red + count / 2u) / count;
+                    alpha = (alpha + count / 2u) / count;
+
+                    if (alpha == 0) {
+                        continue;
+                    }
+
+                    u8* target = rgba + static_cast<size_t>(targetYp) * static_cast<size_t>(stride) + static_cast<size_t>(targetXp) * 4u;
+                    const u32 keep = 255u - alpha;
+
+                    target[0] = static_cast<u8>(red + (static_cast<u32>(target[0]) * keep + 127u) / 255u);
+                    target[1] = static_cast<u8>(green + (static_cast<u32>(target[1]) * keep + 127u) / 255u);
+                    target[2] = static_cast<u8>(blue + (static_cast<u32>(target[2]) * keep + 127u) / 255u);
+                    target[3] = static_cast<u8>(alpha + (static_cast<u32>(target[3]) * keep + 127u) / 255u);
+                }
+            }
+        }
+
+        // The same scaled box, tinted with one color (a monochrome glyph inside
+        // a color run).
+        void blitGrayColorScaled(const u8* src, i32 srcWidth, i32 srcHeight, i32 pitch, f32 scale, i32 targetX, i32 targetY, Color color, u8* rgba, i32 width, i32 height, i32 stride) noexcept {
+            if (src == nullptr || srcWidth <= 0 || srcHeight <= 0 || !(scale > 0.0f)) {
+                return;
+            }
+
+            const i32 outWidth = srcWidth * scale > 1.0f ? static_cast<i32>(srcWidth * scale + 0.5f) : 1;
+            const i32 outHeight = srcHeight * scale > 1.0f ? static_cast<i32>(srcHeight * scale + 0.5f) : 1;
+
+            for (i32 y = 0; y < outHeight; ++y) {
+                const i32 targetYp = targetY + y;
+
+                if (targetYp < 0 || targetYp >= height) {
+                    continue;
+                }
+
+                const i32 sy0 = static_cast<i32>(static_cast<f32>(y) / scale);
+                i32 sy1 = static_cast<i32>(static_cast<f32>(y + 1) / scale);
+
+                if (sy1 <= sy0) {
+                    sy1 = sy0 + 1;
+                }
+                if (sy1 > srcHeight) {
+                    sy1 = srcHeight;
+                }
+
+                for (i32 x = 0; x < outWidth; ++x) {
+                    const i32 targetXp = targetX + x;
+
+                    if (targetXp < 0 || targetXp >= width) {
+                        continue;
+                    }
+
+                    const i32 sx0 = static_cast<i32>(static_cast<f32>(x) / scale);
+                    i32 sx1 = static_cast<i32>(static_cast<f32>(x + 1) / scale);
+
+                    if (sx1 <= sx0) {
+                        sx1 = sx0 + 1;
+                    }
+                    if (sx1 > srcWidth) {
+                        sx1 = srcWidth;
+                    }
+
+                    u32 sum = 0;
+                    u32 count = 0;
+
+                    for (i32 sy = sy0; sy < sy1; ++sy) {
+                        const u8* row = src + static_cast<size_t>(sy) * static_cast<size_t>(pitch);
+
+                        for (i32 sx = sx0; sx < sx1; ++sx) {
+                            sum += row[sx];
+                            ++count;
+                        }
+                    }
+
+                    if (count == 0) {
+                        continue;
+                    }
+
+                    const u32 coverage = (sum + count / 2u) / count;
+                    const u32 alpha = (static_cast<u32>(color.a) * coverage + 127u) / 255u;
+
+                    if (alpha == 0) {
+                        continue;
+                    }
+
+                    u8* target = rgba + static_cast<size_t>(targetYp) * static_cast<size_t>(stride) + static_cast<size_t>(targetXp) * 4u;
+                    const u32 keep = 255u - alpha;
+
+                    target[0] = static_cast<u8>((static_cast<u32>(color.r) * alpha + 127u) / 255u + (static_cast<u32>(target[0]) * keep + 127u) / 255u);
+                    target[1] = static_cast<u8>((static_cast<u32>(color.g) * alpha + 127u) / 255u + (static_cast<u32>(target[1]) * keep + 127u) / 255u);
+                    target[2] = static_cast<u8>((static_cast<u32>(color.b) * alpha + 127u) / 255u + (static_cast<u32>(target[2]) * keep + 127u) / 255u);
+                    target[3] = static_cast<u8>(alpha + (static_cast<u32>(target[3]) * keep + 127u) / 255u);
+                }
+            }
+        }
 #endif
     }
 
@@ -392,20 +631,52 @@ namespace cx {
             return static_cast<f32>((value + 63) >> 6);
         }
 
-        bool setFaceSize(FT_Face face, i32& currentSize26, i32& currentDpi, i32 size26, i32 dpi) noexcept {
+        bool setFaceSize(FT_Face face, i32& currentSize26, i32& currentDpi, i32 size26, i32 dpi, f32& bitmapScale) noexcept {
             if (face == nullptr || size26 <= 0) {
                 return false;
             }
             if (currentSize26 == size26 && currentDpi == dpi) {
                 return true;
             }
-            if (FT_Set_Char_Size(face, static_cast<FT_F26Dot6>(size26), 0, static_cast<FT_UInt>(dpi), 0) != 0) {
-                return false;
+
+            if (FT_Set_Char_Size(face, static_cast<FT_F26Dot6>(size26), 0, static_cast<FT_UInt>(dpi), 0) == 0) {
+                bitmapScale = 1.0f;
+                currentSize26 = size26;
+                currentDpi = dpi;
+                return true;
             }
 
-            currentSize26 = size26;
-            currentDpi = dpi;
-            return true;
+            // A bitmap-only face (Noto Color Emoji's CBDT strikes) has no
+            // scalable size: FreeType picks a strike and the backend scales the
+            // bitmaps and advances to the requested size itself.
+            if ((face->face_flags & FT_FACE_FLAG_SCALABLE) == 0 && face->num_fixed_sizes > 0) {
+                const f32 wanted = static_cast<f32>(size26) / 64.0f;
+                i32 best = 0;
+                f32 bestDelta = -1.0f;
+
+                for (i32 i = 0; i < face->num_fixed_sizes; ++i) {
+                    const f32 height = static_cast<f32>(face->available_sizes[i].height);
+                    const f32 delta = __builtin_fabsf(height - wanted);
+
+                    if (bestDelta < 0.0f || delta < bestDelta) {
+                        bestDelta = delta;
+                        best = i;
+                    }
+                }
+
+                if (FT_Select_Size(face, best) != 0) {
+                    return false;
+                }
+
+                const f32 strike = static_cast<f32>(face->available_sizes[best].height);
+
+                bitmapScale = strike > 0.0f ? wanted / strike : 1.0f;
+                currentSize26 = size26;
+                currentDpi = dpi;
+                return true;
+            }
+
+            return false;
         }
     }
 
@@ -424,6 +695,10 @@ namespace cx {
         i32 baseSize26 = 16 * 64;
         i32 currentSize26 = 0;
         i32 currentDpi = 0;
+        // Bitmap-only faces (CBDT color fonts) have no scalable size: the
+        // requested size divided by the selected strike's size. 1 for a
+        // scalable face.
+        f32 bitmapScale = 1.0f;
         i32 stampSize26 = 0;
         bool stamped = false;
         bool ready = false;
@@ -606,8 +881,13 @@ namespace cx {
                 }
             }
 
+            // A scalable face serves every size. A color face with bitmap
+            // strikes only (Noto Color Emoji) is still useful: it renders emoji
+            // at its nearest strike, which is what the fallback face is for.
             if ((face->face_flags & FT_FACE_FLAG_SCALABLE) == 0) {
-                return false;
+                if (!FT_HAS_COLOR(face) || face->num_fixed_sizes == 0) {
+                    return false;
+                }
             }
 
             // SDL_ttf opens the same bytes through its own loader; a face its
@@ -645,7 +925,7 @@ namespace cx {
                 fontId = hashBytes(blob.data, blob.size);
             }
 
-            if (!setFaceSize(face, currentSize26, currentDpi, baseSize26, dpi)) {
+            if (!setFaceSize(face, currentSize26, currentDpi, baseSize26, dpi, bitmapScale)) {
                 return false;
             }
 
@@ -656,13 +936,13 @@ namespace cx {
         TextMetrics metricsFor(TextStyle style) noexcept {
             TextMetrics result{0.0f, 0.0f, 0.0f, 0.0f};
 
-            if (!ready || !setFaceSize(face, currentSize26, currentDpi, resolveSize26(style.size), dpi)) {
+            if (!ready || !setFaceSize(face, currentSize26, currentDpi, resolveSize26(style.size), dpi, bitmapScale)) {
                 return result;
             }
 
-            result.ascent = ceilPixels(face->size->metrics.ascender);
-            result.descent = ceilPixels(-face->size->metrics.descender);
-            result.lineHeight = ceilPixels(face->size->metrics.height);
+            result.ascent = ceilPixels(face->size->metrics.ascender) * bitmapScale;
+            result.descent = ceilPixels(-face->size->metrics.descender) * bitmapScale;
+            result.lineHeight = ceilPixels(face->size->metrics.height) * bitmapScale;
 
             // Nominal advance: the advance of 'M'. breakLines() no longer
             // reads it (it measures through lineAdvance()), so this stays a
@@ -671,7 +951,7 @@ namespace cx {
             const FT_UInt index = FT_Get_Char_Index(face, 'M');
 
             if (index != 0 && FT_Load_Glyph(face, index, FT_LOAD_DEFAULT) == 0) {
-                result.advance = static_cast<f32>(face->glyph->advance.x) / 64.0f;
+                result.advance = static_cast<f32>(face->glyph->advance.x) / 64.0f * bitmapScale;
             }
 
             return result;
@@ -757,7 +1037,7 @@ namespace cx {
         Impl& impl = *impl_;
         const i32 size26 = impl.resolveSize26(style.size);
 
-        if (!setFaceSize(impl.face, impl.currentSize26, impl.currentDpi, size26, impl.dpi)) {
+        if (!setFaceSize(impl.face, impl.currentSize26, impl.currentDpi, size26, impl.dpi, impl.bitmapScale)) {
             return shaped;
         }
 
@@ -767,8 +1047,8 @@ namespace cx {
         impl.stampSize26 = size26;
         impl.stamped = true;
 
-        shaped.ascent = ceilPixels(impl.face->size->metrics.ascender);
-        shaped.descent = ceilPixels(-impl.face->size->metrics.descender);
+        shaped.ascent = ceilPixels(impl.face->size->metrics.ascender) * impl.bitmapScale;
+        shaped.descent = ceilPixels(-impl.face->size->metrics.descender) * impl.bitmapScale;
 
         const size_t length = text.length();
         size_t offset = 0;
@@ -795,7 +1075,7 @@ namespace cx {
             }
             previousOffset = static_cast<u32>(offset);
 
-            if (havePrevious) {
+            if (havePrevious && impl.bitmapScale == 1.0f) {
                 FT_Vector kerning{};
 
                 if (FT_Get_Kerning(impl.face, previous, index, FT_KERNING_UNFITTED, &kerning) == 0) {
@@ -806,7 +1086,9 @@ namespace cx {
             f32 advance = 0.0f;
 
             if (FT_Load_Glyph(impl.face, index, FT_LOAD_DEFAULT) == 0) {
-                advance = static_cast<f32>(impl.face->glyph->advance.x) / 64.0f;
+                // A bitmap strike reports its advance in strike pixels; the
+                // backend lays out at the requested em size.
+                advance = static_cast<f32>(impl.face->glyph->advance.x) / 64.0f * impl.bitmapScale;
             }
 
             if (glyphs != nullptr && total < capacity) {
@@ -825,6 +1107,12 @@ namespace cx {
 
         shaped.width = pen;
         shaped.clusters = total;
+
+        // A color face (Noto Color Emoji, Segoe UI Emoji via FreeType) paints
+        // palette/bitmap glyphs; the raster module then takes the RGBA path.
+        if (FT_HAS_COLOR(impl.face)) {
+            shaped.colorGlyphs = total;
+        }
 
         if (glyphs != nullptr) {
             shaped.count = capacity < total ? capacity : total;
@@ -851,7 +1139,7 @@ namespace cx {
         Impl& impl = *impl_;
         const i32 size26 = impl.resolveSize26(style.size);
 
-        if (!setFaceSize(impl.face, impl.currentSize26, impl.currentDpi, size26, impl.dpi)) {
+        if (!setFaceSize(impl.face, impl.currentSize26, impl.currentDpi, size26, impl.dpi, impl.bitmapScale)) {
             return 0.0f;
         }
 
@@ -874,7 +1162,7 @@ namespace cx {
                 pen += impl.kerningOf(size26, previous, index);
             }
 
-            pen += impl.advanceOf(size26, codepoint);
+            pen += impl.advanceOf(size26, codepoint) * impl.bitmapScale;
             previous = index;
             havePrevious = true;
             offset += bytes;
@@ -903,7 +1191,7 @@ namespace cx {
         Impl& impl = *impl_;
         const i32 size26 = impl.stamped ? impl.stampSize26 : impl.baseSize26;
 
-        if (!setFaceSize(impl.face, impl.currentSize26, impl.currentDpi, size26, impl.dpi)) {
+        if (!setFaceSize(impl.face, impl.currentSize26, impl.currentDpi, size26, impl.dpi, impl.bitmapScale)) {
             return false;
         }
 
@@ -919,10 +1207,16 @@ namespace cx {
             const i32 targetX = originX + roundToI32(glyph.x);
             GlyphAtlas::Glyph cached{};
 
+            const f32 scale = impl.bitmapScale;
+
             if (impl.atlas.find(key, cached)) {
                 const GlyphMask cachedMask{impl.atlas.pixels() + cached.offset, cached.width, cached.height, cached.width};
 
-                blitGlyph(cachedMask, targetX + cached.bearingX, baseline - cached.bearingY, mask, width, height, stride);
+                if (scale == 1.0f) {
+                    blitGlyph(cachedMask, targetX + cached.bearingX, baseline - cached.bearingY, mask, width, height, stride);
+                } else {
+                    blitGlyphScaled(cachedMask, scale, targetX + roundToI32(static_cast<f32>(cached.bearingX) * scale), baseline - roundToI32(static_cast<f32>(cached.bearingY) * scale), mask, width, height, stride);
+                }
                 continue;
             }
 
@@ -951,14 +1245,109 @@ namespace cx {
             if (added != nullptr) {
                 const GlyphMask addedMask{impl.atlas.pixels() + added->offset, added->width, added->height, added->width};
 
-                blitGlyph(addedMask, targetX + added->bearingX, baseline - added->bearingY, mask, width, height, stride);
+                if (scale == 1.0f) {
+                    blitGlyph(addedMask, targetX + added->bearingX, baseline - added->bearingY, mask, width, height, stride);
+                } else {
+                    blitGlyphScaled(addedMask, scale, targetX + roundToI32(static_cast<f32>(added->bearingX) * scale), baseline - roundToI32(static_cast<f32>(added->bearingY) * scale), mask, width, height, stride);
+                }
             } else {
                 // Too large for the atlas budget: blit the FreeType bitmap
                 // directly so rasterize still succeeds without caching.
                 const GlyphMask directMask{pixels, glyphWidth, glyphHeight, bitmap.pitch};
 
-                blitGlyph(directMask, targetX + bearingX, baseline - bearingY, mask, width, height, stride);
+                if (scale == 1.0f) {
+                    blitGlyph(directMask, targetX + bearingX, baseline - bearingY, mask, width, height, stride);
+                } else {
+                    blitGlyphScaled(directMask, scale, targetX + roundToI32(static_cast<f32>(bearingX) * scale), baseline - roundToI32(static_cast<f32>(bearingY) * scale), mask, width, height, stride);
+                }
             }
+        }
+
+        return true;
+    }
+
+    bool SdlTtfBackend::covers(u32 codepoint) const noexcept {
+        if (impl_ == nullptr || !impl_->ready) {
+            return false;
+        }
+
+        return FT_Get_Char_Index(impl_->face, codepoint) != 0;
+    }
+
+    bool SdlTtfBackend::hasColor() const noexcept {
+        return impl_ != nullptr && impl_->ready && FT_HAS_COLOR(impl_->face) != 0;
+    }
+
+    // Color text: FreeType hands back a premultiplied BGRA bitmap for a color
+    // glyph (CBDT/CBLC or COLR layers, FT_LOAD_COLOR renders both), and a plain
+    // A8 mask for a monochrome glyph of the same run, which is tinted here. The
+    // output is premultiplied RGBA8, the buffer raster.cpp blends.
+    bool SdlTtfBackend::rasterizeColor(const ShapedText& shaped, Point origin, Color textColor, u8* rgba, i32 width, i32 height, i32 stride) const noexcept {
+        if (rgba == nullptr || width <= 0 || height <= 0 || stride < width * 4 || shaped.glyphs == nullptr || shaped.count == 0) {
+            return false;
+        }
+
+        for (i32 y = 0; y < height; ++y) {
+            u8* row = rgba + static_cast<size_t>(y) * static_cast<size_t>(stride);
+
+            for (i32 x = 0; x < width * 4; ++x) {
+                row[x] = 0;
+            }
+        }
+
+        if (impl_ == nullptr || !impl_->ready) {
+            return false;
+        }
+
+        Impl& impl = *impl_;
+        const i32 size26 = impl.stamped ? impl.stampSize26 : impl.baseSize26;
+
+        if (!setFaceSize(impl.face, impl.currentSize26, impl.currentDpi, size26, impl.dpi, impl.bitmapScale)) {
+            return false;
+        }
+
+        const i32 baseline = roundToI32(origin.y + shaped.ascent);
+        const i32 originX = roundToI32(origin.x);
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            const Glyph& glyph = shaped.glyphs[i];
+            const FT_UInt index = glyph.glyph != noGlyphId ? static_cast<FT_UInt>(glyph.glyph) : FT_Get_Char_Index(impl.face, glyph.codepoint);
+
+            if (index == 0) {
+                continue;
+            }
+
+            // FT_LOAD_COLOR turns a color glyph into a BGRA bitmap and leaves a
+            // monochrome glyph as an ordinary gray one.
+            if (FT_Load_Glyph(impl.face, index, FT_LOAD_COLOR | FT_LOAD_RENDER) != 0) {
+                continue;
+            }
+
+            const FT_GlyphSlot slot = impl.face->glyph;
+            const FT_Bitmap& bitmap = slot->bitmap;
+
+            if (bitmap.pitch < 0 || bitmap.buffer == nullptr) {
+                continue;
+            }
+
+            const i32 left = originX + roundToI32(glyph.x) + slot->bitmap_left;
+            const i32 top = baseline - slot->bitmap_top;
+            const u8* pixels = reinterpret_cast<const u8*>(bitmap.buffer);
+
+            const f32 scale = impl.bitmapScale;
+            const i32 scaledLeft = originX + roundToI32(glyph.x) + roundToI32(static_cast<f32>(slot->bitmap_left) * scale);
+            const i32 scaledTop = baseline - roundToI32(static_cast<f32>(slot->bitmap_top) * scale);
+
+            if (bitmap.pixel_mode == FT_PIXEL_MODE_BGRA && bitmap.pitch >= static_cast<int>(bitmap.width) * 4) {
+                blitColorScaled(pixels, static_cast<i32>(bitmap.width), static_cast<i32>(bitmap.rows), bitmap.pitch, scale, scaledLeft, scaledTop, rgba, width, height, stride);
+                continue;
+            }
+
+            if (bitmap.pixel_mode != FT_PIXEL_MODE_GRAY) {
+                continue;
+            }
+
+            blitGrayColorScaled(pixels, static_cast<i32>(bitmap.width), static_cast<i32>(bitmap.rows), bitmap.pitch, scale, scaledLeft, scaledTop, textColor, rgba, width, height, stride);
         }
 
         return true;
@@ -1017,6 +1406,18 @@ namespace cx {
 
     TextMetrics SdlTtfBackend::metrics(TextStyle) const noexcept {
         return TextMetrics{0.0f, 0.0f, 0.0f, 0.0f};
+    }
+
+    bool SdlTtfBackend::covers(u32) const noexcept {
+        return false;
+    }
+
+    bool SdlTtfBackend::hasColor() const noexcept {
+        return false;
+    }
+
+    bool SdlTtfBackend::rasterizeColor(const ShapedText&, Point, Color, u8*, i32, i32, i32) const noexcept {
+        return false;
     }
 }
 #endif
