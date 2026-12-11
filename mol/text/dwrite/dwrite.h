@@ -2,6 +2,8 @@
 
 #include <mol/text/text.h>
 
+#include <std/mem/obj_pool.h>
+
 #include <std/str/view.h>
 #include <std/sys/types.h>
 
@@ -58,6 +60,10 @@ namespace cx {
         static constexpr f32 defaultFontSize = 16.0f;
 
         explicit DirectWriteTextBackend(stl::StringView fontPath = defaultFontPath(), f32 fontSize = defaultFontSize) noexcept;
+        // `pool` owns the backend's caches, its scratch buffers and its DirectWrite
+        // objects; the default form makes a pool of its own so a test can keep a
+        // backend on the stack.
+        DirectWriteTextBackend(stl::ObjPool* pool, stl::StringView fontPath = defaultFontPath(), f32 fontSize = defaultFontSize) noexcept;
         ~DirectWriteTextBackend() noexcept override;
 
         DirectWriteTextBackend(const DirectWriteTextBackend&) = delete;
@@ -111,6 +117,13 @@ namespace cx {
 
     private:
         struct Impl;
+        struct OwnPool {};
+
+        DirectWriteTextBackend(OwnPool, stl::StringView fontPath, f32 fontSize) noexcept;
+        void init(stl::StringView fontPath, f32 fontSize) noexcept;
+
+        stl::ObjPool::Ref ownedPool_;
+        stl::ObjPool* pool_ = nullptr;
         Impl* impl_;
     };
 #else

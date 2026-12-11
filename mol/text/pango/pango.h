@@ -2,6 +2,8 @@
 
 #include <mol/text/text.h>
 
+#include <std/mem/obj_pool.h>
+
 #if __has_include(<pango/pangoft2.h>) && __has_include(<ft2build.h>)
 #define CX_PANGO_COMPILED_IN 1
 #else
@@ -16,7 +18,10 @@ namespace cx {
     // deterministic for the same committed font bytes and never opens a window.
     class PangoTextBackend final: public TextBackend {
     public:
-        PangoTextBackend() noexcept;
+        // `pool` owns the backend's caches and its FreeType/Pango objects: the
+        // backend lives in the arena like every other cxmol object. The default
+        // form makes a pool of its own so a test can keep one on the stack.
+        explicit PangoTextBackend(stl::ObjPool* pool = nullptr) noexcept;
         ~PangoTextBackend() noexcept override;
 
         PangoTextBackend(const PangoTextBackend&) = delete;
@@ -120,6 +125,13 @@ namespace cx {
 
     private:
         struct Impl;
+        struct OwnPool {};
+
+        PangoTextBackend(OwnPool) noexcept;
+        void init() noexcept;
+
+        stl::ObjPool::Ref ownedPool_;
+        stl::ObjPool* pool_ = nullptr;
         Impl* impl_;
     };
 #endif
