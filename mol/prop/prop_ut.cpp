@@ -77,7 +77,7 @@ STD_TEST_SUITE(MolProp) {
         STD_INSIST(target.changes == 2);
     }
 
-    STD_TEST(TextIsEmptyByDefaultAndOwnsItsBytes) {
+    STD_TEST(TextIsEmptyByDefaultAndIsAView) {
         Target target;
         STD_INSIST(target.Title().empty());
         STD_INSIST(target.changes == 0);
@@ -87,10 +87,13 @@ STD_TEST_SUITE(MolProp) {
         STD_INSIST(target.Title() == StringView(u8"hello"));
         STD_INSIST(target.changes == 1);
 
+        // A view, not a copy: the widget holds no bytes of its own, so the
+        // caller's data is what it reports. Keeping the text alive across the
+        // widget's life is the caller's job (a literal, or an interned string).
         bytes[0] = u8'j';
-        STD_INSIST(target.Title() == StringView(u8"hello"));
+        STD_INSIST(target.Title() == StringView(u8"jello"));
 
-        target.setTitle(StringView(u8"hello"));
+        target.setTitle(StringView(u8"jello"));
         STD_INSIST(target.changes == 1);
 
         target.setTitle(StringView(u8"other"));

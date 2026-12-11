@@ -162,19 +162,23 @@ namespace cx {
         return Name##_;             \
     }
 
-// An owned-text property: `stl::Buffer Name_`, `setName(cx::StringView)`,
-// `cx::StringView Name() const`. Empty by default; the setter owns a copy.
-#define CX_PROP_TEXT(Name)                      \
-    stl::Buffer Name##_{};                      \
-    void set##Name(cx::StringView value) {      \
-        if (cx::StringView(Name##_) == value) { \
-            return;                             \
-        }                                       \
-        Name##_ = value;                        \
-        propChanged();                          \
-    }                                           \
-    cx::StringView Name() const {               \
-        return cx::StringView(Name##_);         \
+// A text property: `cx::StringView Name_`, `setName(cx::StringView)`,
+// `cx::StringView Name() const`. A view, not a copy: the widget holds no text of
+// its own, and the caller keeps the bytes alive -- a literal, or intern them in
+// the pool that owns the view tree (ObjPool::intern). Editable text does not use
+// this macro: TextArea and String keep their own inline storage, because typing
+// would otherwise allocate on every keystroke.
+#define CX_PROP_TEXT(Name)                 \
+    cx::StringView Name##_{};              \
+    void set##Name(cx::StringView value) { \
+        if (Name##_ == value) {            \
+            return;                        \
+        }                                  \
+        Name##_ = value;                   \
+        propChanged();                     \
+    }                                      \
+    cx::StringView Name() const {          \
+        return Name##_;                    \
     }
 
 // A Mem binding: `cx::Mem<T>* Name_`, `bindName(cx::Mem<T>*)`,
