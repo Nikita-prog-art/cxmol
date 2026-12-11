@@ -213,10 +213,46 @@ f32 cx::FontChain::lineAdvance(stl::StringView text, TextStyle style) const noex
     size_t offset = 0;
     const TextBackend* runFace = nullptr;
     size_t runStart = 0;
+    bool runHasEmoji = false;
+
+    // Measurement has to agree with shaping or the wrap overflows the box: a
+    // shaped sequence (a flag, a keycap, a family) is one advance, not the sum
+    // of its code points. Emoji clusters are shaped for their width; the plain
+    // spans around them stay on the backend's cheap lineAdvance.
+    Glyph measureGlyphs[8];
+
+    const auto measure = [&](const TextBackend& face, size_t start, size_t end, bool emoji) noexcept -> f32 {
+        const stl::StringView part(text.data() + start, end - start);
+
+        if (emoji) {
+            const ShapedText shaped = face.shape(part, style, measureGlyphs, 8);
+
+            if (!shaped.truncated && shaped.count > 0) {
+                return shaped.width;
+            }
+        }
+
+        return face.lineAdvance(part, style);
+    };
 
     const auto flush = [&](size_t end) noexcept {
-        if (runFace != nullptr && end > runStart) {
+        if (runFace != nullptr && end > runStart && !runHasEmoji) {
             pen += runFace->lineAdvance(stl::StringView(text.data() + runStart, end - runStart), style);
+            return;
+        }
+
+        if (runFace != nullptr && end > runStart) {
+            // Mixed run: measure cluster by cluster so the shaped sequences keep
+            // their composed width.
+            size_t position = runStart;
+
+            while (position < end) {
+                const size_t clusterEnd = nextClusterBoundary(text, static_cast<u32>(position));
+                const size_t bounded = clusterEnd < end ? clusterEnd : end;
+
+                pen += measure(*runFace, position, bounded, prefersColorFace(text, position, bounded));
+                position = bounded;
+            }
         }
     };
 
@@ -250,13 +286,19 @@ f32 cx::FontChain::lineAdvance(stl::StringView text, TextStyle style) const noex
             face = faces_[0];
         }
 
+        const bool emojiCluster = prefersColorFace(text, offset, end);
+
         if (runFace == nullptr) {
             runFace = face;
             runStart = offset;
+            runHasEmoji = emojiCluster;
         } else if (face != runFace) {
             flush(offset);
             runFace = face;
             runStart = offset;
+            runHasEmoji = emojiCluster;
+        } else if (emojiCluster) {
+            runHasEmoji = true;
         }
 
         offset = end;
@@ -370,6 +412,7 @@ cx::ShapedText cx::FontChain::shape(stl::StringView text, TextStyle style, Glyph
     f32 pen = 0.0f;
     size_t stored = 0;
     size_t total = 0;
+    bool anyTruncated = false;
     size_t clusterTotal = 0;
     size_t colorGlyphs = 0;
     size_t usedGroups = 0;
@@ -419,12 +462,16 @@ cx::ShapedText cx::FontChain::shape(stl::StringView text, TextStyle style, Glyph
         stored += produced;
         total += shapedPart.count;
         clusterTotal += shapedPart.clusters;
+        anyTruncated = anyTruncated || shapedPart.truncated;
     }
 
     shaped.width = pen;
     shaped.count = stored;
     shaped.clusters = clusterTotal;
-    shaped.truncated = stored < total;
+    // A part can clamp its own count, so `stored < total` alone misses a
+    // truncation that happened inside one face: the run then draws a prefix at
+    // the full width and the tail silently disappears.
+    shaped.truncated = stored < total || anyTruncated;
     shaped.colorGlyphs = colorGlyphs;
     groupCount_ = usedGroups;
 
