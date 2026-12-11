@@ -154,6 +154,54 @@ STD_TEST_SUITE(HostHeadless) {
         STD_INSIST(host.presentedPixel(2, 0) == cx::rgba(9, 10, 11, 12));
     }
 
+    // A host that is blocked must give its owner a chance to run work that is not
+    // an event: this is what keeps an idle window from stalling a fiber executor.
+    STD_TEST(WaitRunsTheHookAndComesBackWhenItDidWork) {
+        cx::HeadlessHost host;
+        struct Counter {
+            u32 calls;
+            bool work;
+        } counter{0, true};
+
+        host.setWaitHook(cx::Host::WaitHook{
+            [](void *context) -> bool {
+                auto *state = static_cast<Counter *>(context);
+
+                ++state->calls;
+
+                return state->work;
+            },
+            &counter,
+        });
+
+        const u64 started = cx::nowUs();
+        const bool ready = host.wait(started + 2000000ull);
+
+        STD_INSIST(ready);
+        STD_INSIST(counter.calls > 0u);
+        STD_INSIST(cx::nowUs() - started < 2000000ull);
+    }
+
+    STD_TEST(WaitWithoutWorkHonoursTheDeadline) {
+        cx::HeadlessHost host;
+        u32 calls = 0;
+
+        host.setWaitHook(cx::Host::WaitHook{
+            [](void *context) -> bool {
+                ++*static_cast<u32 *>(context);
+
+                return false;
+            },
+            &calls,
+        });
+
+        const u64 started = cx::nowUs();
+
+        STD_INSIST(!host.wait(started + 20000ull));
+        STD_INSIST(calls > 0u);
+        STD_INSIST(cx::nowUs() >= started + 20000ull);
+    }
+
     STD_TEST(NoWaitIsImmediateAndKeepsTheEvent) {
         HeadlessHost host;
         u64 start = cx::nowUs();

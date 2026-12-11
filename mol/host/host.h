@@ -281,10 +281,27 @@ namespace cx {
 
         // Blocks until an event is ready or the deadline passes on the shared
         // cx::nowUs() clock. cx::noWaitUs never blocks; cx::foreverUs blocks
-        // until an event. Returns whether an event is ready; when it returns
-        // true the event is still queued for poll (wait never consumes it).
-        // Never spins and never requests a frame.
+        // until an event. Returns whether the caller should come back: an event
+        // is ready (still queued for poll, wait never consumes it) or the wait
+        // hook ran work. Never spins and never requests a frame.
+        //
+        // The block is sliced, so a host that is waiting still gives its owner a
+        // chance to run work that is not an event -- a fiber executor whose
+        // continuations arrived while the window idled. See setWaitHook.
         virtual bool wait(u64 deadlineUs) = 0;
+
+        // Work a host runs while it is blocked on the platform wait. `run` returns
+        // true when it did something worth waking the caller for. The hook never
+        // paints and never polls events: the host calls it between wait slices,
+        // on the thread that owns the window.
+        struct WaitHook {
+            bool (*run)(void *context) = nullptr;
+            void *context = nullptr;
+        };
+
+        void setWaitHook(WaitHook hook) noexcept {
+            waitHook_ = hook;
+        }
 
         // Interactive GL (M3): hosts that own a window with a GL context expose
         // it here; the default host has none, so the app keeps the CPU path.
@@ -321,6 +338,15 @@ namespace cx {
 
     protected:
         Host() noexcept = default;
+
+        // Runs the hook between platform waits; true when the caller must return
+        // from wait() so its loop can act on what the hook did.
+        bool runWaitHook() noexcept {
+            return waitHook_.run != nullptr && waitHook_.run(waitHook_.context);
+        }
+
+    private:
+        WaitHook waitHook_{};
     };
 
     // Creates the platform's window backend, owned by `pool`: the window lives

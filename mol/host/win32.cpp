@@ -1804,7 +1804,13 @@ namespace cx {
         return false;
     }
 
-    bool Win32Host::wait(u64 deadlineUs) {
+    namespace {
+    // Both platform waits are sliced: while they block, the owner can still run
+    // work that is not an event (a fiber executor's queued continuations).
+    constexpr DWORD waitSliceMs = 8;
+}
+
+bool Win32Host::wait(u64 deadlineUs) {
         if (!impl_) {
             return false;
         }
@@ -1831,7 +1837,11 @@ namespace cx {
                 return false;
             }
 
-            DWORD timeout = INFINITE;
+            // The wait is sliced so the owner can run work that is not an event:
+            // an idle window still ticks its fiber executor, and a continuation
+            // that arrived while nobody was watching returns from wait instead of
+            // sitting in the queue until the user moves the mouse.
+            DWORD timeout = waitSliceMs;
 
             if (deadlineUs != cx::foreverUs) {
                 u64 now = cx::nowUs();
@@ -1845,7 +1855,9 @@ namespace cx {
                 u64 left = deadlineUs - now;
                 u64 ms = (left + 999u) / 1000u;
 
-                timeout = ms > 0x7fffffffu ? 0x7fffffffu : (DWORD)ms;
+                if (ms < waitSliceMs) {
+                    timeout = (DWORD)ms;
+                }
             }
 
             // MWMO_INPUTAVAILABLE: a message already seen by an earlier
@@ -1853,8 +1865,19 @@ namespace cx {
             // then block for the whole timeout.
             DWORD res = MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 
-            if (res == WAIT_TIMEOUT || res == WAIT_FAILED) {
+            if (res == WAIT_FAILED) {
                 return false;
+            }
+            if (res == WAIT_TIMEOUT) {
+                if (runWaitHook()) {
+                    return true;
+                }
+
+                if (deadlineUs != cx::foreverUs && cx::nowUs() >= deadlineUs) {
+                    return false;
+                }
+
+                continue;
             }
             // Input is ready: loop, PeekMessage reports it and wait returns
             // without consuming it.

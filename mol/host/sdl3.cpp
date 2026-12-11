@@ -736,44 +736,56 @@ namespace cx {
             return false;
         }
 
-        if (deadlineUs == cx::foreverUs) {
-            for (;;) {
-                SDL_Event src;
+        // The wait is sliced so the owner can run work that is not an event: an
+        // idle window still ticks its fiber executor, and a continuation that
+        // arrived while nobody was watching returns from wait instead of sitting
+        // in the queue until the user moves the mouse.
+        constexpr int sliceMs = 8;
 
-                if (!SDL_WaitEvent(&src)) {
+        for (;;) {
+            int ms = sliceMs;
+
+            if (deadlineUs != cx::foreverUs) {
+                u64 now = cx::nowUs();
+
+                if (now >= deadlineUs) {
                     return false;
                 }
 
-                Event translated;
+                u64 left = deadlineUs - now;
 
-                if (translateEvent(src, translated, impl_->size, impl_->dpi)) {
-                    impl_->pending = translated;
-                    impl_->hasPending = true;
-                    return true;
+                // SDL takes a signed millisecond timeout; clamp the 24-day overflow.
+                auto leftMs = left / 1000u > 0x7fffffffu ? 0x7fffffff : (int)((left + 999) / 1000);
+
+                if (leftMs < 1) {
+                    leftMs = 1;
                 }
-            }
-        }
-
-        for (;;) {
-            u64 now = cx::nowUs();
-
-            if (now >= deadlineUs) {
-                return false;
-            }
-
-            u64 left = deadlineUs - now;
-
-            // SDL takes a signed millisecond timeout; clamp the 24-day overflow.
-            auto ms = left / 1000u > 0x7fffffffu ? 0x7fffffff : (int)((left + 999) / 1000);
-
-            if (ms < 1) {
-                ms = 1;
+                if (leftMs < ms) {
+                    ms = leftMs;
+                }
             }
 
             SDL_Event src;
 
             if (!SDL_WaitEventTimeout(&src, ms)) {
-                return false;
+                // The window can die under a blocked wait; without this the slice
+                // loop would spin on a backend that is already gone.
+                if (!impl_ || !impl_->window) {
+                    return false;
+                }
+                if (runWaitHook()) {
+                    return true;
+                }
+
+                if (deadlineUs == cx::foreverUs) {
+                    continue;
+                }
+
+                if (cx::nowUs() >= deadlineUs) {
+                    return false;
+                }
+
+                continue;
             }
 
             Event translated;
