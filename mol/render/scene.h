@@ -1,5 +1,7 @@
 #pragma once
 
+#include <std/mem/obj_pool.h>
+
 #include <mol/paint/draw_list.h>
 #include <mol/text/text.h>
 
@@ -86,6 +88,12 @@ namespace cx::render {
         // `sink` may be null: masks are then packed (and counted) but not
         // handed anywhere, which is what the GPU-free tests exercise.
         explicit SceneBuilder(GlyphSink* sink = nullptr) noexcept;
+        // `pool` owns the backend's state, so the object lives in the arena like
+        // every other cxmol object. The default form makes a pool of its own so a
+        // test (or the demo app) can keep one on the stack.
+        explicit SceneBuilder(stl::ObjPool* pool) noexcept;
+        SceneBuilder(stl::ObjPool* pool, GlyphSink* sink) noexcept;
+
         ~SceneBuilder() noexcept;
 
         SceneBuilder(const SceneBuilder&) = delete;
@@ -126,6 +134,13 @@ namespace cx::render {
 
     private:
         struct Impl;
+        struct OwnPool {};
+
+        SceneBuilder(OwnPool, GlyphSink* sink) noexcept;
+        void init(GlyphSink* sink) noexcept;
+
+        stl::ObjPool::Ref ownedPool_;
+        stl::ObjPool* pool_ = nullptr;
         Impl* impl_;
     };
 }

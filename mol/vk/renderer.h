@@ -1,5 +1,7 @@
 #pragma once
 
+#include <std/mem/obj_pool.h>
+
 #include <mol/paint/draw_list.h>
 #include <mol/render/renderer.h>
 #include <mol/vk/offscreen.h>
@@ -30,6 +32,11 @@ namespace cx::vk {
     class VkRenderer final: public cx::render::Renderer {
     public:
         VkRenderer() noexcept;
+        // `pool` owns the backend's state, so the object lives in the arena like
+        // every other cxmol object. The default form makes a pool of its own so a
+        // test (or the demo app) can keep one on the stack.
+        explicit VkRenderer(stl::ObjPool* pool) noexcept;
+
         ~VkRenderer() noexcept override;
 
         VkRenderer(const VkRenderer&) = delete;
@@ -79,6 +86,13 @@ namespace cx::vk {
 
     private:
         struct Impl;
+        struct OwnPool {};
+
+        VkRenderer(OwnPool) noexcept;
+        void init() noexcept;
+
+        stl::ObjPool::Ref ownedPool_;
+        stl::ObjPool* pool_ = nullptr;
         Impl* impl_;
     };
 #endif

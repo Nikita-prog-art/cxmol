@@ -686,6 +686,10 @@ namespace cx {
         return buildFontPath();
     }
 
+    PangoTextBackend::PangoTextBackend() noexcept
+        : PangoTextBackend(OwnPool{}) {
+    }
+
     PangoTextBackend::PangoTextBackend(stl::ObjPool* pool) noexcept
         // The backend holds a reference to the pool it lives in: its caches and
         // its FreeType/Pango objects cannot outlive the arena.

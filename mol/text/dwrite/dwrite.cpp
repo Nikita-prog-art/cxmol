@@ -190,13 +190,10 @@ namespace cx {
             }
 
             ULONG STDMETHODCALLTYPE Release() override {
-                const ULONG left = --refs_;
-
-                if (left == 0) {
-                    delete this;
-                }
-
-                return left;
+                // DirectWrite drops its reference when it is done, but the object
+                // lives in the backend's arena: the pool frees it, and only when
+                // the backend itself goes. Released objects are never used again.
+                return --refs_;
             }
 
             HRESULT STDMETHODCALLTYPE ReadFileFragment(const void** fragmentStart, UINT64 offset, UINT64 fragmentSize, void** fragmentContext) override {
@@ -264,13 +261,8 @@ namespace cx {
             }
 
             ULONG STDMETHODCALLTYPE Release() override {
-                const ULONG left = --refs_;
-
-                if (left == 0) {
-                    delete this;
-                }
-
-                return left;
+                // Arena-owned like the stream it creates; see MemoryFontStream.
+                return --refs_;
             }
 
             HRESULT STDMETHODCALLTYPE CreateStreamFromKey(const void*, UINT32, IDWriteFontFileStream** stream) override {
@@ -278,17 +270,12 @@ namespace cx {
                     return E_POINTER;
                 }
 
-                MemoryFontStream* created = new (std::nothrow) MemoryFontStream(data_, size_);
+                *stream = pool->make<MemoryFontStream>(data_, size_);
 
-                if (created == nullptr) {
-                    *stream = nullptr;
-                    return E_OUTOFMEMORY;
-                }
-
-                *stream = created;
                 return S_OK;
             }
 
+            stl::ObjPool* pool = nullptr;
             const u8* data_ = nullptr;
             UINT64 size_ = 0;
             ULONG refs_ = 1;
@@ -1081,13 +1068,8 @@ namespace cx {
             }
 #endif
 
-            loader = new (std::nothrow) MemoryFontFileLoader();
-
-            if (loader == nullptr) {
-                fail("font loader allocation", E_OUTOFMEMORY);
-                return false;
-            }
-
+            loader = pool->make<MemoryFontFileLoader>();
+            loader->pool = pool;
             loader->data_ = fontBytes;
             loader->size_ = fontBytesSize;
 

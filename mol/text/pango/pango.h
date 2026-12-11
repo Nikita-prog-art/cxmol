@@ -21,7 +21,8 @@ namespace cx {
         // `pool` owns the backend's caches and its FreeType/Pango objects: the
         // backend lives in the arena like every other cxmol object. The default
         // form makes a pool of its own so a test can keep one on the stack.
-        explicit PangoTextBackend(stl::ObjPool* pool = nullptr) noexcept;
+        PangoTextBackend() noexcept;
+        explicit PangoTextBackend(stl::ObjPool* pool) noexcept;
         ~PangoTextBackend() noexcept override;
 
         PangoTextBackend(const PangoTextBackend&) = delete;

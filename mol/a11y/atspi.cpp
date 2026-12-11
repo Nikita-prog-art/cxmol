@@ -1,5 +1,8 @@
 #include <mol/a11y/atspi.h>
 
+#include <std/alg/destruct.h>
+#include <new>
+
 #include <mol/a11y/atspi_cache.h>
 #include <mol/a11y/events.h>
 #include <mol/a11y/snapshot.h>
@@ -2658,13 +2661,34 @@ namespace cx {
     // ---- public API ------------------------------------------------------
 
     AtspiProvider::AtspiProvider() noexcept
-        : impl_(new Impl()) {
+        : AtspiProvider(OwnPool{}) {
+    }
+
+    AtspiProvider::AtspiProvider(OwnPool) noexcept
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr())
+        , impl_(nullptr) {
+        init();
+    }
+
+    AtspiProvider::AtspiProvider(stl::ObjPool* pool) noexcept
+        : ownedPool_(pool)
+        , pool_(pool)
+        , impl_(nullptr) {
+        init();
+    }
+
+    void AtspiProvider::init() noexcept {
+        impl_ = new (pool_->allocate(sizeof(Impl))) Impl();
     }
 
     AtspiProvider::~AtspiProvider() {
         stop();
-        delete impl_;
-        impl_ = nullptr;
+
+        if (impl_ != nullptr) {
+            stl::destruct(impl_);
+            impl_ = nullptr;
+        }
     }
 
     bool AtspiProvider::available() noexcept {

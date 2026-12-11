@@ -1,5 +1,7 @@
 #pragma once
 
+#include <std/mem/obj_pool.h>
+
 #include <mol/gl/surface.h>
 #include <mol/paint/draw_list.h>
 #include <mol/render/renderer.h>
@@ -48,6 +50,11 @@ namespace cx::gl {
     class GlRenderer final: public cx::render::Renderer {
     public:
         GlRenderer() noexcept;
+        // `pool` owns the backend's state, so the object lives in the arena like
+        // every other cxmol object. The default form makes a pool of its own so a
+        // test (or the demo app) can keep one on the stack.
+        explicit GlRenderer(stl::ObjPool* pool) noexcept;
+
         ~GlRenderer() noexcept override;
 
         GlRenderer(const GlRenderer&) = delete;
@@ -100,6 +107,13 @@ namespace cx::gl {
 
     private:
         struct Impl;
+        struct OwnPool {};
+
+        GlRenderer(OwnPool) noexcept;
+        void init() noexcept;
+
+        stl::ObjPool::Ref ownedPool_;
+        stl::ObjPool* pool_ = nullptr;
         Impl* impl_;
     };
 }

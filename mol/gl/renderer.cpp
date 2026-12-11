@@ -1,5 +1,8 @@
 #include <mol/gl/renderer.h>
 
+#include <std/alg/destruct.h>
+#include <new>
+
 #include <mol/gl/gl_api.h>
 #include <mol/render/scene.h>
 
@@ -125,7 +128,27 @@ void main() {
         }
     };
 
-    GlRenderer::GlRenderer() noexcept : impl_(new Impl()) {}
+    GlRenderer::GlRenderer() noexcept
+        : GlRenderer(OwnPool{}) {
+    }
+
+    GlRenderer::GlRenderer(OwnPool) noexcept
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr())
+        , impl_(nullptr) {
+        init();
+    }
+
+    GlRenderer::GlRenderer(stl::ObjPool* pool) noexcept
+        : ownedPool_(pool)
+        , pool_(pool)
+        , impl_(nullptr) {
+        init();
+    }
+
+    void GlRenderer::init() noexcept {
+        impl_ = new (pool_->allocate(sizeof(Impl))) Impl();
+    }
 
     GlRenderer::~GlRenderer() noexcept {
         if (impl_ == nullptr) {
@@ -149,7 +172,12 @@ void main() {
                 gl.DeleteProgram(impl_->program);
             }
         }
-        delete impl_;
+        // The implementation owns GPU objects that must go while the context is
+        // alive: its destructor runs here, the memory stays in the pool.
+        if (impl_ != nullptr) {
+            stl::destruct(impl_);
+            impl_ = nullptr;
+        }
     }
 
     bool GlRenderer::init(GlSurface& surface) noexcept {
