@@ -122,7 +122,6 @@ namespace cx {
         // Zeroes the hit/miss/eviction/allocation counters; entries stay warm.
         void resetCacheStats() noexcept;
 
-        static stl::StringView fontPath() noexcept;
 
     private:
         struct Impl;
