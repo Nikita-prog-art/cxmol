@@ -472,19 +472,11 @@ namespace cx {
             size_t units = 0;
             size_t glyphs = 0;
 
+            // Scratch lives in the backend's arena: dropping it means forgetting
+            // the pointers, and the memory comes back when the pool dies. It only
+            // ever grows, so the wasted old set is bounded by the number of grown
+            // sets, not by the number of shapes.
             void release() noexcept {
-                delete[] text;
-                delete[] unitByte;
-                delete[] unitCodepoint;
-                delete[] scriptAnalyses;
-                delete[] scriptPositions;
-                delete[] scriptLengths;
-                delete[] textProps;
-                delete[] clusterMap;
-                delete[] glyphIndices;
-                delete[] glyphProps;
-                delete[] advances;
-                delete[] offsets;
                 *this = Scratch{};
             }
         };
@@ -547,6 +539,9 @@ namespace cx {
     }
 
     struct DirectWriteTextBackend::Impl {
+        // The arena the scratch buffers and font bytes come from; set by the
+        // backend before init().
+        stl::ObjPool* pool = nullptr;
         IDWriteFactory* factory = nullptr;
         // Optional grayscale-antialiasing factory; null on Windows 7 and when
         // the QI fails, which sends rasterize() to the ClearType fallback.
@@ -617,9 +612,11 @@ namespace cx {
             if (factory != nullptr) {
                 factory->Release();
             }
+            // Scratch, the texture and the font bytes are arena memory: the pool
+            // frees them after this destructor released the DirectWrite objects.
             scratch.release();
-            delete[] texture;
-            delete[] fontBytes;
+            texture = nullptr;
+            fontBytes = nullptr;
         }
 
         void fail(const char* step, long result) noexcept {
@@ -655,34 +652,33 @@ namespace cx {
 
             const size_t wantUnits = units > scratch.units ? units : scratch.units;
             const size_t wantGlyphs = glyphs > scratch.glyphs ? glyphs : scratch.glyphs;
-            WCHAR* text = new (std::nothrow) WCHAR[wantUnits];
-            u32* unitByte = new (std::nothrow) u32[wantUnits];
-            u32* unitCodepoint = new (std::nothrow) u32[wantUnits];
-            DWRITE_SCRIPT_ANALYSIS* scriptAnalyses = new (std::nothrow) DWRITE_SCRIPT_ANALYSIS[wantUnits];
-            UINT32* scriptPositions = new (std::nothrow) UINT32[wantUnits];
-            UINT32* scriptLengths = new (std::nothrow) UINT32[wantUnits];
-            DWRITE_SHAPING_TEXT_PROPERTIES* textProps = new (std::nothrow) DWRITE_SHAPING_TEXT_PROPERTIES[wantUnits];
-            UINT16* clusterMap = new (std::nothrow) UINT16[wantGlyphs];
-            UINT16* glyphIndices = new (std::nothrow) UINT16[wantGlyphs];
-            DWRITE_SHAPING_GLYPH_PROPERTIES* glyphProps = new (std::nothrow) DWRITE_SHAPING_GLYPH_PROPERTIES[wantGlyphs];
-            FLOAT* advances = new (std::nothrow) FLOAT[wantGlyphs];
-            DWRITE_GLYPH_OFFSET* offsets = new (std::nothrow) DWRITE_GLYPH_OFFSET[wantGlyphs];
+            const size_t unitBytes = wantUnits * (sizeof(WCHAR) + sizeof(u32) * 2 + sizeof(DWRITE_SCRIPT_ANALYSIS) + sizeof(UINT32) * 2 + sizeof(DWRITE_SHAPING_TEXT_PROPERTIES));
+            const size_t glyphBytes = wantGlyphs * (sizeof(UINT16) * 2 + sizeof(DWRITE_SHAPING_GLYPH_PROPERTIES) + sizeof(FLOAT) + sizeof(DWRITE_GLYPH_OFFSET));
+            auto* block = static_cast<u8*>(pool->allocate(unitBytes + glyphBytes));
 
-            if (text == nullptr || unitByte == nullptr || unitCodepoint == nullptr || scriptAnalyses == nullptr || scriptPositions == nullptr || scriptLengths == nullptr || textProps == nullptr || clusterMap == nullptr || glyphIndices == nullptr || glyphProps == nullptr || advances == nullptr || offsets == nullptr) {
-                delete[] text;
-                delete[] unitByte;
-                delete[] unitCodepoint;
-                delete[] scriptAnalyses;
-                delete[] scriptPositions;
-                delete[] scriptLengths;
-                delete[] textProps;
-                delete[] clusterMap;
-                delete[] glyphIndices;
-                delete[] glyphProps;
-                delete[] advances;
-                delete[] offsets;
+            if (block == nullptr) {
                 return false;
             }
+
+            u8* cursor = block;
+            auto take = [&cursor](size_t bytes) noexcept {
+                u8* slice = cursor;
+                cursor += bytes;
+                return slice;
+            };
+
+            WCHAR* text = reinterpret_cast<WCHAR*>(take(wantUnits * sizeof(WCHAR)));
+            u32* unitByte = reinterpret_cast<u32*>(take(wantUnits * sizeof(u32)));
+            u32* unitCodepoint = reinterpret_cast<u32*>(take(wantUnits * sizeof(u32)));
+            DWRITE_SCRIPT_ANALYSIS* scriptAnalyses = reinterpret_cast<DWRITE_SCRIPT_ANALYSIS*>(take(wantUnits * sizeof(DWRITE_SCRIPT_ANALYSIS)));
+            UINT32* scriptPositions = reinterpret_cast<UINT32*>(take(wantUnits * sizeof(UINT32)));
+            UINT32* scriptLengths = reinterpret_cast<UINT32*>(take(wantUnits * sizeof(UINT32)));
+            DWRITE_SHAPING_TEXT_PROPERTIES* textProps = reinterpret_cast<DWRITE_SHAPING_TEXT_PROPERTIES*>(take(wantUnits * sizeof(DWRITE_SHAPING_TEXT_PROPERTIES)));
+            UINT16* clusterMap = reinterpret_cast<UINT16*>(take(wantGlyphs * sizeof(UINT16)));
+            UINT16* glyphIndices = reinterpret_cast<UINT16*>(take(wantGlyphs * sizeof(UINT16)));
+            DWRITE_SHAPING_GLYPH_PROPERTIES* glyphProps = reinterpret_cast<DWRITE_SHAPING_GLYPH_PROPERTIES*>(take(wantGlyphs * sizeof(DWRITE_SHAPING_GLYPH_PROPERTIES)));
+            FLOAT* advances = reinterpret_cast<FLOAT*>(take(wantGlyphs * sizeof(FLOAT)));
+            DWRITE_GLYPH_OFFSET* offsets = reinterpret_cast<DWRITE_GLYPH_OFFSET*>(take(wantGlyphs * sizeof(DWRITE_GLYPH_OFFSET)));
 
             scratch.release();
             scratch.text = text;
@@ -773,13 +769,13 @@ namespace cx {
                 return true;
             }
 
-            u8* grown = new (std::nothrow) u8[bytes];
+            auto* grown = static_cast<u8*>(pool->allocate(bytes));
 
             if (grown == nullptr) {
                 return false;
             }
 
-            delete[] texture;
+            // The previous texture stays in the arena; this only ever grows.
             texture = grown;
             textureBytes = bytes;
             return true;
@@ -1028,7 +1024,7 @@ namespace cx {
             } else if (static_cast<size_t>(size.QuadPart) > 0xFFFFFFFFu) {
                 fail("GetFileSizeEx", HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
             } else {
-                fontBytes = new (std::nothrow) u8[static_cast<size_t>(size.QuadPart)];
+                fontBytes = static_cast<u8*>(pool->allocate(static_cast<size_t>(size.QuadPart)));
 
                 if (fontBytes == nullptr) {
                     fail("font allocation", E_OUTOFMEMORY);
@@ -1360,25 +1356,41 @@ namespace cx {
     }
 
     DirectWriteTextBackend::DirectWriteTextBackend(stl::StringView fontPath, f32 fontSize) noexcept
-        : impl_(nullptr) {
+        : DirectWriteTextBackend(OwnPool{}, fontPath, fontSize) {
+    }
+
+    DirectWriteTextBackend::DirectWriteTextBackend(OwnPool, stl::StringView fontPath, f32 fontSize) noexcept
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr())
+        , impl_(nullptr) {
+        init(fontPath, fontSize);
+    }
+
+    DirectWriteTextBackend::DirectWriteTextBackend(stl::ObjPool* pool, stl::StringView fontPath, f32 fontSize) noexcept
+        // The backend holds a reference to the arena its caches and scratch live
+        // in: the DirectWrite objects and the pool go away together.
+        : ownedPool_(pool)
+        , pool_(pool)
+        , impl_(nullptr) {
+        init(fontPath, fontSize);
+    }
+
+    void DirectWriteTextBackend::init(stl::StringView fontPath, f32 fontSize) noexcept {
         if (!available()) {
-            return;
-        }
-
-        Impl* impl = new (std::nothrow) Impl();
-
-        if (impl == nullptr) {
             return;
         }
 
         // A failed init keeps the Impl so lastErrorStep()/lastErrorHr() explain
         // why valid() is false; ready stays false and every query is inert.
-        impl->init(fontPath, fontSize);
-        impl_ = impl;
+        impl_ = pool_->make<Impl>();
+        impl_->pool = pool_;
+        impl_->init(fontPath, fontSize);
     }
 
     DirectWriteTextBackend::~DirectWriteTextBackend() noexcept {
-        delete impl_;
+        // impl_ belongs to the pool, and its destructor releases the DirectWrite
+        // objects and the loader.
+        impl_ = nullptr;
     }
 
     bool DirectWriteTextBackend::valid() const noexcept {

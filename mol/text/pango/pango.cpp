@@ -686,7 +686,24 @@ namespace cx {
         return buildFontPath();
     }
 
-    PangoTextBackend::PangoTextBackend() noexcept : impl_(new Impl()) {
+    PangoTextBackend::PangoTextBackend(stl::ObjPool* pool) noexcept
+        // The backend holds a reference to the pool it lives in: its caches and
+        // its FreeType/Pango objects cannot outlive the arena.
+        : ownedPool_(pool)
+        , pool_(pool)
+        , impl_(nullptr) {
+        init();
+    }
+
+    PangoTextBackend::PangoTextBackend(OwnPool) noexcept
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr())
+        , impl_(nullptr) {
+        init();
+    }
+
+    void PangoTextBackend::init() noexcept {
+        impl_ = pool_->make<Impl>();
         impl_->map = pango_ft2_font_map_new();
         if (impl_->map == nullptr) {
             return;
@@ -710,7 +727,9 @@ namespace cx {
     }
 
     PangoTextBackend::~PangoTextBackend() noexcept {
-        delete impl_;
+        // impl_ belongs to the pool, and its destructor releases the FreeType and
+        // Pango objects; the last reference to the pool runs it.
+        impl_ = nullptr;
     }
 
     bool PangoTextBackend::valid() const noexcept {
