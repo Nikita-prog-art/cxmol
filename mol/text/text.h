@@ -5,6 +5,10 @@
 
 #include <mol/paint/geom.h>
 
+namespace stl {
+    class ObjPool;
+}
+
 namespace cx {
     // A typed text style. M0 has no CSS-like string maps, no font files and no
     // locale: the style carries only the nominal em size. The deterministic stub
@@ -274,6 +278,17 @@ namespace cx {
     public:
         virtual ~TextBackend() noexcept;
 
+        // False when the platform face could not be opened (missing font, no
+        // display, library not compiled in). A chain skips such a backend, and
+        // lastErrorStep says which step failed.
+        virtual bool valid() const noexcept {
+            return true;
+        }
+
+        virtual stl::StringView lastErrorStep() const noexcept {
+            return stl::StringView();
+        }
+
         // True when this backend can serve `family`. An empty family means "the
         // default family"; a fallback backend may claim every name.
         virtual bool match(stl::StringView family) const noexcept = 0;
@@ -406,4 +421,9 @@ namespace cx {
 
         TextMetrics metrics(TextStyle style) const noexcept override;
     };
+
+    // The platform's own backend for one face: DirectWrite on Windows, the
+    // fontconfig/SDL_ttf one elsewhere. Allocated from `pool`, which owns it. A
+    // backend that could not open the face reports valid() == false.
+    TextBackend* createTextBackend(stl::ObjPool* pool, stl::StringView fontPath);
 }
