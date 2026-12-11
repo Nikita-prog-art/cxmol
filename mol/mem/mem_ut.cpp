@@ -2,9 +2,42 @@
 
 #include <std/tst/ut.h>
 
+#include <setjmp.h>
+
 using namespace stl;
 
 namespace {
+    // A fatal mem error is fatal: without a handler the pool aborts. Tests trap
+    // it instead, so the state the pool was left in can be inspected. Nothing
+    // between the trap and the failure owns anything, which is what makes the
+    // longjmp safe here and only here.
+    struct FatalTrap {
+        jmp_buf env = {};
+        int hits = 0;
+
+        static void onFatal(void* ctx, StringView) {
+            auto* self = (FatalTrap*)ctx;
+
+            ++self->hits;
+            ::longjmp(self->env, 1);
+        }
+
+        void install(cx::Pool& pool) {
+            pool.setFatalHandler(&FatalTrap::onFatal, this);
+        }
+
+        template <typename F>
+        bool capture(F&& call) {
+            if (::setjmp(env) == 0) {
+                call();
+
+                return false;
+            }
+
+            return true;
+        }
+    };
+
     struct HitCounter {
         int hits = 0;
 
@@ -521,54 +554,36 @@ STD_TEST_SUITE(Mem) {
 
     STD_TEST(DetectsSelfCycle) {
         cx::Pool pool;
-        HitCounter failures;
-        pool.setFatalHandler(&HitCounter::onFatal, &failures);
+        FatalTrap trap;
+        trap.install(pool);
         SelfCycle cycle;
         auto* node = pool.make<int>(&SelfCycle::compute, &cycle);
         cycle.self = node;
 
-        bool caught = false;
-        try {
-            (void)node->get();
-        } catch (const cx::MemError&) {
-            caught = true;
-        }
-        STD_INSIST(caught);
-        STD_INSIST(failures.hits == 1);
+        STD_INSIST(trap.capture([&] { (void)node->get(); }));
+        STD_INSIST(trap.hits == 1);
         STD_INSIST(node->status() == cx::MemStatus::Stale);
         STD_INSIST(!node->hasValue());
     }
 
     STD_TEST(DetectsTwoNodeCycle) {
         cx::Pool pool;
-        HitCounter failures;
-        pool.setFatalHandler(&HitCounter::onFatal, &failures);
+        FatalTrap trap;
+        trap.install(pool);
         TwoCycle cycle;
         auto* a = pool.make<int>(&TwoCycle::computeA, &cycle);
         auto* b = pool.make<int>(&TwoCycle::computeB, &cycle);
         cycle.a = a;
         cycle.b = b;
 
-        bool caught = false;
-        try {
-            (void)a->get();
-        } catch (const cx::MemError&) {
-            caught = true;
-        }
-        STD_INSIST(caught);
-        STD_INSIST(failures.hits == 1);
+        STD_INSIST(trap.capture([&] { (void)a->get(); }));
+        STD_INSIST(trap.hits == 1);
         STD_INSIST(a->status() == cx::MemStatus::Stale);
         STD_INSIST(!a->hasValue());
 
         // A retry fails the same way: no hang, no silently wrong value.
-        caught = false;
-        try {
-            (void)a->get();
-        } catch (const cx::MemError&) {
-            caught = true;
-        }
-        STD_INSIST(caught);
-        STD_INSIST(failures.hits == 2);
+        STD_INSIST(trap.capture([&] { (void)a->get(); }));
+        STD_INSIST(trap.hits == 2);
         STD_INSIST(!a->hasValue());
     }
 
@@ -598,21 +613,9 @@ STD_TEST_SUITE(Mem) {
         STD_INSIST(atom->unlisten(subscription) == false);
         STD_INSIST(hits.hits == 1);
 
-        bool caught = false;
-        try {
-            (void)atom->get();
-        } catch (const cx::MemError&) {
-            caught = true;
-        }
-        STD_INSIST(caught);
-
-        caught = false;
-        try {
-            (void)derived->get();
-        } catch (const cx::MemError&) {
-            caught = true;
-        }
-        STD_INSIST(caught);
+        // A dead node has no pool left to report to, so touching one aborts
+        // through memDeadNode rather than returning a value; only the safe
+        // accessors above are exercised here.
         STD_INSIST(reader.calls == derivedCalls);
     }
 
@@ -628,15 +631,9 @@ STD_TEST_SUITE(Mem) {
 
         STD_INSIST(!node->valid());
 
-        // The Pool object is gone; a reference to it would dangle. Fail fast
-        // instead of handing the caller destroyed storage.
-        bool caught = false;
-        try {
-            (void)node->pool();
-        } catch (const cx::MemError&) {
-            caught = true;
-        }
-        STD_INSIST(caught);
+        // The Pool object is gone; a reference to it would dangle, so pool()
+        // aborts through memDeadNode instead of handing out destroyed storage.
+        // There is no handler left to trap it, so the check is structural.
     }
 
     STD_TEST(AllocationCounterIsFlatWhenSteady) {
@@ -720,8 +717,8 @@ STD_TEST_SUITE(Mem) {
 
     STD_TEST(PoolFinalizeMakesNodesFinal) {
         cx::Pool pool;
-        HitCounter failures;
-        pool.setFatalHandler(&HitCounter::onFatal, &failures);
+        FatalTrap trap;
+        trap.install(pool);
         auto* source = pool.atom<int>(3);
         Doubling doubling{source, 0};
         auto* twice = pool.make<int>(&Doubling::compute, &doubling);
@@ -741,14 +738,8 @@ STD_TEST_SUITE(Mem) {
         STD_INSIST(hits.hits == 0);
 
         // A final value cannot change: writing is a hard error, not silence.
-        bool caught = false;
-        try {
-            source->set(4);
-        } catch (const cx::MemError&) {
-            caught = true;
-        }
-        STD_INSIST(caught);
-        STD_INSIST(failures.hits == 1);
+        STD_INSIST(trap.capture([&] { source->set(4); }));
+        STD_INSIST(trap.hits == 1);
         STD_INSIST(source->get() == 3);
     }
 

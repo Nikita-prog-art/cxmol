@@ -18,6 +18,11 @@ build.cxxflags += [
     "-O2",
     "-g",
     "-fno-omit-frame-pointer",
+    # Errors are values and preconditions are enforced, never unwound: cxmol
+    # does not throw, and the compiler is asked to keep it that way. (stdwin is
+    # the standard library and may still throw internally; nothing of ours
+    # catches.)
+    "-fno-exceptions",
 ]
 if build.target.startswith("x86_64"):
     build.cxxflags += ["-mcx16"]

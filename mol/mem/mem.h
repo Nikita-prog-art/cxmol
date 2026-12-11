@@ -39,13 +39,16 @@ namespace cx {
     // Called synchronously after a node's value actually changed.
     using MemListener = void (*)(void* ctx);
 
-    // A pool-level fatal-error hook, installed by tests and embedders. Without
-    // a handler a fatal mem error aborts through stl::panic; with a handler it
-    // reports and then throws MemError, so the error can be observed instead of
-    // silently producing a wrong value.
+    // A pool-level fatal-error hook, installed by tests and embedders. The hook
+    // runs first and may trap the error (a test uses setjmp); if it returns, the
+    // pool aborts through stl::panic. Errors are never signalled by unwinding:
+    // cxmol and the app are built without exceptions, and a broken dependency
+    // graph is a programmer error, not a recoverable condition.
     using MemFatalHandler = void (*)(void* ctx, stl::StringView what);
 
-    struct MemError {};
+    // A node whose owning pool is gone cannot even report: its handler went with
+    // the pool. Touching one aborts.
+    [[noreturn]] void memDeadNode(const u8* what, u32 line, const u8* file) noexcept;
 
     class Pool;
     class MemBase;
@@ -89,7 +92,7 @@ namespace cx {
         // not a safe inspection accessor.
         Pool& pool() const {
             if (dead_) {
-                throw MemError{};
+                memDeadNode(u8"mem: pool() of a node whose pool is gone", __LINE__, u8"mol/mem/mem.h");
             }
             return *pool_;
         }
@@ -392,15 +395,9 @@ namespace cx {
             const bool had = this->hasValue_;
             bool changed = false;
             this->beginCompute();
-            try {
-                ::new (static_cast<void*>(scratch_)) T(compute_(ctx_));
-                scratchLive_ = true;
-                changed = !had || !sameOnce(*valueRef(), *scratchRef());
-            } catch (...) {
-                destroyScratch();
-                this->endCompute(false);
-                throw;
-            }
+            ::new (static_cast<void*>(scratch_)) T(compute_(ctx_));
+            scratchLive_ = true;
+            changed = !had || !sameOnce(*valueRef(), *scratchRef());
             if (this->invalidatedDuringCompute()) {
                 // A reentrant side effect invalidated this node while it
                 // computed. Try again with the settled inputs; a value that
