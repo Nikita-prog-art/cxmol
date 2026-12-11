@@ -42,6 +42,11 @@
 namespace cx {
     namespace {
         constexpr i32 maxPathBytes = 1024;
+
+        // Glyphs a lineAdvance() call shapes directly; a longer line falls back
+        // to the nominal advance instead of allocating.
+        constexpr size_t maxMeasureGlyphs = 512;
+
         constexpr i32 minFontSize = 1;
         constexpr i32 maxFontSize = 512;
 
@@ -1468,7 +1473,7 @@ namespace cx {
                 return shaped;
             }
 
-            const HRESULT placed = impl.analyzer->GetGlyphPlacements(impl.scratch.text + start, impl.scratch.clusterMap, impl.scratch.textProps, runLength, impl.scratch.glyphIndices, impl.scratch.glyphProps, glyphCount, impl.face, size, FALSE, FALSE, &sink.analyses_[run], L"en-us", nullptr, nullptr, 0, impl.scratch.advances, impl.scratch.offsets);
+            const HRESULT placed = impl.analyzer->GetGlyphPlacements(impl.scratch.text + start, impl.scratch.clusterMap, impl.scratch.textProps, runLength, impl.scratch.glyphIndices, impl.scratch.glyphProps, glyphCount, impl.face, size, FALSE, FALSE, &sink.analyses_[run], L"en-us", featureArray, featureRangeLengths, 1, impl.scratch.advances, impl.scratch.offsets);
 
             if (FAILED(placed)) {
                 impl.fail("GetGlyphPlacements", placed);
@@ -1510,6 +1515,45 @@ namespace cx {
         }
 
         return shaped;
+    }
+
+    // Measure by shaping. The analyzer's placements - kerning included - are
+    // exactly what rasterize() draws, while the base implementation's nominal
+    // per-code-point advance is far off for a proportional face: a Cyrillic or
+    // emoji line measured that way breaks lines early and then overflows its
+    // box, so the tail is clipped.
+    f32 DirectWriteTextBackend::lineAdvance(stl::StringView text, TextStyle style) const noexcept {
+        size_t codePoints = 0;
+
+        for (size_t position = 0; position < text.length();) {
+            u32 codepoint = 0;
+            const size_t bytes = utf8Decode(text, position, codepoint);
+
+            if (bytes == 0) {
+                break;
+            }
+            position += bytes;
+            ++codePoints;
+        }
+
+        if (impl_ == nullptr || !impl_->ready) {
+            return 0.0f;
+        }
+
+        if (codePoints == 0) {
+            return 0.0f;
+        }
+
+        Glyph glyphs[maxMeasureGlyphs];
+        const ShapedText shaped = shape(text, style, glyphs, maxMeasureGlyphs);
+
+        if (!shaped.truncated) {
+            return shaped.width;
+        }
+
+        // A line longer than the local buffer: stay monotonic rather than
+        // returning zero. The nominal advance is only an upper-bound estimate.
+        return metrics(style).advance * static_cast<f32>(codePoints);
     }
 
     bool DirectWriteTextBackend::rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept {

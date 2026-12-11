@@ -98,6 +98,9 @@ namespace cx {
         // in its palette color, a monochrome glyph of the same face in textColor.
         bool rasterizeColor(const ShapedText& shaped, Point origin, Color textColor, u8* rgba, i32 width, i32 height, i32 stride) const noexcept override;
 
+        // Shaped width of the text, so wrapping measures what rasterize draws.
+        f32 lineAdvance(stl::StringView text, TextStyle style) const noexcept override;
+
         TextMetrics metrics(TextStyle style) const noexcept override;
 
         // Diagnostics for tests: the last failing step and its HRESULT (a Win32

@@ -324,6 +324,95 @@ STD_TEST_SUITE(TextChain) {
     STD_INSIST(shaped.width == 10.0f);
   }
 
+  // Wrapping measures with lineAdvance but draws with shape; a backend that
+  // composes a sequence into one glyph must not be measured as its parts, or the
+  // line overflows its box at draw time.
+  STD_TEST(LineAdvanceAgreesWithShapedWidth) {
+    struct ComposingBackend final : TextBackend {
+      bool match(stl::StringView) const noexcept override { return true; }
+      bool hasColor() const noexcept override { return true; }
+
+      bool covers(u32 codepoint) const noexcept override {
+        return codepoint != 0x0020u;
+      }
+
+      ShapedText shape(stl::StringView text, TextStyle, Glyph *glyphs,
+                       size_t capacity) const noexcept override {
+        ShapedText shaped{glyphs, 0, 0.0f, 10.0f, 4.0f, 0, false, 0};
+
+        if (text.length() == 0) {
+          return shaped;
+        }
+
+        // Anything with a joiner or a regional indicator is one composed glyph.
+        bool composed = false;
+        size_t position = 0;
+
+        while (position < text.length()) {
+          u32 codepoint = 0;
+
+          if (utf8Decode(text, position, codepoint) == 0) {
+            break;
+          }
+          if (codepoint == 0x200Du ||
+              (codepoint >= 0x1F1E6u && codepoint <= 0x1F1FFu)) {
+            composed = true;
+          }
+
+          position += utf8Decode(text, position, codepoint);
+        }
+        const f32 advance = composed ? 20.0f : 10.0f;
+        const size_t count = composed ? 1 : text.length();
+
+        if (glyphs != nullptr && capacity != 0) {
+          glyphs[0] = Glyph{0, 0, 0, 0.0f, advance};
+          shaped.count = 1;
+        }
+
+        shaped.width = advance;
+        shaped.clusters = count;
+        shaped.colorGlyphs = count;
+
+        return shaped;
+      }
+
+      bool rasterize(const ShapedText &, Point, u8 *, i32, i32,
+                     i32) const noexcept override {
+        return true;
+      }
+
+      bool rasterizeColor(const ShapedText &, Point, Color, u8 *, i32, i32,
+                          i32) const noexcept override {
+        return true;
+      }
+
+      TextMetrics metrics(TextStyle) const noexcept override {
+        return TextMetrics{10.0f, 10.0f, 4.0f, 14.0f};
+      }
+
+      // What a single-face backend without a shaper reports: the sum of the
+      // code points, which is exactly the number that must not reach the wrap
+      // for a composed sequence.
+      f32 lineAdvance(stl::StringView text, TextStyle) const noexcept override {
+        return 10.0f * static_cast<f32>(text.length());
+      }
+    };
+
+    ComposingBackend face;
+    FontChain chain;
+
+    chain.add(&face);
+
+    Glyph glyphs[8];
+    const stl::StringView family =
+        StringView(u8"\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9");
+    const ShapedText shaped = chain.shape(family, TextStyle{16.0f}, glyphs, 8);
+
+    STD_INSIST(shaped.count == 1);
+    STD_INSIST(shaped.width == 20.0f);
+    STD_INSIST(chain.lineAdvance(family, TextStyle{16.0f}) == 20.0f);
+  }
+
   STD_TEST(AddStopsAtTheFaceLimit) {
     RangeBackend faces[5];
     FontChain chain;
