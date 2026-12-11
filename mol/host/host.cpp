@@ -1,6 +1,25 @@
 #include <mol/host/host.h>
 
+#if defined(_WIN32)
+    #include <mol/host/win32.h>
+#else
+    #include <mol/host/sdl3.h>
+#endif
+
+#include <std/mem/obj_pool.h>
+
 namespace cx {
+    Host* createHost(stl::ObjPool* pool, HostConfig const& config) {
+#if defined(_WIN32)
+        return pool->make<Win32Host>(pool, config);
+#else
+        // SDL3 is the only portable window backend cxmol compiles by default; a
+        // build without it still gets a host that reports available() == false
+        // instead of a link error.
+        return pool->make<SDL3Host>(pool, config);
+#endif
+    }
+
     Host::~Host() = default;
 
     void Host::setCursor(Cursor cursor) {

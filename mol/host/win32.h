@@ -46,6 +46,9 @@ namespace cx {
     class Win32Host final: public Host {
     public:
         explicit Win32Host(HostConfig const& config = {});
+        // `pool` owns the backend's state; the one-argument form makes its own,
+        // so a test can still keep a host on the stack.
+        Win32Host(stl::ObjPool* pool, HostConfig const& config);
         ~Win32Host() override;
 
         Win32Host(Win32Host const&) = delete;
@@ -232,7 +235,13 @@ namespace cx {
 
     private:
         struct Impl;
+        struct OwnPool {};
 
+        Win32Host(OwnPool, HostConfig const& config);
+        void init(HostConfig const& config);
+
+        stl::ObjPool::Ref ownedPool_;
+        stl::ObjPool* pool_ = nullptr;
         Impl* impl_ = nullptr;
     };
 #endif
