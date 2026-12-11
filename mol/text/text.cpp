@@ -144,6 +144,11 @@ namespace {
         return inRanges(codepoint, clusterExtendRanges);
     }
 
+    // Regional indicators pair into one cluster (a flag emoji, UAX#29 GB12/13).
+    bool isRegionalIndicator(u32 codepoint) noexcept {
+        return codepoint >= 0x1F1E6u && codepoint <= 0x1F1FFu;
+    }
+
     // ---- UAX#9 bidi classes, levels and mirroring -------------------------
     //
     // The class table is range based, like the direction tables above. It is
@@ -1093,15 +1098,41 @@ size_t cx::utf8Decode(stl::StringView text, size_t offset, u32& codepoint) noexc
 
     position += static_cast<u32>(decodeUtf8(text.data() + position, text.length() - position, codepoint));
 
+    // UAX#29 needs two pieces of state beyond "is an extending mark": a ZWJ
+    // joins the code point after it (GB11, emoji ZWJ sequences), and regional
+    // indicators pair up (GB12/13, flag emoji). Without them a family or a flag
+    // splits into separate clusters, and neither a shaper nor the font chain can
+    // ever see the sequence whole.
+    bool joinNext = codepoint == 0x200Du;
+    bool oddRegionalIndicators = isRegionalIndicator(codepoint);
+
     while (position < length) {
         const u32 before = position;
 
         position += static_cast<u32>(decodeUtf8(text.data() + position, text.length() - position, codepoint));
 
-        if (!extendsCluster(codepoint)) {
-            // `position` starts a new cluster: the boundary is its first byte.
-            return before;
+        if (extendsCluster(codepoint)) {
+            if (codepoint == 0x200Du) {
+                joinNext = true;
+            }
+
+            continue;
         }
+
+        if (joinNext) {
+            // GB11: Extend* ZWJ x Extend* (a pictographic base that follows the
+            // joiner belongs to the same cluster).
+            joinNext = false;
+            continue;
+        }
+
+        if (isRegionalIndicator(codepoint) && oddRegionalIndicators) {
+            oddRegionalIndicators = false;
+            continue;
+        }
+
+        // `position` starts a new cluster: the boundary is its first byte.
+        return before;
     }
 
     return position;
