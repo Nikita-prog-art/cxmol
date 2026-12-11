@@ -8,6 +8,10 @@
 using namespace stl;
 
 namespace cx {
+    void memDeadNode(const u8* what, u32 line, const u8* file) noexcept {
+        stl::panic(what, line, file);
+    }
+
     // Dead pool arenas are quarantined instead of being freed: a Mem handle
     // that outlives its pool must stay safely inspectable (valid(), status(),
     // unlisten(), and the hard errors on get/set/listen). The arena is released
@@ -103,10 +107,12 @@ namespace cx {
     void Pool::fatal(StringView what) {
         if (fatalHandler_) {
             fatalHandler_(fatalCtx_, what);
-            throw MemError{};
         }
+
+        // The handler had its chance to trap the error; a fatal mem error that
+        // nobody handled is a bug in the graph, and continuing would hand out a
+        // value nobody can trust.
         panic(what.data(), u32(__LINE__), u8"mol/mem/mem.cpp");
-        throw MemError{};
     }
 
     void Pool::finalize() {
@@ -201,7 +207,7 @@ namespace cx {
         if (dead_) {
             // The pool (and its fatal handler) may be gone; a dead node is an
             // unconditional hard error, not a policy decision.
-            throw MemError{};
+            memDeadNode(u8"mem: set() of a node whose pool is gone", __LINE__, u8"mol/mem/mem.cpp");
         }
         if (computing_) {
             fail(u8"mem: write to a node while it computes");
@@ -213,7 +219,7 @@ namespace cx {
 
     void MemBase::noteRead() {
         if (dead_) {
-            throw MemError{};
+            memDeadNode(u8"mem: read of a node whose pool is gone", __LINE__, u8"mol/mem/mem.cpp");
         }
         if (computing_) {
             fail(u8"mem: dependency cycle");
@@ -226,7 +232,7 @@ namespace cx {
 
     void MemBase::beginCompute() {
         if (dead_) {
-            throw MemError{};
+            memDeadNode(u8"mem: recompute of a node whose pool is gone", __LINE__, u8"mol/mem/mem.cpp");
         }
         if (computing_) {
             fail(u8"mem: dependency cycle");
@@ -283,7 +289,7 @@ namespace cx {
 
     void MemBase::ensureFresh() {
         if (dead_) {
-            throw MemError{};
+            memDeadNode(u8"mem: get() of a node whose pool is gone", __LINE__, u8"mol/mem/mem.cpp");
         }
         if (computing_) {
             fail(u8"mem: dependency cycle");
@@ -437,7 +443,7 @@ namespace cx {
 
     void MemBase::invalidate() {
         if (dead_) {
-            throw MemError{};
+            memDeadNode(u8"mem: invalidate() of a node whose pool is gone", __LINE__, u8"mol/mem/mem.cpp");
         }
         if (frozen_ || status_ == MemStatus::Final) {
             return;
@@ -451,7 +457,7 @@ namespace cx {
 
     void MemBase::finalize() {
         if (dead_) {
-            throw MemError{};
+            memDeadNode(u8"mem: finalize() of a node whose pool is gone", __LINE__, u8"mol/mem/mem.cpp");
         }
         frozen_ = true;
         status_ = MemStatus::Final;
