@@ -125,6 +125,108 @@ namespace {
         cx::StubTextBackend stub_{};
     };
 
+    // A color backend: one 4x4 solid block per run, premultiplied RGBA, marked
+    // as a color run so the rasterizer takes the RGBA path.
+    class ColorBackend final: public cx::TextBackend {
+    public:
+        explicit ColorBackend(cx::Color ink, u8 alpha = 255)
+            : ink_(ink)
+            , alpha_(alpha) {
+        }
+
+        bool match(stl::StringView) const noexcept override {
+            return true;
+        }
+
+        bool hasColor() const noexcept override {
+            return true;
+        }
+
+        cx::ShapedText shape(stl::StringView text, cx::TextStyle, cx::Glyph* glyphs, size_t capacity) const noexcept override {
+            cx::ShapedText shaped{glyphs, 0, 0.0f, 4.0f, 0.0f, 0, false, 0};
+
+            if (text.length() == 0) {
+                return shaped;
+            }
+
+            if (glyphs != nullptr && capacity != 0) {
+                glyphs[0] = cx::Glyph{text.data()[0], 0, 0, 0.0f, 4.0f};
+                shaped.count = 1;
+            }
+
+            shaped.width = 4.0f;
+            shaped.clusters = 1;
+            shaped.colorGlyphs = 1;
+
+            return shaped;
+        }
+
+        bool rasterize(const cx::ShapedText&, cx::Point, u8* mask, i32 width, i32 height, i32 stride) const noexcept override {
+            if (mask == nullptr || width <= 0 || height <= 0 || stride < width) {
+                return false;
+            }
+
+            for (i32 y = 0; y < height; ++y) {
+                u8* row = mask + static_cast<size_t>(y) * static_cast<size_t>(stride);
+
+                for (i32 x = 0; x < width; ++x) {
+                    row[x] = static_cast<u8>(0);
+                }
+            }
+
+            return true;
+        }
+
+        bool rasterizeColor(const cx::ShapedText& shaped, cx::Point origin, cx::Color, u8* rgba, i32 width, i32 height, i32 stride) const noexcept override {
+            if (rgba == nullptr || width <= 0 || height <= 0 || stride < width * 4 || shaped.count == 0) {
+                return false;
+            }
+
+            for (i32 y = 0; y < height; ++y) {
+                u8* row = rgba + static_cast<size_t>(y) * static_cast<size_t>(stride);
+
+                for (i32 x = 0; x < width * 4; ++x) {
+                    row[x] = static_cast<u8>(0);
+                }
+            }
+
+            const i32 left = static_cast<i32>(origin.x);
+
+            for (i32 y = 0; y < 4; ++y) {
+                const i32 py = static_cast<i32>(origin.y) + y;
+
+                if (py < 0 || py >= height) {
+                    continue;
+                }
+
+                for (i32 x = 0; x < 4; ++x) {
+                    const i32 px = left + x;
+
+                    if (px < 0 || px >= width) {
+                        continue;
+                    }
+
+                    u8* pixel = rgba + static_cast<size_t>(py) * static_cast<size_t>(stride) + static_cast<size_t>(px) * 4u;
+
+                    pixel[0] = static_cast<u8>((static_cast<u32>(ink_.r) * alpha_ + 127u) / 255u);
+                    pixel[1] = static_cast<u8>((static_cast<u32>(ink_.g) * alpha_ + 127u) / 255u);
+                    pixel[2] = static_cast<u8>((static_cast<u32>(ink_.b) * alpha_ + 127u) / 255u);
+                    pixel[3] = alpha_;
+                }
+            }
+
+            return true;
+        }
+
+        cx::TextMetrics metrics(cx::TextStyle) const noexcept override {
+            return cx::TextMetrics{4.0f, 4.0f, 0.0f, 4.0f};
+        }
+
+    private:
+        cx::Color ink_;
+        u8 alpha_;
+    };
+
     // A backend with caller-controlled metrics, used for the degenerate cases
     // (non-finite or empty metrics) and for a backend that refuses to rasterize.
     class ScriptedBackend final: public cx::TextBackend {
@@ -651,6 +753,48 @@ STD_TEST_SUITE(PaintRaster) {
         STD_INSIST(pixelAt(canvas, 26, 10) == white);
         STD_INSIST(pixelAt(canvas, 10, 9) == white);
         STD_INSIST(pixelAt(canvas, 10, 24) == white);
+    }
+
+    STD_TEST(TextColorRunPaintsItsPaletteColor) {
+        ColorBackend backend{cx::rgba(200, 40, 10, 255)};
+
+        stl::Buffer pixels;
+        cx::Canvas canvas;
+
+        initPixels(pixels, canvas, 16, 16, 64);
+        fillCanvas(canvas, white);
+
+        cx::DrawList list;
+
+        // Baseline at (2, 6): the mask top-left is (2, 2), the block covers
+        // (2, 2) .. (5, 5).
+        list.text(cx::Point{2, 6}, u8"x", red);
+        cx::rasterize(list, canvas, &backend);
+
+        STD_INSIST(pixelAt(canvas, 2, 2) == cx::rgba(200, 40, 10, 255));
+        STD_INSIST(pixelAt(canvas, 5, 5) == cx::rgba(200, 40, 10, 255));
+        // The command color is the text color; a color glyph ignores it.
+        STD_INSIST(pixelAt(canvas, 6, 2) == white);
+        STD_INSIST(pixelAt(canvas, 2, 6) == white);
+    }
+
+    STD_TEST(TextColorRunBlendsOverOpaqueBackground) {
+        // Premultiplied (0, 0, 0, 128): half-black over white.
+        ColorBackend backend{cx::rgba(0, 0, 0, 255), 128};
+
+        stl::Buffer pixels;
+        cx::Canvas canvas;
+
+        initPixels(pixels, canvas, 8, 8, 32);
+        fillCanvas(canvas, white);
+
+        cx::DrawList list;
+
+        list.text(cx::Point{0, 4}, u8"x", red);
+        cx::rasterize(list, canvas, &backend);
+
+        // source + dest * (1 - 128/255) with the rasterizer's rounding.
+        STD_INSIST(pixelAt(canvas, 0, 0) == cx::rgba(127, 127, 127, 255));
     }
 
     STD_TEST(TextBlendsCoverageAndAlpha) {

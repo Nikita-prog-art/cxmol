@@ -235,6 +235,63 @@ namespace cx {
             pixel[3] = static_cast<u8>(outAlpha);
         }
 
+        // Source-over for a premultiplied RGBA8 source (a color glyph run: the
+        // palette/bitmap bytes, or a monochrome mask already tinted and
+        // premultiplied). The canvas stores straight RGBA, so the general case
+        // multiplies the destination back to premultiplied and divides the
+        // result out again; an opaque destination (the page background painted
+        // first) skips both.
+        void blendPremultiplied(u8* pixel, const u8* source) {
+            const u32 sourceAlpha = source[3];
+
+            if (sourceAlpha == 0) {
+                return;
+            }
+            if (sourceAlpha == 255) {
+                pixel[0] = source[0];
+                pixel[1] = source[1];
+                pixel[2] = source[2];
+                pixel[3] = 255;
+
+                return;
+            }
+
+            const u32 keep = 255u - sourceAlpha;
+            const u32 destAlpha = pixel[3];
+
+            if (destAlpha == 255) {
+                pixel[0] = static_cast<u8>(source[0] + (static_cast<u32>(pixel[0]) * keep + 127u) / 255u);
+                pixel[1] = static_cast<u8>(source[1] + (static_cast<u32>(pixel[1]) * keep + 127u) / 255u);
+                pixel[2] = static_cast<u8>(source[2] + (static_cast<u32>(pixel[2]) * keep + 127u) / 255u);
+                pixel[3] = 255;
+
+                return;
+            }
+
+            const u32 destR = (static_cast<u32>(pixel[0]) * destAlpha + 127u) / 255u;
+            const u32 destG = (static_cast<u32>(pixel[1]) * destAlpha + 127u) / 255u;
+            const u32 destB = (static_cast<u32>(pixel[2]) * destAlpha + 127u) / 255u;
+            const u32 outAlpha = sourceAlpha + (destAlpha * keep + 127u) / 255u;
+
+            if (outAlpha == 0) {
+                pixel[0] = 0;
+                pixel[1] = 0;
+                pixel[2] = 0;
+                pixel[3] = 0;
+
+                return;
+            }
+
+            const u32 scaledR = source[0] + (destR * keep + 127u) / 255u;
+            const u32 scaledG = source[1] + (destG * keep + 127u) / 255u;
+            const u32 scaledB = source[2] + (destB * keep + 127u) / 255u;
+
+            pixel[0] = static_cast<u8>((scaledR * 255u + outAlpha / 2u) / outAlpha);
+            pixel[1] = static_cast<u8>((scaledG * 255u + outAlpha / 2u) / outAlpha);
+            pixel[2] = static_cast<u8>((scaledB * 255u + outAlpha / 2u) / outAlpha);
+            pixel[3] = static_cast<u8>(outAlpha);
+        }
+
         // ---- opaque-span fast path ----------------------------------------
         //
         // A fully covered pixel is a straight 4-byte store: the general path
@@ -653,6 +710,7 @@ namespace cx {
 
         struct TextScratch {
             stl::Buffer mask;          // A8 coverage, reused between commands and calls
+            stl::Buffer rgba;          // premultiplied color coverage (color glyph runs)
             stl::Vector<Glyph> glyphs; // shaped glyphs, reused the same way
         };
 
@@ -759,6 +817,7 @@ namespace cx {
                 return;
             }
 
+            const bool colorRun = shaped.colorGlyphs != 0;
             const Point boxOrigin{command.point.x, command.point.y - shaped.ascent};
 
             if (!(__builtin_isfinite(boxOrigin.x) && __builtin_isfinite(boxOrigin.y))) {
@@ -780,7 +839,28 @@ namespace cx {
             // mask layout (one byte per mask pixel, stride == width here) and
             // fills every pixel, so the previous contents of the reused scratch
             // never leak into the output.
-            if (!backend.rasterize(shaped, Point{0.0f, 0.0f}, mask, maskWidth, maskHeight, maskWidth)) {
+            // A run with color glyphs (an emoji from a fallback face) takes the
+            // premultiplied RGBA path instead: the backend supplies the palette
+            // or bitmap colors, and the blend below is a plain source-over.
+            u8* rgba = nullptr;
+
+            if (colorRun) {
+                const size_t rgbaBytes = maskBytes * 4u;
+
+                if (rgbaBytes > maxTextMaskBytes) {
+                    return;
+                }
+
+                scratch.rgba.grow(rgbaBytes);
+                rgba = static_cast<u8*>(scratch.rgba.mutData());
+
+                if (rgba == nullptr) {
+                    return;
+                }
+                if (!backend.rasterizeColor(shaped, Point{0.0f, 0.0f}, command.color, rgba, maskWidth, maskHeight, maskWidth * 4)) {
+                    return;
+                }
+            } else if (!backend.rasterize(shaped, Point{0.0f, 0.0f}, mask, maskWidth, maskHeight, maskWidth)) {
                 return;
             }
 
@@ -825,7 +905,19 @@ namespace cx {
                     const u8* maskRow = mask + static_cast<size_t>(y - baseY) * static_cast<size_t>(maskWidth);
                     u8* row = canvas.row(y);
 
+                    const u8* rgbaRow = colorRun ? rgba + static_cast<size_t>(y - baseY) * static_cast<size_t>(maskWidth) * 4u : nullptr;
+
                     for (i32 x = static_cast<i32>(left); x < static_cast<i32>(right); ++x) {
+                        if (colorRun) {
+                            const u8* source = rgbaRow + static_cast<size_t>(x - baseX) * 4u;
+
+                            if (source[3] != 0) {
+                                blendPremultiplied(row + static_cast<size_t>(x) * 4, source);
+                            }
+
+                            continue;
+                        }
+
                         const u32 coverage = maskRow[x - baseX];
 
                         if (coverage != 0) {

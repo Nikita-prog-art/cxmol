@@ -483,6 +483,53 @@ namespace cx {
         };
     }
 
+    // Ink produced by one glyph run analysis: a grayscale coverage bitmap and
+    // its absolute position in the target mask (the bounds already include the
+    // analysis origin).
+    struct InkTexture {
+        const u8* pixels = nullptr;
+        i32 width = 0;
+        i32 height = 0;
+        i32 left = 0;
+        i32 top = 0;
+    };
+
+    // Premultiplied source-over of a coverage bitmap in one color: a color glyph
+    // layer (palette color) or a monochrome glyph tinted with the text color.
+    void compositeInk(const InkTexture& ink, u32 red, u32 green, u32 blue, u32 alpha, u8* rgba, i32 width, i32 height, i32 stride) noexcept {
+        const i32 left = ink.left < 0 ? 0 : ink.left;
+        const i32 top = ink.top < 0 ? 0 : ink.top;
+        const i32 right = ink.left + ink.width > width ? width : ink.left + ink.width;
+        const i32 bottom = ink.top + ink.height > height ? height : ink.top + ink.height;
+
+        for (i32 y = top; y < bottom; ++y) {
+            const u8* coverRow = ink.pixels + static_cast<size_t>(y - ink.top) * static_cast<size_t>(ink.width);
+            u8* targetRow = rgba + static_cast<size_t>(y) * static_cast<size_t>(stride);
+
+            for (i32 x = left; x < right; ++x) {
+                const u32 coverage = coverRow[x - ink.left];
+
+                if (coverage == 0) {
+                    continue;
+                }
+
+                const u32 sourceAlpha = (alpha * coverage + 127u) / 255u;
+
+                if (sourceAlpha == 0) {
+                    continue;
+                }
+
+                const u32 keep = 255u - sourceAlpha;
+                u8* target = targetRow + static_cast<size_t>(x) * 4u;
+
+                target[0] = static_cast<u8>((red * sourceAlpha + 127u) / 255u + (static_cast<u32>(target[0]) * keep + 127u) / 255u);
+                target[1] = static_cast<u8>((green * sourceAlpha + 127u) / 255u + (static_cast<u32>(target[1]) * keep + 127u) / 255u);
+                target[2] = static_cast<u8>((blue * sourceAlpha + 127u) / 255u + (static_cast<u32>(target[2]) * keep + 127u) / 255u);
+                target[3] = static_cast<u8>(sourceAlpha + (static_cast<u32>(target[3]) * keep + 127u) / 255u);
+            }
+        }
+    }
+
     struct DirectWriteTextBackend::Impl {
         IDWriteFactory* factory = nullptr;
         // Optional grayscale-antialiasing factory; null on Windows 7 and when
@@ -491,6 +538,10 @@ namespace cx {
         MemoryFontFileLoader* loader = nullptr;
         IDWriteFontFile* fontFile = nullptr;
         IDWriteFontFace* face = nullptr;
+        // The same face as IDWriteFontFace2 (Windows 8.1+): color-font query and
+        // palette lookup for COLR/CPAL glyphs. Never owned separately.
+        IDWriteFontFace2* face2 = nullptr;
+        bool colorFace = false;
         IDWriteTextAnalyzer* analyzer = nullptr;
         IDWriteFontCollection* collection = nullptr;
         IDWriteFontFamily* fontFamily = nullptr;
@@ -528,6 +579,9 @@ namespace cx {
             }
             if (analyzer != nullptr) {
                 analyzer->Release();
+            }
+            if (face2 != nullptr) {
+                face2->Release();
             }
             if (face != nullptr) {
                 face->Release();
@@ -631,6 +685,72 @@ namespace cx {
             scratch.glyphs = wantGlyphs;
             return true;
         }
+
+#if CX_DWRITE_HAS_FACTORY2
+        // Grayscale coverage of one glyph run at (penX, baselineY), into the
+        // shared texture scratch. The returned bounds are absolute mask pixels
+        // when the caller renders a text mask at origin (0, 0).
+        bool renderInk(const DWRITE_GLYPH_RUN& run, f32 penX, f32 baselineY, InkTexture& ink) noexcept {
+            if (factory2 == nullptr) {
+                return false;
+            }
+
+            IDWriteGlyphRunAnalysis* analysis = nullptr;
+            const HRESULT created = factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, penX, baselineY, &analysis);
+
+            if (FAILED(created) || analysis == nullptr) {
+                if (analysis != nullptr) {
+                    analysis->Release();
+                }
+                fail("CreateGlyphRunAnalysis", created);
+                return false;
+            }
+
+            RECT bounds{};
+            const HRESULT bounded = analysis->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &bounds);
+
+            if (FAILED(bounded)) {
+                analysis->Release();
+                fail("GetAlphaTextureBounds", bounded);
+                return false;
+            }
+
+            const i32 width = static_cast<i32>(bounds.right - bounds.left);
+            const i32 height = static_cast<i32>(bounds.bottom - bounds.top);
+
+            ink = InkTexture{};
+
+            if (width <= 0 || height <= 0) {
+                analysis->Release();
+                return true;
+            }
+
+            const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height);
+
+            if (bytes > 0xFFFFFFFFull || !ensureTexture(bytes)) {
+                analysis->Release();
+                fail("glyph texture allocation", E_OUTOFMEMORY);
+                return false;
+            }
+
+            const HRESULT textured = analysis->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, reinterpret_cast<BYTE*>(texture), static_cast<UINT32>(bytes));
+
+            analysis->Release();
+
+            if (FAILED(textured)) {
+                fail("CreateAlphaTexture", textured);
+                return false;
+            }
+
+            ink.pixels = texture;
+            ink.width = width;
+            ink.height = height;
+            ink.left = static_cast<i32>(bounds.left);
+            ink.top = static_cast<i32>(bounds.top);
+
+            return true;
+        }
+#endif
 
         bool ensureTexture(size_t bytes) noexcept {
             if (bytes <= textureBytes) {
@@ -996,6 +1116,20 @@ namespace cx {
                 return false;
             }
 
+            // A COLR/CPAL font (Segoe UI Emoji) answers IsColorFont; a plain
+            // text face fails the query or answers false, and rasterizeColor()
+            // is never asked for it.
+            face2 = nullptr;
+            colorFace = false;
+
+#if CX_DWRITE_HAS_FACTORY2
+            if (SUCCEEDED(face->QueryInterface(__uuidof(IDWriteFontFace2), reinterpret_cast<void**>(&face2))) && face2 != nullptr) {
+                colorFace = face2->IsColorFont() != FALSE;
+            } else {
+                face2 = nullptr;
+            }
+#endif
+
             const HRESULT analyzerCreated = factory->CreateTextAnalyzer(&analyzer);
 
             if (FAILED(analyzerCreated) || analyzer == nullptr) {
@@ -1309,6 +1443,11 @@ namespace cx {
         // glyph count is the safe number (ligatures produce fewer glyphs).
         shaped.clusters = total;
         shaped.truncated = shaped.count < total;
+
+        if (impl.colorFace) {
+            shaped.colorGlyphs = total;
+        }
+
         return shaped;
     }
 
@@ -1491,6 +1630,172 @@ namespace cx {
         }
 
         return inked;
+    }
+
+    bool DirectWriteTextBackend::covers(u32 codepoint) const noexcept {
+        if (impl_ == nullptr || !impl_->ready || impl_->face == nullptr) {
+            return false;
+        }
+
+        UINT32 point = codepoint;
+        UINT16 index = 0;
+
+        if (FAILED(impl_->face->GetGlyphIndices(&point, 1, &index))) {
+            return false;
+        }
+
+        return index != 0;
+    }
+
+    bool DirectWriteTextBackend::hasColor() const noexcept {
+        return impl_ != nullptr && impl_->ready && impl_->colorFace;
+    }
+
+    // Color text: a COLR/CPAL glyph (Segoe UI Emoji) is a stack of layered
+    // glyphs, each with its own palette color. TranslateColorGlyphRun enumerates
+    // them; every layer is rendered as coverage and composited in its color. A
+    // monochrome glyph of the same face (a digit in a symbol font) is tinted
+    // with the text color so the run never loses ink.
+    bool DirectWriteTextBackend::rasterizeColor(const ShapedText& shaped, Point origin, Color textColor, u8* rgba, i32 width, i32 height, i32 stride) const noexcept {
+        if (rgba == nullptr || width <= 0 || height <= 0 || stride < width * 4 || shaped.glyphs == nullptr || shaped.count == 0) {
+            return false;
+        }
+        if (impl_ == nullptr || !impl_->ready) {
+            return false;
+        }
+
+#if CX_DWRITE_HAS_FACTORY2
+        Impl& impl = *impl_;
+
+        if (impl.factory2 == nullptr || impl.face2 == nullptr) {
+            return false;
+        }
+
+        const f32 size = impl.stamped ? impl.stampSize : impl.baseSize;
+
+        if (!impl.selectSize(size)) {
+            return false;
+        }
+
+        for (i32 y = 0; y < height; ++y) {
+            u8* row = rgba + static_cast<size_t>(y) * static_cast<size_t>(stride);
+
+            for (i32 x = 0; x < width * 4; ++x) {
+                row[x] = 0;
+            }
+        }
+
+        const f32 baselineY = origin.y + shaped.ascent;
+        bool inked = false;
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            const Glyph& glyph = shaped.glyphs[i];
+            UINT16 glyphIndex = 0;
+
+            if (glyph.glyph != noGlyphId) {
+                glyphIndex = static_cast<UINT16>(glyph.glyph);
+            } else {
+                UINT32 point = glyph.codepoint;
+
+                if (FAILED(impl.face->GetGlyphIndices(&point, 1, &glyphIndex)) || glyphIndex == 0) {
+                    continue;
+                }
+            }
+
+            FLOAT advance = glyph.advance > 0.0f ? glyph.advance : 0.0f;
+            DWRITE_GLYPH_OFFSET offset{0.0f, 0.0f};
+            DWRITE_GLYPH_RUN run{};
+            run.fontFace = impl.face;
+            run.fontEmSize = size;
+            run.glyphCount = 1;
+            run.glyphIndices = &glyphIndex;
+            run.glyphAdvances = &advance;
+            run.glyphOffsets = &offset;
+            run.isSideways = FALSE;
+            run.bidiLevel = 0;
+
+            const f32 penX = origin.x + glyph.x;
+            IDWriteColorGlyphRunEnumerator* layers = nullptr;
+            const HRESULT translated = impl.factory2->TranslateColorGlyphRun(penX, baselineY, &run, nullptr, DWRITE_MEASURING_MODE_NATURAL, nullptr, 0, &layers);
+            bool colored = false;
+
+            if (SUCCEEDED(translated) && layers != nullptr) {
+                for (;;) {
+                    BOOL hasLayer = FALSE;
+
+                    if (layers->MoveNext(&hasLayer) != S_OK || !hasLayer) {
+                        break;
+                    }
+
+                    const DWRITE_COLOR_GLYPH_RUN* layer = nullptr;
+
+                    if (layers->GetCurrentRun(&layer) != S_OK || layer == nullptr) {
+                        break;
+                    }
+
+                    f32 red = layer->runColor.r;
+                    f32 green = layer->runColor.g;
+                    f32 blue = layer->runColor.b;
+                    f32 alpha = layer->runColor.a;
+
+                    if (!(alpha > 0.0f)) {
+                        // A zero run color means "the palette entry at
+                        // paletteIndex".
+                        DWRITE_COLOR_F entry{};
+
+                        if (FAILED(impl.face2->GetPaletteEntries(0, layer->paletteIndex, 1, &entry))) {
+                            continue;
+                        }
+
+                        red = entry.r;
+                        green = entry.g;
+                        blue = entry.b;
+                        alpha = entry.a;
+                    }
+
+                    if (!(alpha > 0.0f)) {
+                        continue;
+                    }
+
+                    InkTexture ink{};
+
+                    if (!impl.renderInk(layer->glyphRun, penX, baselineY, ink)) {
+                        continue;
+                    }
+
+                    compositeInk(ink, static_cast<u32>(red * 255.0f + 0.5f), static_cast<u32>(green * 255.0f + 0.5f), static_cast<u32>(blue * 255.0f + 0.5f), static_cast<u32>(alpha * 255.0f + 0.5f), rgba, width, height, stride);
+                    colored = true;
+                }
+
+                layers->Release();
+            } else if (layers != nullptr) {
+                layers->Release();
+            }
+
+            if (colored) {
+                inked = true;
+                continue;
+            }
+
+            // Not a color glyph: its outline is still part of the run.
+            InkTexture ink{};
+
+            if (impl.renderInk(run, penX, baselineY, ink)) {
+                compositeInk(ink, textColor.r, textColor.g, textColor.b, textColor.a, rgba, width, height, stride);
+                inked = true;
+            }
+        }
+
+        if (inked) {
+            impl.clearError();
+        }
+
+        return inked;
+#else
+        (void)origin;
+        (void)textColor;
+        return false;
+#endif
     }
 
     TextMetrics DirectWriteTextBackend::metrics(TextStyle style) const noexcept {
