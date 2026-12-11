@@ -536,6 +536,12 @@ namespace cx {
             return pool_->make<T>(static_cast<A&&>(a)...);
         }
 
+        // Text a node points at must outlive the node's frame. A label holds a
+        // view, not a copy, so text built during a frame is interned here: the
+        // bytes live in this root's pool and the same string is handed out once.
+        // Never freed while the tree lives, which is what makes the view safe.
+        stl::StringView intern(stl::StringView text);
+
         // True when a change is pending or the backing Frame has work: the host
         // loop paints when this is true.
         bool frameNeeded() const noexcept;

@@ -640,7 +640,15 @@ namespace cx {
         return false;
     }
 
-    ViewRoot::ViewRoot()
+    stl::StringView ViewRoot::intern(stl::StringView text) {
+    if (text.empty()) {
+        return stl::StringView();
+    }
+
+    return pool_.mutPtr()->intern(text);
+}
+
+ViewRoot::ViewRoot()
         : frame_()
         , pool_(ObjPool::fromMemory()) {
     }
