@@ -638,6 +638,35 @@ STD_TEST_SUITE(TextDirection) {
         STD_INSIST(cx::prevClusterBoundary(u8"", 0) == 0);
     }
 
+    STD_TEST(EmojiSequencesStayInOneCluster) {
+        // A ZWJ sequence is one editing cluster: the joiner pulls the next base
+        // in, so a shaper (or the font chain) sees the whole sequence.
+        const StringView family = u8"\U0001F468\u200D\U0001F469\u200D\U0001F467";
+
+        STD_INSIST(family.length() == 4 + 3 + 4 + 3 + 4);
+        STD_INSIST(cx::nextClusterBoundary(family, 0) == family.length());
+        STD_INSIST(cx::nextClusterBoundary(family, 4) == family.length());
+        STD_INSIST(cx::prevClusterBoundary(family, family.length()) == 0);
+
+        // Two regional indicators are one flag; a third one starts a new cluster.
+        const StringView flags = u8"\U0001F1F7\U0001F1FA\U0001F1E9";
+
+        STD_INSIST(cx::nextClusterBoundary(flags, 0) == 8);
+        STD_INSIST(cx::nextClusterBoundary(flags, 8) == 12);
+        STD_INSIST(cx::prevClusterBoundary(flags, 12) == 8);
+
+        // Skin tone modifiers and the emoji presentation selector extend the
+        // base like any other mark; a keycap is base + selector + enclosing mark.
+        const StringView toned = u8"\U0001F44D\U0001F3FD";
+
+        STD_INSIST(cx::nextClusterBoundary(toned, 0) == 8);
+
+        const StringView keycap = u8"1\uFE0F\u20E3x";
+
+        STD_INSIST(cx::nextClusterBoundary(keycap, 0) == 7);
+        STD_INSIST(cx::nextClusterBoundary(keycap, 7) == 8);
+    }
+
     STD_TEST(CombiningMarksStayInTheirBaseCluster) {
         // "e" + U+0301 + "x": the boundary after the base swallows the mark.
         const StringView latin = u8"e\u0301x";

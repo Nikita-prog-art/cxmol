@@ -11,6 +11,36 @@ namespace {
     // pathological run is refused instead of allocating without limit.
     constexpr size_t maxScratchBytes = 64u * 1024u * 1024u;
 
+namespace {
+    // True when the cluster asks for emoji presentation: it carries the emoji
+    // variation selector, a keycap mark, a ZWJ, a skin tone, a tag or a
+    // regional indicator. Such a cluster belongs to the color face even when
+    // the UI face also has a glyph for its base code point ('1' in a keycap,
+    // say), because only the color face has the sequence itself.
+    bool prefersColorFace(stl::StringView text, size_t start, size_t end) noexcept {
+        size_t position = start;
+
+        while (position < end) {
+            u32 codepoint = 0;
+
+            if (utf8Decode(text, position, codepoint) == 0) {
+                break;
+            }
+
+            if (codepoint == 0xFE0Fu || codepoint == 0x20E3u || codepoint == 0x200Du ||
+                codepoint == 0xFE0Eu || (codepoint >= 0x1F3FBu && codepoint <= 0x1F3FFu) ||
+                (codepoint >= 0xE0020u && codepoint <= 0xE007Fu) ||
+                (codepoint >= 0x1F1E6u && codepoint <= 0x1F1FFu)) {
+                return true;
+            }
+
+            position += utf8Decode(text, position, codepoint);
+        }
+
+        return false;
+    }
+} // namespace
+
     struct ChainScratch {
         stl::Buffer mask;
         stl::Buffer rgba;
@@ -200,7 +230,16 @@ f32 cx::FontChain::lineAdvance(stl::StringView text, TextStyle style) const noex
         const size_t end = nextClusterBoundary(text, static_cast<u32>(offset));
         const TextBackend* face = nullptr;
 
-        for (size_t i = 0; i < count_; ++i) {
+        if (prefersColorFace(text, offset, end)) {
+            for (size_t i = 0; i < count_; ++i) {
+                if (faces_[i]->hasColor() && faces_[i]->covers(codepoint)) {
+                    face = faces_[i];
+                    break;
+                }
+            }
+        }
+
+        for (size_t i = 0; face == nullptr && i < count_; ++i) {
             if (faces_[i]->covers(codepoint)) {
                 face = faces_[i];
                 break;
@@ -272,7 +311,16 @@ cx::ShapedText cx::FontChain::shape(stl::StringView text, TextStyle style, Glyph
 
         const TextBackend* face = nullptr;
 
-        for (size_t i = 0; i < count_; ++i) {
+        if (prefersColorFace(text, offset, end)) {
+            for (size_t i = 0; i < count_; ++i) {
+                if (faces_[i]->hasColor() && faces_[i]->covers(codepoint)) {
+                    face = faces_[i];
+                    break;
+                }
+            }
+        }
+
+        for (size_t i = 0; face == nullptr && i < count_; ++i) {
             if (faces_[i]->covers(codepoint)) {
                 face = faces_[i];
                 break;
@@ -322,6 +370,7 @@ cx::ShapedText cx::FontChain::shape(stl::StringView text, TextStyle style, Glyph
     f32 pen = 0.0f;
     size_t stored = 0;
     size_t total = 0;
+    size_t clusterTotal = 0;
     size_t colorGlyphs = 0;
     size_t usedGroups = 0;
 
@@ -369,11 +418,12 @@ cx::ShapedText cx::FontChain::shape(stl::StringView text, TextStyle style, Glyph
         pen += shapedPart.width;
         stored += produced;
         total += shapedPart.count;
+        clusterTotal += shapedPart.clusters;
     }
 
     shaped.width = pen;
     shaped.count = stored;
-    shaped.clusters = total;
+    shaped.clusters = clusterTotal;
     shaped.truncated = stored < total;
     shaped.colorGlyphs = colorGlyphs;
     groupCount_ = usedGroups;
