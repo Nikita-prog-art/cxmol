@@ -27,7 +27,11 @@ namespace cx {
     // aborting. Tests never construct SDL3Host, so the suite needs no display.
     class SDL3Host final: public Host {
     public:
+        // `pool` owns the backend's state, including the GL surface: dropping it
+        // closes the window. The one-argument form lets the host create its own
+        // pool, so a test can still keep a host on the stack.
         explicit SDL3Host(HostConfig const& config = {});
+        SDL3Host(stl::ObjPool* pool, HostConfig const& config);
         ~SDL3Host() override;
 
         // True when this translation unit was compiled with SDL3 headers.
@@ -107,7 +111,13 @@ namespace cx {
 
     private:
         struct Impl;
+        struct OwnPool {};
 
+        SDL3Host(OwnPool, HostConfig const& config);
+        void init(HostConfig const& config);
+
+        stl::ObjPool::Ref ownedPool_;
+        stl::ObjPool* pool_ = nullptr;
         Impl* impl_ = nullptr;
     };
 }

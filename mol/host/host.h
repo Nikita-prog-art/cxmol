@@ -3,6 +3,7 @@
 #include <mol/paint/canvas.h>
 #include <mol/paint/damage.h>
 #include <mol/paint/geom.h>
+#include <std/mem/obj_pool.h>
 #include <std/str/view.h>
 #include <std/sys/types.h>
 
@@ -262,6 +263,18 @@ namespace cx {
             return size();
         }
 
+        // False when the backend could not make a window (no display, no video
+        // driver, window creation failed). Every other call degrades instead of
+        // crashing, so an unavailable host is inert rather than fatal.
+        virtual bool available() const noexcept {
+            return true;
+        }
+
+        // Makes the window visible. A backend that creates it hidden (Win32)
+        // overrides this; one that creates it visible has nothing to do.
+        virtual void show() noexcept {
+        }
+
         // Pops the next pending event. Returns false when the queue is empty
         // and leaves `event` untouched.
         virtual bool poll(Event& event) = 0;
@@ -309,4 +322,9 @@ namespace cx {
     protected:
         Host() noexcept = default;
     };
+
+    // Creates the platform's window backend, owned by `pool`: the window lives
+    // exactly as long as the pool, and the caller holds a pointer, not a stack
+    // object. The backend is chosen here so the app does not name platforms.
+    Host* createHost(stl::ObjPool* pool, HostConfig const& config = {});
 }

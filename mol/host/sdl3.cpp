@@ -2,8 +2,12 @@
 
 #include <mol/host/clipboard.h>
 #include <mol/time/clock.h>
+#include <std/alg/destruct.h>
 #include <std/lib/buffer.h>
+#include <std/mem/obj_pool.h>
 #include <std/sys/plat.h>
+
+#include <new>
 
 #include <cstring>
 
@@ -399,8 +403,26 @@ namespace cx {
         return keyFromAscii(code);
     }
 
-    SDL3Host::SDL3Host(HostConfig const& config) {
-        impl_ = new Impl;
+    SDL3Host::SDL3Host(HostConfig const& config)
+        : SDL3Host(OwnPool{}, config) {
+    }
+
+    SDL3Host::SDL3Host(OwnPool, HostConfig const& config)
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr()) {
+        init(config);
+    }
+
+    SDL3Host::SDL3Host(stl::ObjPool* pool, HostConfig const& config)
+        // The host holds a reference to the caller's pool: the window cannot
+        // outlive the arena it lives in.
+        : ownedPool_(pool)
+        , pool_(pool) {
+        init(config);
+    }
+
+    void SDL3Host::init(HostConfig const& config) {
+        impl_ = pool_->make<Impl>();
         impl_->size = config.size;
         impl_->dpi = config.dpiScale > 0.0f ? config.dpiScale : 1.0f;
 
@@ -486,8 +508,13 @@ namespace cx {
                 cursor = nullptr;
             }
         }
-        delete impl_->glSurface;
-        impl_->glSurface = nullptr;
+        // The surface borrows this GL context, so its destructor has to run here,
+        // before the context goes: the memory stays in the pool, the destructor
+        // is called exactly once, at the right moment.
+        if (impl_->glSurface != nullptr) {
+            stl::destruct(impl_->glSurface);
+            impl_->glSurface = nullptr;
+        }
         if (impl_->texture) {
             SDL_DestroyTexture(impl_->texture);
         }
@@ -502,7 +529,8 @@ namespace cx {
         }
 #endif
 
-        delete impl_;
+        // impl_ belongs to the pool; the teardown above already released what
+        // the platform handed out.
         impl_ = nullptr;
     }
 
@@ -526,9 +554,9 @@ namespace cx {
         int width = 0;
         int height = 0;
         SDL_GetWindowSize(impl_->window, &width, &height);
-        auto* surface = new Sdl3GlSurface();
+        auto* surface = new (pool_->allocate(sizeof(Sdl3GlSurface))) Sdl3GlSurface();
         if (!surface->initFromWindow(impl_->window, width, height)) {
-            delete surface;
+            stl::destruct(surface);
 
             return false;
         }

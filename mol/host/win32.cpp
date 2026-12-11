@@ -7,6 +7,10 @@
 #include <mol/paint/damage.h>
 #include <mol/time/clock.h>
 
+#include <new>
+
+#include <std/alg/destruct.h>
+#include <std/mem/obj_pool.h>
 #include <std/sys/atomic.h>
 
 #if defined(_WIN32)
@@ -1412,7 +1416,25 @@ namespace cx {
         glVersion[0] = 0;
     }
 
-    Win32Host::Win32Host(HostConfig const& config) {
+    Win32Host::Win32Host(HostConfig const& config)
+        : Win32Host(OwnPool{}, config) {
+    }
+
+    Win32Host::Win32Host(OwnPool, HostConfig const& config)
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr()) {
+        init(config);
+    }
+
+    Win32Host::Win32Host(stl::ObjPool* pool, HostConfig const& config)
+        // The host holds a reference to the caller's pool: the window cannot
+        // outlive the arena it lives in.
+        : ownedPool_(pool)
+        , pool_(pool) {
+        init(config);
+    }
+
+    void Win32Host::init(HostConfig const& config) {
         Size requested = config.size;
 
         // A zero or negative request would make AdjustWindowRect and the DIB
@@ -1424,7 +1446,7 @@ namespace cx {
             requested.h = 768.0f;
         }
 
-        impl_ = new Impl;
+        impl_ = pool_->make<Impl>();
         impl_->logical = requested;
         impl_->pixels = requested;
         impl_->dpi = 96;
@@ -1486,10 +1508,12 @@ namespace cx {
             impl_->uia = nullptr;
         }
 
-        // The windowed surface borrows the context and DC, so drop it before
-        // destroyGl() tears them down.
-        delete impl_->glSurface;
-        impl_->glSurface = nullptr;
+        // The windowed surface borrows the context and DC, so its destructor has
+        // to run before destroyGl() tears them down; the memory stays in the pool.
+        if (impl_->glSurface != nullptr) {
+            stl::destruct(impl_->glSurface);
+            impl_->glSurface = nullptr;
+        }
 
         impl_->destroyGl();
 
@@ -1509,7 +1533,8 @@ namespace cx {
 
         impl_->deleteDib();
 
-        delete impl_;
+        // impl_ belongs to the pool; everything the platform handed out is
+        // released above.
         impl_ = nullptr;
     }
 
@@ -1899,10 +1924,12 @@ namespace cx {
         }
 
         if (impl_->glSurface == nullptr) {
-            auto* surface = new Win32WindowGlSurface(*this);
+            // Pool memory, destructor called from the host's dtor: the surface
+            // borrows the window's context and DC, so it cannot outlive them.
+            auto* surface = new (pool_->allocate(sizeof(Win32WindowGlSurface))) Win32WindowGlSurface(*this);
 
             if (!surface->init() || !gl::ensureLoaded(surface->getProcAddress())) {
-                delete surface;
+                stl::destruct(surface);
 
                 return false;
             }
