@@ -103,13 +103,18 @@ namespace todo_vk {
         // path uses. Appended after the existing fields on purpose, so every
         // parser in dev/accept.sh keeps working.
         char const* extraSummary() noexcept {
+            char version[16];
+            char features[64];
+
+            cx::vk::apiVersionText(version, sizeof(version));
+            cx::vk::featureText(renderer.path(), features, sizeof(features));
             std::snprintf(
                 extra,
                 sizeof(extra),
                 " vk_path=%s vk_api=%s vk_features=%s",
                 cx::vk::route::pathName(renderer.path()),
-                cx::vk::apiVersionText(),
-                cx::vk::featureText(renderer.path())
+                version,
+                features
             );
 
             return extra;

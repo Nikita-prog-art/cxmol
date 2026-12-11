@@ -218,11 +218,13 @@ namespace cx::vk {
     route::Path resolvePath(route::Request request) noexcept;
 
     // "1.4.359" from the device's own API version; "" when there is no device.
-    char const* apiVersionText() noexcept;
+    // Written into `out`, which the caller owns: a static buffer here would be a
+    // shared mutable global and would make two threads' gate lines collide.
+    void apiVersionText(char* out, size_t size) noexcept;
 
     // "dynamicRendering,sync2[,pushDescriptors]" or
     // "renderPass,framebuffer": what the selected path uses, for the gate line.
-    char const* featureText(route::Path path) noexcept;
+    void featureText(route::Path path, char* out, size_t size) noexcept;
 
     // Picks the memory type index satisfying `properties` from a
     // VkMemoryRequirements bitmask; VK_MAX_MEMORY_TYPES when none matches.

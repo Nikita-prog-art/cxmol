@@ -3132,9 +3132,12 @@ namespace {
         // honest rather than a fabricated pass.
         const cx::vk::route::Caps caps = cx::vk::deviceCaps();
         if (!cx::vk::route::supported(cx::vk::route::Path::Dynamic, caps)) {
+            char version[16];
+
+            cx::vk::apiVersionText(version, sizeof(version));
             printf(
                 "todo vk identity skip renderer=cpu,vk reason=device is Vulkan %s without dynamic rendering: %s\n",
-                cx::vk::apiVersionText(),
+                version,
                 cx::vk::route::unsupportedReason(cx::vk::route::Path::Dynamic, caps)
             );
 
@@ -3210,13 +3213,19 @@ namespace {
             }
         }
 
+        char versionText[16];
+        char features[64];
+
+        cx::vk::apiVersionText(versionText, sizeof(versionText));
+        cx::vk::featureText(cx::vk::route::Path::Dynamic, features, sizeof(features));
+
         printf(
             "todo vk identity ok renderer=cpu,vk bytes=%zu diff=%zu max_diff=%d path=classic,dynamic vk_api=%s vk_features=%s\n",
             bytes,
             diff,
             maxDiff,
-            cx::vk::apiVersionText(),
-            cx::vk::featureText(cx::vk::route::Path::Dynamic)
+            versionText,
+            features
         );
 
         if (diff != 0u) {

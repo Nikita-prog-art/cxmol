@@ -360,13 +360,16 @@ namespace cx::vk {
             return fail(unavailableReason());
         }
         if (!route::supported(selected, impl_->shared->caps)) {
+            char version[16];
             char text[320];
+
+            apiVersionText(version, sizeof(version));
             std::snprintf(
                 text,
                 sizeof(text),
                 "vk: %s cannot run on this device (Vulkan %s): %s",
                 route::pathName(selected),
-                apiVersionText(),
+                version,
                 route::unsupportedReason(selected, impl_->shared->caps)
             );
 

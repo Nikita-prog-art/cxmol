@@ -575,13 +575,16 @@ namespace cx::vk {
             // A forced path that cannot run keeps its own name in the reason:
             // the gate must never read "classic" after asking for "dynamic".
             const route::Path requested = request == route::Request::Classic ? route::Path::Classic : route::Path::Dynamic;
+            char version[16];
             char text[320];
+
+            apiVersionText(version, sizeof(version));
             std::snprintf(
                 text,
                 sizeof(text),
                 "vulkan: CX_VK_PATH=%s cannot run on this device (Vulkan %s): %s: SKIP",
                 route::requestName(request),
-                apiVersionText(),
+                version,
                 route::unsupportedReason(requested, shared->caps)
             );
             explainText(text);
@@ -603,21 +606,29 @@ namespace cx::vk {
         return resolvePath(request);
     }
 
-    char const* apiVersionText() noexcept {
-        static char text[16] = "";
+    void apiVersionText(char* out, size_t size) noexcept {
         Device* shared = device();
-        if (shared == nullptr) {
-            text[0] = '\0';
 
-            return text;
+        if (out == nullptr || size == 0) {
+            return;
         }
-        route::formatApiVersion(shared->apiVersion, text, sizeof(text));
 
-        return text;
+        if (shared == nullptr) {
+            out[0] = '\0';
+
+            return;
+        }
+
+        route::formatApiVersion(shared->apiVersion, out, size);
     }
 
-    char const* featureText(route::Path path) noexcept {
-        static char text[64] = "";
+    void featureText(route::Path path, char* out, size_t size) noexcept {
+        if (out == nullptr || size == 0) {
+            return;
+        }
+
+        out[0] = '\0';
+
         Device* shared = device();
         route::Caps caps = shared != nullptr ? shared->caps : route::Caps{};
         // Report what can actually be recorded: a device that advertises push
@@ -626,9 +637,7 @@ namespace cx::vk {
         if (path == route::Path::Dynamic && caps.pushDescriptors && api().missingEntrypoint(route::Path::Dynamic, true) != nullptr) {
             caps.pushDescriptors = false;
         }
-        route::formatFeatures(path, caps, text, sizeof(text));
-
-        return text;
+        route::formatFeatures(path, caps, out, size);
     }
 
     u32 memoryTypeFor(u32 typeBits, VkMemoryPropertyFlags properties) noexcept {
