@@ -1,5 +1,8 @@
 #include <mol/vk/offscreen.h>
 
+#include <std/alg/destruct.h>
+#include <new>
+
 #include <std/sys/types.h>
 
 #include <cstdio>
@@ -283,7 +286,27 @@ namespace cx::vk {
         }
     };
 
-    OffscreenTarget::OffscreenTarget() noexcept: impl_(new Impl()) {}
+    OffscreenTarget::OffscreenTarget() noexcept
+        : OffscreenTarget(OwnPool{}) {
+    }
+
+    OffscreenTarget::OffscreenTarget(OwnPool) noexcept
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr())
+        , impl_(nullptr) {
+        init();
+    }
+
+    OffscreenTarget::OffscreenTarget(stl::ObjPool* pool) noexcept
+        : ownedPool_(pool)
+        , pool_(pool)
+        , impl_(nullptr) {
+        init();
+    }
+
+    void OffscreenTarget::init() noexcept {
+        impl_ = new (pool_->allocate(sizeof(Impl))) Impl();
+    }
 
     OffscreenTarget::~OffscreenTarget() noexcept {
         if (impl_ == nullptr) {
@@ -304,7 +327,12 @@ namespace cx::vk {
                 impl_->commands = VK_NULL_HANDLE;
             }
         }
-        delete impl_;
+        // The implementation owns GPU objects that must go while the context is
+        // alive: its destructor runs here, the memory stays in the pool.
+        if (impl_ != nullptr) {
+            stl::destruct(impl_);
+            impl_ = nullptr;
+        }
     }
 
     bool OffscreenTarget::init(i32 width, i32 height) noexcept {

@@ -1,5 +1,8 @@
 #include <mol/render/scene.h>
 
+#include <std/alg/destruct.h>
+#include <new>
+
 #include <std/lib/buffer.h>
 #include <std/lib/vector.h>
 #include <std/str/view.h>
@@ -447,13 +450,37 @@ namespace cx::render {
         }
     };
 
-    SceneBuilder::SceneBuilder(GlyphSink* sink) noexcept : impl_(new Impl()) {
+    SceneBuilder::SceneBuilder(GlyphSink* sink) noexcept
+        : SceneBuilder(OwnPool{}, sink) {
+    }
+
+    SceneBuilder::SceneBuilder(OwnPool, GlyphSink* sink) noexcept
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr())
+        , impl_(nullptr) {
+        init(sink);
+    }
+
+    SceneBuilder::SceneBuilder(stl::ObjPool* pool, GlyphSink* sink) noexcept
+        : ownedPool_(pool)
+        , pool_(pool)
+        , impl_(nullptr) {
+        init(sink);
+    }
+
+    void SceneBuilder::init(GlyphSink* sink) noexcept {
+        impl_ = new (pool_->allocate(sizeof(Impl))) Impl();
         impl_->sink = sink;
         impl_->text = &impl_->stub;
     }
 
     SceneBuilder::~SceneBuilder() noexcept {
-        delete impl_;
+        // The implementation borrows the builder's sink and stub; its destructor
+        // runs here, while they are still alive, and the memory stays in the pool.
+        if (impl_ != nullptr) {
+            stl::destruct(impl_);
+            impl_ = nullptr;
+        }
     }
 
     void SceneBuilder::setGlyphSink(GlyphSink* sink) noexcept {

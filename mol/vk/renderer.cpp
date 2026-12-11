@@ -1,5 +1,8 @@
 #include <mol/vk/renderer.h>
 
+#include <std/alg/destruct.h>
+#include <new>
+
 #include <mol/render/scene.h>
 #include <mol/vk/spv.h>
 
@@ -160,7 +163,27 @@ namespace cx::vk {
         }
     };
 
-    VkRenderer::VkRenderer() noexcept: impl_(new Impl()) {}
+    VkRenderer::VkRenderer() noexcept
+        : VkRenderer(OwnPool{}) {
+    }
+
+    VkRenderer::VkRenderer(OwnPool) noexcept
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr())
+        , impl_(nullptr) {
+        init();
+    }
+
+    VkRenderer::VkRenderer(stl::ObjPool* pool) noexcept
+        : ownedPool_(pool)
+        , pool_(pool)
+        , impl_(nullptr) {
+        init();
+    }
+
+    void VkRenderer::init() noexcept {
+        impl_ = new (pool_->allocate(sizeof(Impl))) Impl();
+    }
 
     VkRenderer::~VkRenderer() noexcept {
         if (impl_ == nullptr) {
@@ -206,7 +229,12 @@ namespace cx::vk {
                 impl_->staging.destroy(*shared);
             }
         }
-        delete impl_;
+        // The implementation owns GPU objects that must go while the context is
+        // alive: its destructor runs here, the memory stays in the pool.
+        if (impl_ != nullptr) {
+            stl::destruct(impl_);
+            impl_ = nullptr;
+        }
     }
 
     bool VkRenderer::init(OffscreenTarget& target) noexcept {

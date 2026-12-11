@@ -1,5 +1,7 @@
 #pragma once
 
+#include <std/mem/obj_pool.h>
+
 // AT-SPI2 adapter: the accessibility bus provider that exposes the runtime
 // a11y mirror (mol/a11y) to screen readers on Linux.
 //
@@ -161,6 +163,11 @@ namespace cx {
         };
 
         AtspiProvider() noexcept;
+        // `pool` owns the backend's state, so the object lives in the arena like
+        // every other cxmol object. The default form makes a pool of its own so a
+        // test (or the demo app) can keep one on the stack.
+        explicit AtspiProvider(stl::ObjPool* pool) noexcept;
+
         ~AtspiProvider();
 
         AtspiProvider(AtspiProvider const&) = delete;
@@ -236,7 +243,13 @@ namespace cx {
 
     private:
         struct Impl;
+        struct OwnPool {};
 
+        AtspiProvider(OwnPool) noexcept;
+        void init() noexcept;
+
+        stl::ObjPool::Ref ownedPool_;
+        stl::ObjPool* pool_ = nullptr;
         Impl* impl_ = nullptr;
     };
 #endif

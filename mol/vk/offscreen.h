@@ -1,5 +1,7 @@
 #pragma once
 
+#include <std/mem/obj_pool.h>
+
 #include <mol/paint/geom.h>
 #include <mol/render/renderer.h>
 #include <mol/vk/vk_api.h>
@@ -31,6 +33,11 @@ namespace cx::vk {
     class OffscreenTarget final: public cx::render::Surface {
     public:
         OffscreenTarget() noexcept;
+        // `pool` owns the backend's state, so the object lives in the arena like
+        // every other cxmol object. The default form makes a pool of its own so a
+        // test (or the demo app) can keep one on the stack.
+        explicit OffscreenTarget(stl::ObjPool* pool) noexcept;
+
         ~OffscreenTarget() noexcept override;
 
         OffscreenTarget(const OffscreenTarget&) = delete;
@@ -85,6 +92,13 @@ namespace cx::vk {
 
     private:
         struct Impl;
+        struct OwnPool {};
+
+        OffscreenTarget(OwnPool) noexcept;
+        void init() noexcept;
+
+        stl::ObjPool::Ref ownedPool_;
+        stl::ObjPool* pool_ = nullptr;
         Impl* impl_;
     };
 #endif
