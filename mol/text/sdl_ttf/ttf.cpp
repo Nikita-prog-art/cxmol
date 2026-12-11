@@ -10,6 +10,18 @@
     #include <new>
 #endif
 
+// HarfBuzz shapes the clusters FreeType cannot: GSUB/GPOS is what turns a ZWJ
+// sequence, a flag or a keycap into one glyph. Plain text keeps the per-code
+// point path below, so its metrics are bit-identical to the pre-HarfBuzz
+// backend.
+#if CX_SDL_TTF_COMPILED_IN && __has_include(<hb.h>) && __has_include(<hb-ft.h>)
+    #include <hb-ft.h>
+    #include <hb.h>
+    #define CX_HB_COMPILED_IN 1
+#else
+    #define CX_HB_COMPILED_IN 0
+#endif
+
 namespace cx {
     namespace {
         constexpr i32 maxPathBytes = 1024;
@@ -680,6 +692,32 @@ namespace cx {
         }
     }
 
+    // A cluster needs HarfBuzz when it is an emoji sequence: without GSUB the
+    // parts would be drawn as separate glyphs (four people instead of a family,
+    // two letters instead of a flag, a digit plus tofu instead of a keycap).
+    bool needsEmojiShaping(stl::StringView text, size_t start, size_t end) noexcept {
+        size_t position = start;
+
+        while (position < end) {
+            u32 codepoint = 0;
+            const size_t bytes = decodeUtf8(text.data() + position, end - position, codepoint);
+
+            if (bytes == 0) {
+                break;
+            }
+            if (codepoint == 0xFE0Fu || codepoint == 0xFE0Eu || codepoint == 0x20E3u ||
+                codepoint == 0x200Du || (codepoint >= 0x1F3FBu && codepoint <= 0x1F3FFu) ||
+                (codepoint >= 0xE0020u && codepoint <= 0xE007Fu) ||
+                (codepoint >= 0x1F1E6u && codepoint <= 0x1F1FFu)) {
+                return true;
+            }
+
+            position += bytes;
+        }
+
+        return false;
+    }
+
     struct SdlTtfBackend::Impl {
         FT_Library library = nullptr;
         FT_Face face = nullptr;
@@ -702,6 +740,11 @@ namespace cx {
         i32 stampSize26 = 0;
         bool stamped = false;
         bool ready = false;
+#if CX_HB_COMPILED_IN
+        // HarfBuzz view of the same FreeType face: only emoji sequences go
+        // through it, so plain text keeps the FreeType-per-code-point metrics.
+        hb_font_t* hbFont = nullptr;
+#endif
 
         // lineAdvance() caches. Both are fixed open-addressed tables keyed by
         // the 26.6 size (the DPI is fixed per backend, so it needs no key), and
@@ -740,6 +783,11 @@ namespace cx {
             if (stream != nullptr) {
                 SDL_CloseIO(stream);
             }
+#if CX_HB_COMPILED_IN
+            if (hbFont != nullptr) {
+                hb_font_destroy(hbFont);
+            }
+#endif
             if (face != nullptr) {
                 FT_Done_Face(face);
             }
@@ -929,9 +977,81 @@ namespace cx {
                 return false;
             }
 
+#if CX_HB_COMPILED_IN
+            hbFont = hb_ft_font_create_referenced(face);
+
+            if (hbFont == nullptr) {
+                return false;
+            }
+#endif
+
             ready = true;
             return true;
         }
+
+#if CX_HB_COMPILED_IN
+        // Shapes one emoji cluster and appends its glyphs. Advances come from
+        // HarfBuzz in 26.6 pixels (the scale is the requested size), so a
+        // shaped flag or keycap lays out at the same em size as the text.
+        bool shapeEmojiCluster(stl::StringView text, size_t start, size_t end, i32 size26, f32& pen, Glyph* glyphs, size_t capacity, size_t& total) noexcept {
+            if (hbFont == nullptr) {
+                return false;
+            }
+
+            hb_buffer_t* buffer = hb_buffer_create();
+
+            if (buffer == nullptr) {
+                return false;
+            }
+
+            hb_buffer_add_utf8(buffer, reinterpret_cast<const char*>(text.data() + start), static_cast<int>(end - start), 0, static_cast<int>(end - start));
+            hb_buffer_set_direction(buffer, HB_DIRECTION_LTR);
+            hb_buffer_guess_segment_properties(buffer);
+
+            hb_font_set_scale(hbFont, size26, size26);
+            hb_shape(hbFont, buffer, nullptr, 0);
+
+            unsigned int count = 0;
+            const hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buffer, &count);
+            const hb_glyph_position_t* positions = hb_buffer_get_glyph_positions(buffer, &count);
+
+            if (count == 0) {
+                hb_buffer_destroy(buffer);
+                return false;
+            }
+
+            u32 base = 0;
+
+            decodeUtf8(text.data() + start, end - start, base);
+
+            // A bitmap-only face (Noto Color Emoji) has no unitsPerEm, so
+            // HarfBuzz reports advances in the selected strike's 26.6 pixels;
+            // bitmapScale brings them to the requested em size. A scalable face
+            // answers in the requested size already (bitmapScale is 1).
+            const f32 scale = bitmapScale;
+            f32 originX = pen;
+
+            for (unsigned int i = 0; i < count; ++i) {
+                const f32 advance = static_cast<f32>(positions[i].x_advance) / 64.0f * scale;
+                const f32 offsetX = static_cast<f32>(positions[i].x_offset) / 64.0f * scale;
+
+                if (glyphs != nullptr && total < capacity) {
+                    // The shaped glyph id is the identity: rasterize() loads it
+                    // directly, and the atlas is keyed by it.
+                    glyphs[total] = Glyph{base, static_cast<u32>(start), static_cast<u32>(start), originX + offsetX, advance, infos[i].codepoint};
+                }
+
+                originX += advance;
+                ++total;
+            }
+
+            pen = originX;
+
+            hb_buffer_destroy(buffer);
+
+            return true;
+        }
+#endif
 
         TextMetrics metricsFor(TextStyle style) noexcept {
             TextMetrics result{0.0f, 0.0f, 0.0f, 0.0f};
@@ -1061,6 +1181,19 @@ namespace cx {
         bool clusterOpen = false;
 
         while (offset < length) {
+            const size_t clusterEnd = nextClusterBoundary(text, static_cast<u32>(offset));
+
+#if CX_HB_COMPILED_IN
+            if (needsEmojiShaping(text, offset, clusterEnd) && impl.shapeEmojiCluster(text, offset, clusterEnd, size26, pen, glyphs, capacity, total)) {
+                // A shaped cluster is one unit: no kerning across it, and the
+                // per-code-point bookkeeping starts over after it.
+                havePrevious = false;
+                clusterOpen = false;
+                offset = clusterEnd;
+                continue;
+            }
+#endif
+
             u32 codepoint = 0;
             const size_t bytes = decodeUtf8(text.data() + offset, length - offset, codepoint);
             const FT_UInt index = FT_Get_Char_Index(impl.face, codepoint);
@@ -1200,10 +1333,13 @@ namespace cx {
 
         for (size_t i = 0; i < shaped.count; ++i) {
             const Glyph& glyph = shaped.glyphs[i];
-            // Ink is keyed and loaded by code point: this backend never stamps a
-            // shaped id, and an id from a foreign face would be meaningless
-            // here (see the face pairing rule in text.h).
-            const GlyphAtlas::Key key{impl.fontId, static_cast<u32>(size26), static_cast<u32>(impl.dpi), glyph.codepoint};
+            // Ink is keyed and loaded by the FreeType glyph index: a plain code
+            // point maps through the cmap, a HarfBuzz-shaped sequence already
+            // carries the final index (a flag or a keycap ligature). An id from a
+            // foreign face would be meaningless here (see the face pairing rule
+            // in text.h).
+            const FT_UInt index = glyph.glyph != noGlyphId ? static_cast<FT_UInt>(glyph.glyph) : FT_Get_Char_Index(impl.face, glyph.codepoint);
+            const GlyphAtlas::Key key{impl.fontId, static_cast<u32>(size26), static_cast<u32>(impl.dpi), static_cast<u32>(index)};
             const i32 targetX = originX + roundToI32(glyph.x);
             GlyphAtlas::Glyph cached{};
 
@@ -1219,8 +1355,6 @@ namespace cx {
                 }
                 continue;
             }
-
-            const FT_UInt index = FT_Get_Char_Index(impl.face, glyph.codepoint);
 
             if (FT_Load_Glyph(impl.face, index, FT_LOAD_RENDER) != 0) {
                 continue;

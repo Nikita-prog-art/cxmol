@@ -256,6 +256,35 @@ STD_TEST_SUITE(TextDWrite) {
         STD_INSIST(step(countInk(first, width * height) > 0, "shaped raster has ink"));
     }
 
+    // The font chain rasterizes one face group into its own mask, passing the
+    // group's left edge as a negative origin. The backend used to subtract that
+    // origin from the glyph bounds a second time, which pushed every group after
+    // an emoji group outside the mask and made the text vanish.
+    STD_TEST(RasterizeShiftsInkByANonZeroOrigin) {
+        cx::DirectWriteTextBackend backend;
+        cx::Glyph glyphs[8];
+
+        const cx::ShapedText shaped = backend.shape(StringView(u8"A"), cx::TextStyle{24.0f}, glyphs, 8);
+
+        STD_INSIST(step(shaped.count == 1, "shape A"));
+
+        u8 plain[maxMask * 4] = {};
+        u8 shifted[maxMask * 4] = {};
+
+        STD_INSIST(step(backend.rasterize(shaped, cx::Point{0.0f, 0.0f}, plain, maxMask, 4, maxMask), "raster at 0"));
+        STD_INSIST(step(backend.rasterize(shaped, cx::Point{-7.0f, 0.0f}, shifted, maxMask, 4, maxMask), "raster at -7"));
+
+        for (i32 x = 0; x < maxMask - 7; ++x) {
+            STD_INSIST(plain[x] == shifted[x + 7]);
+        }
+
+        // The left seven pixels of the mask stay empty: the glyph starts left of
+        // it and only the part inside the mask is drawn.
+        for (i32 x = maxMask - 7; x < maxMask; ++x) {
+            STD_INSIST(plain[x] == 0);
+        }
+    }
+
     STD_TEST(RasterGlyphHasInkAndIsDeterministic) {
         cx::Glyph glyphs[4] = {};
         const cx::ShapedText shaped = shared().shape(u8"H", cx::TextStyle{16.0f}, glyphs, 4);

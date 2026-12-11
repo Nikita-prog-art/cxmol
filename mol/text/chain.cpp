@@ -461,6 +461,7 @@ bool cx::FontChain::rasterize(const ShapedText& shaped, Point origin, u8* mask, 
     for (size_t i = 0; i < groupCount_; ++i) {
         const Group& group = groups_[i];
         const i32 left = floorToI32(group.minX);
+
         const i32 right = ceilToI32(group.maxX);
         const i32 groupWidth = right - left;
 
@@ -542,6 +543,8 @@ bool cx::FontChain::rasterizeColor(const ShapedText& shaped, Point origin, Color
 
         tintMask(cover, groupWidth, height, textColor, tinted);
         blitOver(rgba, width, height, stride, tinted, groupWidth, height, left, 0);
+
+
     };
 
     if (lastFace_ != nullptr) {
@@ -559,6 +562,7 @@ bool cx::FontChain::rasterizeColor(const ShapedText& shaped, Point origin, Color
     for (size_t i = 0; i < groupCount_; ++i) {
         const Group& group = groups_[i];
         const i32 left = floorToI32(group.minX);
+
         const i32 right = ceilToI32(group.maxX);
         const i32 groupWidth = right - left;
 
