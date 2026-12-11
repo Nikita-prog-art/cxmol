@@ -929,3 +929,59 @@ Environment facts and failure modes worth knowing before touching this code:
 - **Worktrees:** create with `dev/wt.sh` (submodules come from the local gitdir,
   offline) and read files inside the worktree, never in the main checkout.
   Never commit `AGENTS.md`; scratch lives in `.tmp/`.
+
+## 16. Ownership: arenas, fibers, no exceptions
+
+cxmol is written against stdwin's arena-first vocabulary. The rules below are
+mechanical, not stylistic, and the suite enforces most of them.
+
+**Pools own.** Every stateful object — host, surface, renderer, text backend,
+scene builder, a11y provider, the app's own model — is created by the pool that
+owns it (`pool->make<T>`, or `pool->allocate` plus placement new when the object
+borrows the caller's stack storage). An interface in a header plus a
+`create`-factory is the polymorphic form: `createHost`, `createTextBackend`,
+`CoroExecutor::create`, `HttpRequest::create`. A concrete class that is not
+chosen by platform takes `stl::ObjPool*` in its constructor and keeps a
+`stl::ObjPool::Ref` when it may outlive the caller's frame.
+
+**Destruction order stays with the platform.** Where a resource must die while
+its context is alive (a GL surface before the context, a `QWidget` before the
+`QApplication`, a GTK area before its parent, a FreeType face before the library),
+the destructor calls `stl::destruct(impl_)` and the memory stays in the arena:
+allocation is the pool's business, order is the platform's.
+
+**No `new`/`delete`.** There is none in `mol/` or in the apps. What remains is
+placement new into arena storage, which is how an arena is used. `mem`'s
+quarantine list keeps its nodes in an arena of its own, because it holds the refs
+that keep dead pools alive.
+
+**No `std::` containers, no `shared_ptr`.** `stl::Vector`, `IntMap`,
+`SymbolMap`, `ObjList` and intrusive lists instead; `ObjPool::Ref`
+(`IntrusivePtr`) for shared lifetime.
+
+**Text is a view.** `CX_PROP_TEXT` stores a `cx::StringView`; the widget owns no
+bytes. Text built during a frame is interned into the tree's pool
+(`ViewRoot::intern`), which also keeps the previous string readable while a label
+compares itself against the new one. Text the widget itself edits (`TextArea`,
+`String`) keeps inline storage, and a message that grows while it streams grows in
+the arena (`ArenaText`), so a view taken earlier still reads the previous
+contents instead of freed memory.
+
+**Coroutines are stackful fibers.** `stl::CoroExecutor` runs `Runable`s on its own
+threads; parking (`io()->sleep`, reactor `recv`, `parkWith`) suspends the fiber,
+not the thread. `co_await` is never used: there are no coroutine frames, no
+promise types, no state machines in callers. The UI thread ticks fibers with
+`stl::MainExecutor::pollOnce` between frames, so a blocking-looking request keeps
+the window painting.
+
+**No exceptions.** Both trees compile with `-fno-exceptions`; failures are return
+values, out-parameters or a status field, and a broken invariant is `STD_INSIST`
+or `stl::panic`. Nothing is thrown, so nothing can escape a fiber or a `noexcept`
+destructor.
+
+**Two process-wide resources stay static, deliberately.** They cannot be owned by
+any pool: the quarantine registry (`mol/mem/mem.cpp`) exists precisely to outlive
+the pools it holds, and the Vulkan instance/device (`mol/vk/vk_api.cpp`) is one
+per process so the classic-vs-modern gate records both paths on the same device.
+Both carry a comment at the declaration; everything else is either loop state or
+immutable constant data.
