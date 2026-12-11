@@ -1,5 +1,7 @@
 #pragma once
 
+#include <std/mem/obj_pool.h>
+
 #include <mol/text/text.h>
 
 #include <std/str/view.h>
@@ -140,6 +142,8 @@ namespace cx {
         // overrideFontPath(), so CX_FONT_PATH still wins when it is exported.
         // A non-empty path opens that file instead.
         explicit SdlTtfBackend(stl::StringView fontPath = overrideFontPath(), f32 pixelSize = defaultPixelSize, i32 dpi = defaultDpi) noexcept;
+        // `pool` owns the backend's state; the default form makes a pool of its own.
+        SdlTtfBackend(stl::ObjPool* pool, stl::StringView fontPath = overrideFontPath(), f32 pixelSize = defaultPixelSize, i32 dpi = defaultDpi) noexcept;
         ~SdlTtfBackend() noexcept override;
 
         SdlTtfBackend(const SdlTtfBackend&) = delete;
@@ -200,6 +204,13 @@ namespace cx {
 
     private:
         struct Impl;
+        struct OwnPool {};
+
+        SdlTtfBackend(OwnPool, stl::StringView fontPath, f32 pixelSize, i32 dpi) noexcept;
+        void init(stl::StringView fontPath, f32 pixelSize, i32 dpi) noexcept;
+
+        stl::ObjPool::Ref ownedPool_;
+        stl::ObjPool* pool_ = nullptr;
         Impl* impl_;
     };
 }

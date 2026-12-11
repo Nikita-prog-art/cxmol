@@ -1,4 +1,7 @@
 #include <mol/text/sdl_ttf/embedded_font.h>
+
+#include <std/alg/destruct.h>
+#include <new>
 #include <mol/text/sdl_ttf/ttf.h>
 
 #include <stdlib.h>
@@ -1101,27 +1104,43 @@ namespace cx {
     }
 
     SdlTtfBackend::SdlTtfBackend(stl::StringView fontPath, f32 pixelSize, i32 dpi) noexcept
-        : impl_(nullptr) {
+        : SdlTtfBackend(OwnPool{}, fontPath, pixelSize, dpi) {
+    }
+
+    SdlTtfBackend::SdlTtfBackend(OwnPool, stl::StringView fontPath, f32 pixelSize, i32 dpi) noexcept
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr())
+        , impl_(nullptr) {
+        init(fontPath, pixelSize, dpi);
+    }
+
+    SdlTtfBackend::SdlTtfBackend(stl::ObjPool* pool, stl::StringView fontPath, f32 pixelSize, i32 dpi) noexcept
+        : ownedPool_(pool)
+        , pool_(pool)
+        , impl_(nullptr) {
+        init(fontPath, pixelSize, dpi);
+    }
+
+    void SdlTtfBackend::init(stl::StringView fontPath, f32 pixelSize, i32 dpi) noexcept {
         if (!available()) {
             return;
         }
 
-        Impl* impl = new (std::nothrow) Impl();
+        impl_ = new (pool_->allocate(sizeof(Impl))) Impl();
 
-        if (impl == nullptr) {
-            return;
+        // A failed init keeps the Impl: valid() is false and every query is inert.
+        if (!impl_->init(fontPath, pixelSize, dpi)) {
+            impl_ = nullptr;
         }
-
-        if (!impl->init(fontPath, pixelSize, dpi)) {
-            delete impl;
-            return;
-        }
-
-        impl_ = impl;
     }
 
     SdlTtfBackend::~SdlTtfBackend() noexcept {
-        delete impl_;
+        // The implementation owns the FreeType face and the SDL_ttf font; its
+        // destructor runs here, while they can still be released.
+        if (impl_ != nullptr) {
+            stl::destruct(impl_);
+            impl_ = nullptr;
+        }
     }
 
     bool SdlTtfBackend::valid() const noexcept {
