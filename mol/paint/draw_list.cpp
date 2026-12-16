@@ -195,12 +195,13 @@ namespace cx {
         clips_.popBack();
     }
 
-    void DrawList::text(Point origin, stl::StringView value, Color color) {
+    void DrawList::text(Point origin, stl::StringView value, Color color, TextStyle style) {
         DrawCommand command{};
 
         command.kind = DrawCommandKind::Text;
         command.point = origin;
         command.text = value;
+        command.style = style;
         command.color = color;
         command.clip = effectiveClip();
         command.clipped = !clips_.empty();

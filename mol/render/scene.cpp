@@ -391,11 +391,13 @@ namespace cx::render {
                     // ignores TextStyle::size (emScaleFor). Glyph advances,
                     // ascent and the ink masks then all describe the same em.
                     const f32 emScale = emScaleFor();
-                    const cx::TextStyle style = emStyle();
+                    const cx::TextStyle baseStyle = command.style.size > 0.0f ? command.style : cx::defaultTextStyle();
+                    cx::TextStyle style = baseStyle;
+                    style.size *= emScale;
                     // The key carries the *display* density, not the effective
                     // raster density, so a backend that cannot re-rasterize still
                     // records one entry per scale (the acceptance contract).
-                    const u32 sizeKey = emKey(cx::defaultTextStyle().size * contentScale);
+                    const u32 sizeKey = emKey(baseStyle.size * contentScale);
                     if (glyphs.capacity() < command.text.length()) {
                         glyphs.grow(command.text.length());
                     }

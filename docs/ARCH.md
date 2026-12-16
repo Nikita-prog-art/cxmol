@@ -224,6 +224,10 @@ Rules that hold across backends:
   four lines and put 128 px of `W` ink on a 112 px line; the shaped advance does
   neither. The override is bit-identical to `measure()`, and it never touches the
   size stamp that pairs `shape()` with `rasterize()`.
+- A display-list text command names its own `TextStyle` (defaulting to
+  `defaultTextStyle()`), so one frame can mix caption, body and brand sizes:
+  the CPU rasterizer shapes the run at that size and the GL scene keys its
+  glyph atlas by it.
 - `rasterize()` carries no style, so it uses the em size stamped by the last
   `shape()` (the pairing rule). The GL glyph atlas relies on it: it shapes each
   run at `style.size * contentScale` and rasterizes at that em, keyed by the
