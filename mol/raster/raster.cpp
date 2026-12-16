@@ -761,7 +761,7 @@ namespace cx {
         // mask extent, a mask extent above the scratch bounds, a backend that
         // refuses to rasterize, or a clip with no whole-pixel overlap.
         void drawText(Canvas& canvas, const DrawCommand& command, const TextBackend& backend, Rect canvasRect, Damage const* damage) noexcept {
-            const TextStyle style = defaultTextStyle();
+            const TextStyle style = command.style.size > 0.0f ? command.style : defaultTextStyle();
             TextScratch& scratch = textScratch();
 
             // Shape once with the existing glyph scratch. Before the first grow

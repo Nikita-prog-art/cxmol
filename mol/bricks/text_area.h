@@ -71,6 +71,9 @@ namespace cx {
         // Hard cap on the field height in pixels; 0 (the default) means "the
         // parent's height decides".
         CX_PROP(f32, MaxHeight)
+        // Draws no surface and no focus ring: the field sits inside a card that
+        // owns the box (a composer), so only the text and the caret are painted.
+        CX_PROP(bool, Flat)
         // Enter without Shift.
         CX_PROP_ACTION(Submit)
 

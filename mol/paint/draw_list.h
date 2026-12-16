@@ -6,6 +6,7 @@
 #include <std/sys/types.h>
 
 #include <mol/paint/geom.h>
+#include <mol/text/text.h>
 
 namespace cx {
     // Opaque identity of a host-owned image (texture, atlas page, ...). Paint
@@ -38,6 +39,7 @@ namespace cx {
         Point point;
         f32 radius;
         stl::StringView text;
+        TextStyle style; // em size the run was recorded at
         ImageHandle image;
         Rect clip;    // effective clip when the command was recorded
         bool clipped; // false: no clip was active, `clip` is meaningless
@@ -79,10 +81,10 @@ namespace cx {
         // records nothing, so a dump never contains an unmatched `unclip`.
         void unclip();
 
-        // Records non-owning text and its color. M0 rasterizer ignores text
-        // commands; the dump still contains them (escaped) so text can be
-        // exercised deterministically before mol/text exists.
-        void text(Point origin, stl::StringView text, Color color);
+        // Records non-owning text, its color and the em size it was laid out
+        // at. A run that does not name a style uses `defaultTextStyle()`, the
+        // size the brick widgets paint at.
+        void text(Point origin, stl::StringView text, Color color, TextStyle style = defaultTextStyle());
 
         // Records an image blit. The handle is opaque and the M0 rasterizer
         // ignores image commands; the dump prints its id.

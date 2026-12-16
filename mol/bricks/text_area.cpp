@@ -710,17 +710,21 @@ namespace cx {
         const TextMetrics metrics = backend.metrics(theme.textStyle);
         const Rect box = bounds();
         const bool down = Disabled();
-        const bool ring = focused() && !down;
+        const bool flat = Flat();
+        const bool ring = focused() && !down && !flat;
         const f32 ringWidth = ring ? theme.focusRingWidth : 0.0f;
-        const bool hot = hoveredNow(*this) && !ring && !down;
-        const Color base = down ? blend(theme.surface, theme.pageBackground, 0.5f) : theme.surface;
-        const Color surface = hot ? blend(base, theme.text, 0.06f) : base;
 
-        if (ring) {
-            out.round(box, theme.radius + ringWidth, theme.focusRing);
-            out.round(box.inset(ringWidth), theme.radius, surface);
-        } else {
-            out.round(box, theme.radius, surface);
+        if (!flat) {
+            const bool hot = hoveredNow(*this) && !ring && !down;
+            const Color base = down ? blend(theme.surface, theme.pageBackground, 0.5f) : theme.surface;
+            const Color surface = hot ? blend(base, theme.text, 0.06f) : base;
+
+            if (ring) {
+                out.round(box, theme.radius + ringWidth, theme.focusRing);
+                out.round(box.inset(ringWidth), theme.radius, surface);
+            } else {
+                out.round(box, theme.radius, surface);
+            }
         }
 
         const Rect inner = box.inset(ringWidth);
