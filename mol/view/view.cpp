@@ -547,8 +547,12 @@ namespace cx {
 
         if (x != scroll_.x || y != scroll_.y) {
             scroll_ = Point{x, y};
-            invalidate();
         }
+
+        // The viewport shows the content and its scroll indicators: a changed
+        // extent must repaint it even when the offset did not move (for
+        // example an expanded block inside a scroll held at its position).
+        invalidate();
     }
 
     bool View::clipsChildren() const noexcept {
