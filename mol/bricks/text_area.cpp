@@ -640,12 +640,10 @@ namespace cx {
     void TextArea::updateMouseSelection(Point point) {
         const u32 offset = offsetAtPoint(point, false);
 
-        if (!rangeDragPending_) {
+        if (!rangeDragBase_) {
             setSelection(anchor_, offset);
             return;
         }
-
-        rangeDragPending_ = false;
 
         const u32 start = baseAnchor_ < baseFocus_ ? baseAnchor_ : baseFocus_;
         const u32 end = baseAnchor_ < baseFocus_ ? baseFocus_ : baseAnchor_;
@@ -670,7 +668,6 @@ namespace cx {
         }
 
         mouseDragging_ = false;
-        rangeDragPending_ = false;
         rangeDragBase_ = false;
     }
 
@@ -779,14 +776,12 @@ namespace cx {
                     lastClickUs_ = now;
 
                     if (word) {
-                        rangeDragPending_ = true;
                         rangeDragBase_ = true;
                         baseAnchor_ = start;
                         baseFocus_ = end;
                         setSelection(start, end);
                     } else {
                         placeCaretAt(event.pos);
-                        rangeDragPending_ = false;
                         rangeDragBase_ = false;
                         baseAnchor_ = anchor_;
                         baseFocus_ = caret_;
