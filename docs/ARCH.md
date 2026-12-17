@@ -338,7 +338,9 @@ Rules that hold across backends:
   content before its new extent is measured. `holdScrollOnNextArrange()`
   suspends the follow for one arrange (a local expansion inside the content
   stays put while the pin keeps its state), and the offset still clamps when
-  content shrinks. A changed content extent damages the scroll viewport even
+  content shrinks. Wheel input on a sticky Scroll disarms the pin immediately
+  when it moves up, even by a sub-notch touchpad delta, so the 12 px
+  at-bottom window cannot snap small steps back. A changed content extent damages the scroll viewport even
   when the offset itself does not move, so partial presents repaint stale
   content after a contained block expands. With the option off the scroll is
   unchanged.

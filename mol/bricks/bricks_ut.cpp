@@ -834,6 +834,35 @@ STD_TEST_SUITE(BricksScroll) {
         STD_INSIST(bounds.h == 100.0f);
     }
 
+    STD_TEST(HighResolutionWheelStepsDisarmThePin) {
+        Bench bench;
+        auto* scroll = bench.root.make<StickyProbe>();
+
+        scroll->setExtent(500.0f);
+        scroll->setStickToBottom(true);
+        bench.attach(scroll);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->scrollOffset().y == 400.0f);
+        STD_INSIST(scroll->stickToBottom());
+
+        // A touchpad sends fractions of a notch: 0.25 * wheelScrollStep = 10 px,
+        // which is inside the 12 px at-bottom window. Each step must survive
+        // the following arrange instead of being snapped back.
+        for (u32 i = 0; i < 10; ++i) {
+            STD_INSIST(bench.handle(wheelEvent(cx::Point{50.0f, 50.0f}, 0.0f, 0.25f)));
+            bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+            STD_INSIST(scroll->scrollOffset().y == 400.0f - 10.0f * (cx::f32)(i + 1));
+            STD_INSIST(!scroll->stickToBottom());
+        }
+
+        // Scrolling down with another small step must not re-arm until the
+        // bottom is actually reached.
+        STD_INSIST(bench.handle(wheelEvent(cx::Point{50.0f, 50.0f}, 0.0f, -0.25f)));
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->scrollOffset().y == 310.0f);
+        STD_INSIST(!scroll->stickToBottom());
+    }
+
     STD_TEST(StickyBottomFollowsGrowthUntilReaderScrollsUp) {
         Bench bench;
         auto* scroll = bench.root.make<StickyProbe>();

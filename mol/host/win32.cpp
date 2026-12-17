@@ -974,6 +974,12 @@ namespace cx {
     }
 
     LRESULT Win32Host::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        // A precision touchpad / high-resolution wheel may report through the
+        // pointer wheel pair; they carry the delta in HIWORD(wParam) and the
+        // screen point in lParam, just like WM_MOUSEWHEEL.
+        constexpr UINT pointerWheel = 0x024E;
+        constexpr UINT pointerHWheel = 0x024F;
+
         switch (msg) {
             case WM_SIZE: {
                 if (wParam == SIZE_MINIMIZED) {
@@ -1090,7 +1096,9 @@ namespace cx {
                 return msg == WM_XBUTTONUP ? TRUE : 0;
             }
             case WM_MOUSEWHEEL:
-            case WM_MOUSEHWHEEL: {
+            case WM_MOUSEHWHEEL:
+            case pointerWheel:
+            case pointerHWheel: {
                 POINT point{(i32)(short)LOWORD(lParam), (i32)(short)HIWORD(lParam)};
 
                 ScreenToClient(hwnd, &point);
@@ -1100,7 +1108,9 @@ namespace cx {
 
                 event.type = EventType::Wheel;
                 event.pos = Point{(f32)point.x / scale(), (f32)point.y / scale()};
-                event.wheel = msg == WM_MOUSEWHEEL ? Point{0.0f, delta} : Point{delta, 0.0f};
+                event.wheel = msg == WM_MOUSEWHEEL || msg == pointerWheel
+                                  ? Point{0.0f, delta}
+                                  : Point{delta, 0.0f};
                 event.mods = modsNow();
                 emit(event);
                 return 0;
