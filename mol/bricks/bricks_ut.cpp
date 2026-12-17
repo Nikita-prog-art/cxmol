@@ -848,6 +848,21 @@ STD_TEST_SUITE(BricksScroll) {
         bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
         STD_INSIST(scroll->scrollOffset().y == 800.0f);
 
+        // A local expansion (holdScrollOnNextArrange) keeps the offset even
+        // while the pin is armed; the next arrange then sees the reader away
+        // from the bottom and disarms the pin without yanking.
+        scroll->scrollBy(0.0f, 1000.0f);
+        STD_INSIST(scroll->scrollOffset().y == 800.0f);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->stickToBottom());
+        scroll->holdScrollOnNextArrange();
+        scroll->setExtent(1000.0f);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->scrollOffset().y == 800.0f);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->scrollOffset().y == 800.0f);
+        STD_INSIST(!scroll->stickToBottom());
+
         // Sticky is opt-in: a plain scroll stays where the reader left it.
         Bench plain;
         auto* other = plain.root.make<StickyProbe>();
