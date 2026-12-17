@@ -27,6 +27,25 @@ namespace cx {
         View::arrangeContent(content);
     }
 
+    bool Scroll::onWheel(Event const& event) {
+        if (!scrollable()) {
+            return false;
+        }
+
+        const f32 dx = event.wheel.x * wheelScrollStep;
+        const f32 dy = -event.wheel.y * wheelScrollStep;
+
+        if (dy < 0.0f && stickyEnabled_ && stickToBottom_) {
+            // The reader is scrolling away from the bottom. Disarm here, not in
+            // the next arrange: a touchpad delivers dozens of small deltas and
+            // the 12 px "still at the bottom" window would snap every step back.
+            stickToBottom_ = false;
+        }
+
+        scrollBy(dx, dy);
+        return true;
+    }
+
     void Scroll::setStickToBottom(bool stick) noexcept {
         stickyEnabled_ = stick;
         stickToBottom_ = stick;

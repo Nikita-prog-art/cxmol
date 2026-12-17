@@ -48,6 +48,12 @@ namespace cx {
 
         char const* viewKind() const noexcept override;
 
+        // Wheel input on this container: scrolling up by even a sub-notch
+        // (a touchpad's high-resolution wheel) disarms the sticky pin at once,
+        // so the next arrange does not read it as "still at the bottom" and
+        // snap it back. Mouse notches behave the same way.
+        bool onWheel(Event const& event) override;
+
         bool growsInFlex() const override;
 
         void paint(DrawList& out) const override;
