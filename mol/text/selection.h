@@ -49,6 +49,11 @@ namespace cx {
     // Appends the selected slice of the flattened text to `out`.
     void selectionAppend(SelectionRun const* runs, size_t count, u32 begin, u32 end, stl::Buffer& out) noexcept;
 
+    // The word around a cluster boundary in flat text: a run of
+    // letters/digits/underscore clusters (all non-ASCII clusters count as word
+    // characters), or the single punctuation/space cluster at `offset`.
+    void selectionWordAtOffset(stl::StringView text, u32 offset, u32& begin, u32& end) noexcept;
+
     // The word under `point` (content-local): an atomic formula run selected
     // whole, otherwise a run of letters/digits/underscore clusters around the
     // clicked cluster (all non-ASCII clusters count as word characters), or the
