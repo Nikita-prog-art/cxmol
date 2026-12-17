@@ -266,4 +266,34 @@ STD_TEST_SUITE(TextArea) {
         STD_INSIST(StringView(gArea->Value()) == StringView(u8"locked"));
         dropArea();
     }
+
+    STD_TEST(FlatFieldStillPaintsTheCaret) {
+        makeArea();
+        gArea->setFlat(true);
+        gArea->setValue(StringView(u8"hello"));
+        gArea->focus();
+
+        cx::DrawList list;
+
+        gRoot->invalidate();
+        STD_INSIST(gRoot->paint(list));
+
+        bool caret = false;
+        bool text = false;
+
+        for (size_t i = 0; i < list.size(); ++i) {
+            const cx::DrawCommand& command = list.commands()[i];
+
+            if (command.kind == cx::DrawCommandKind::Rect && command.rect.w == 1.0f && command.rect.h > 4.0f) {
+                caret = true;
+            }
+            if (command.kind == cx::DrawCommandKind::Text && command.text == StringView(u8"hello")) {
+                text = true;
+            }
+        }
+
+        STD_INSIST(text);
+        STD_INSIST(caret);
+        dropArea();
+    }
 }
