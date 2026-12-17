@@ -357,6 +357,14 @@ STD_TEST_SUITE(TextArea) {
         STD_INSIST(StringView(gArea->selection()) == StringView(u8"beta"));
         STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
                          cx::Point{x0 + 2.0f, y0}));
+        STD_INSIST(StringView(gArea->selection()) ==
+                   StringView(u8"alpha beta"));
+        // Moving back inside the base word must not cut the word itself.
+        STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                         beta));
+        STD_INSIST(StringView(gArea->selection()) == StringView(u8"beta"));
+        STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                         cx::Point{x0 + 2.0f, y0}));
         mouse(cx::EventType::MouseUp, cx::MouseButton::Left,
               cx::Point{x0 + 2.0f, y0});
         STD_INSIST(StringView(gArea->selection()) ==
@@ -369,6 +377,15 @@ STD_TEST_SUITE(TextArea) {
         mouse(cx::EventType::MouseDown, cx::MouseButton::Left, second);
         mouse(cx::EventType::MouseUp, cx::MouseButton::Left, second);
         mouse(cx::EventType::MouseDown, cx::MouseButton::Left, second);
+        STD_INSIST(StringView(gArea->selection()) ==
+                   StringView(u8"gamma delta"));
+        STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                         cx::Point{x0 + 2.0f, y0}));
+        STD_INSIST(StringView(gArea->selection()) ==
+                   StringView(u8"alpha beta\ngamma delta"));
+        // Moving back inside the base paragraph keeps the whole paragraph.
+        STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                         second));
         STD_INSIST(StringView(gArea->selection()) ==
                    StringView(u8"gamma delta"));
         STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,

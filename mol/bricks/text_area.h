@@ -153,7 +153,6 @@ namespace cx {
         // change re-arms the paint-time "bring the caret back into view" step.
         mutable bool caretScrollPending_ = true;
         bool mouseDragging_ = false;
-        bool rangeDragPending_ = false;
         bool rangeDragBase_ = false;
         u32 baseAnchor_ = 0;
         u32 baseFocus_ = 0;
