@@ -551,8 +551,9 @@ namespace cx {
         }
 
         const Theme& theme = bricksTheme();
-        const f32 ring = theme.focusRingWidth;
-        const Rect box = windowBounds().inset(ring);
+        const bool ring = focused() && !Disabled() && !Flat();
+        const f32 ringWidth = ring ? theme.focusRingWidth : 0.0f;
+        const Rect box = windowBounds().inset(ringWidth);
         const f32 ix = textInsetX();
         const f32 iy = textInsetY();
         const Rect textBox{box.x + ix, box.y + iy, box.w - 2.0f * ix, box.h - 2.0f * iy};
@@ -712,6 +713,9 @@ namespace cx {
         const bool down = Disabled();
         const bool flat = Flat();
         const bool ring = focused() && !down && !flat;
+        // The caret is not part of the ring: a Flat field has no surface or
+        // focus ring, but it still has to show where typing goes.
+        const bool caret = focused() && !down;
         const f32 ringWidth = ring ? theme.focusRingWidth : 0.0f;
 
         if (!flat) {
@@ -753,7 +757,7 @@ namespace cx {
                 out.text(Point{textBox.x, textBox.y + metrics.ascent}, hint, theme.muted);
             }
 
-            if (ring) {
+            if (caret) {
                 out.rect(caretRectIn(textBox), theme.text);
             }
 
@@ -806,7 +810,7 @@ namespace cx {
             out.text(Point{textBox.x, textBox.y + top + metrics.ascent}, span, color);
         }
 
-        if (ring) {
+        if (caret) {
             out.rect(caretRectIn(textBox), theme.text);
         }
 

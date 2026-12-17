@@ -414,14 +414,52 @@ STD_TEST_SUITE(TextChain) {
   }
 
   STD_TEST(AddStopsAtTheFaceLimit) {
-    RangeBackend faces[5];
+    RangeBackend faces[17];
     FontChain chain;
 
-    for (size_t i = 0; i < 4; ++i) {
+    for (size_t i = 0; i < 16; ++i) {
       STD_INSIST(chain.add(&faces[i]));
     }
 
-    STD_INSIST(!chain.add(&faces[4]));
-    STD_INSIST(chain.size() == 4);
+    STD_INSIST(!chain.add(&faces[16]));
+    STD_INSIST(chain.size() == 16);
+  }
+
+  STD_TEST(StylePreferredFaceWinsAndCoverageFallsBack) {
+    RangeBackend regular;
+    RangeBackend bold;
+    RangeBackend symbol;
+
+    // The UI faces cover only letters; the symbol face covers the arrow and
+    // comes after them in registration order.
+    regular.first = u8'a';
+    regular.last = u8'z';
+    bold.first = u8'a';
+    bold.last = u8'z';
+    bold.advance = 20.0f;
+    symbol.first = 0x2190;
+    symbol.last = 0x21FF;
+    symbol.advance = 5.0f;
+
+    FontChain chain;
+
+    STD_INSIST(chain.add(&regular));
+    STD_INSIST(chain.add(&bold, FontChain::FaceStyle{FontFamily::Default, true, false}));
+    STD_INSIST(chain.add(&symbol));
+
+    TextStyle strong{16.0f};
+
+    strong.weight = 700.0f;
+
+    Glyph glyphs[8];
+    const ShapedText word = chain.shape(StringView(u8"ab"), strong, glyphs, 8);
+
+    STD_INSIST(word.width == 40.0f);
+    STD_INSIST(chain.metrics(strong).advance == 20.0f);
+
+    const ShapedText mixed = chain.shape(StringView(u8"a\xE2\x86\x92"), strong, glyphs, 8);
+
+    // a from the bold face (20), the arrow from the symbol fallback (5).
+    STD_INSIST(mixed.width == 25.0f);
   }
 }

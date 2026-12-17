@@ -227,7 +227,14 @@ Rules that hold across backends:
 - A display-list text command names its own `TextStyle` (defaulting to
   `defaultTextStyle()`), so one frame can mix caption, body and brand sizes:
   the CPU rasterizer shapes the run at that size and the GL scene keys its
-  glyph atlas by it.
+  glyph atlas by it. `TextStyle` also carries a weight, an italic flag and a
+  `FontFamily` (`Default`/`Mono`/`Math`); a single-face backend may ignore them
+  (like it may ignore size), while a `FontChain` orders its faces by
+  family/weight/slant match first and then falls back by coverage — so a bold
+  run takes the bold face for its letters and the regular symbol face for an
+  arrow the bold face lacks. `FontChain::add(backend, FaceStyle)` registers a
+  face's style; the chain holds up to 16 faces (`FontChain::metrics` uses the
+  style-preferred face, and the per-group rasterizer dispatch is unchanged).
 - `rasterize()` carries no style, so it uses the em size stamped by the last
   `shape()` (the pairing rule). The GL glyph atlas relies on it: it shapes each
   run at `style.size * contentScale` and rasterizes at that em, keyed by the
@@ -306,6 +313,11 @@ Rules that hold across backends:
   a no-op default; SDL3 caches `SDL_Cursor`, Win32 re-applies on `WM_SETCURSOR`).
 - No text backend keeps caret/selection state: it is view-level, which is why
   the stub can drive the same editing tests as Pango.
+
+- `TextArea::Flat` skips the surface and focus ring for a composer that paints
+  its own card, but the caret is not part of the ring: a focused flat field
+  still paints the caret (and `caretRect()` insets by the ring only when the
+  ring is drawn), so a long input always shows where typing goes.
 
 ## 9. Renderers and damage
 

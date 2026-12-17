@@ -150,14 +150,57 @@ cx::FontChain::FontChain() noexcept = default;
 cx::FontChain::~FontChain() noexcept = default;
 
 bool cx::FontChain::add(const TextBackend* backend) noexcept {
+    return add(backend, FaceStyle{});
+}
+
+bool cx::FontChain::add(const TextBackend* backend, FaceStyle style) noexcept {
     if (backend == nullptr || count_ >= maxFaces) {
         return false;
     }
 
     faces_[count_] = backend;
+    faceStyles_[count_] = style;
     ++count_;
 
     return true;
+}
+
+namespace {
+// Higher is a better style match. The family request dominates, then weight,
+// then slant; equal scores keep registration order.
+int faceScore(cx::FontChain::FaceStyle face, cx::TextStyle style) noexcept {
+    const bool wantBold = style.weight >= 600.0f;
+    int score = 0;
+
+    if (face.family == style.family) {
+        score += 100;
+    }
+    if (face.bold == wantBold) {
+        score += 10;
+    }
+    if (face.italic == style.italic) {
+        score += 1;
+    }
+
+    return score;
+}
+} // namespace
+
+void cx::FontChain::styleOrder(TextStyle style, size_t* order) const noexcept {
+    size_t used = 0;
+
+    for (size_t i = 0; i < count_; ++i) {
+        const int score = faceScore(faceStyles_[i], style);
+        size_t at = used;
+
+        while (at > 0 && faceScore(faceStyles_[order[at - 1]], style) < score) {
+            order[at] = order[at - 1];
+            --at;
+        }
+
+        order[at] = i;
+        ++used;
+    }
 }
 
 bool cx::FontChain::match(stl::StringView family) const noexcept {
@@ -195,7 +238,11 @@ cx::TextMetrics cx::FontChain::metrics(TextStyle style) const noexcept {
         return TextMetrics{0.0f, 0.0f, 0.0f, 0.0f};
     }
 
-    return faces_[0]->metrics(style);
+    size_t order[maxFaces];
+
+    styleOrder(style, order);
+
+    return faces_[order[0]]->metrics(style);
 }
 
 f32 cx::FontChain::lineAdvance(stl::StringView text, TextStyle style) const noexcept {
@@ -208,6 +255,10 @@ f32 cx::FontChain::lineAdvance(stl::StringView text, TextStyle style) const noex
     if (length == 0) {
         return 0.0f;
     }
+
+    size_t order[maxFaces];
+
+    styleOrder(style, order);
 
     f32 pen = 0.0f;
     size_t offset = 0;
@@ -276,14 +327,14 @@ f32 cx::FontChain::lineAdvance(stl::StringView text, TextStyle style) const noex
         }
 
         for (size_t i = 0; face == nullptr && i < count_; ++i) {
-            if (faces_[i]->covers(codepoint)) {
-                face = faces_[i];
+            if (faces_[order[i]]->covers(codepoint)) {
+                face = faces_[order[i]];
                 break;
             }
         }
 
         if (face == nullptr) {
-            face = faces_[0];
+            face = faces_[order[0]];
         }
 
         const bool emojiCluster = prefersColorFace(text, offset, end);
@@ -319,7 +370,11 @@ cx::ShapedText cx::FontChain::shape(stl::StringView text, TextStyle style, Glyph
         return shaped;
     }
 
-    const TextMetrics base = faces_[0]->metrics(style);
+    size_t order[maxFaces];
+
+    styleOrder(style, order);
+
+    const TextMetrics base = faces_[order[0]]->metrics(style);
 
     shaped.ascent = base.ascent;
     shaped.descent = base.descent;
@@ -363,27 +418,28 @@ cx::ShapedText cx::FontChain::shape(stl::StringView text, TextStyle style, Glyph
         }
 
         for (size_t i = 0; face == nullptr && i < count_; ++i) {
-            if (faces_[i]->covers(codepoint)) {
-                face = faces_[i];
+            if (faces_[order[i]]->covers(codepoint)) {
+                face = faces_[order[i]];
                 break;
             }
         }
 
-        // No face claims the code point: the primary face draws its .notdef,
-        // exactly like a single-face backend would.
+        // No face claims the code point: the style's primary face draws its
+        // .notdef, exactly like a single-face backend would.
         if (face == nullptr) {
-            face = faces_[0];
+            face = faces_[order[0]];
         }
 
         if (runCount != 0 && runs[runCount - 1].face == face) {
             runs[runCount - 1].end = end;
         } else {
             if (runCount == maxGroups) {
-                // Too fragmented to track: degrade to the primary face rather
-                // than miscomposing. Such a run is pathological, not UI text.
-                lastFace_ = faces_[0];
+                // Too fragmented to track: degrade to the style's primary face
+                // rather than miscomposing. Such a run is pathological, not UI
+                // text.
+                lastFace_ = faces_[order[0]];
 
-                return faces_[0]->shape(text, style, glyphs, capacity);
+                return faces_[order[0]]->shape(text, style, glyphs, capacity);
             }
 
             Run& run = runs[runCount];
@@ -402,7 +458,7 @@ cx::ShapedText cx::FontChain::shape(stl::StringView text, TextStyle style, Glyph
     // group dispatch, and the backend's own ShapedText (including colorGlyphs)
     // is returned unchanged.
     if (runCount <= 1) {
-        const TextBackend* face = runCount == 0 ? faces_[0] : runs[0].face;
+        const TextBackend* face = runCount == 0 ? faces_[order[0]] : runs[0].face;
 
         lastFace_ = face;
 

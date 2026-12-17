@@ -10,11 +10,24 @@ namespace stl {
 }
 
 namespace cx {
-    // A typed text style. M0 has no CSS-like string maps, no font files and no
-    // locale: the style carries only the nominal em size. The deterministic stub
-    // ignores it on purpose, so its output is identical on every host.
+    // Which face family a style asks for. A chain prefers a face registered
+    // for that family and falls back to any covering face for the code points
+    // the family does not have (a math font rarely carries the whole UI set).
+    enum class FontFamily : u8 {
+        Default = 0,
+        Mono = 1,
+        Math = 2,
+    };
+
+    // A typed text style. The size is the nominal em; the weight, slant and
+    // family are preferences a face chain resolves against the faces it has.
+    // A single-face backend may ignore them, exactly as it may ignore size; the
+    // deterministic stub ignores all of them on purpose.
     struct TextStyle {
         f32 size;
+        f32 weight = 400.0f;
+        bool italic = false;
+        FontFamily family = FontFamily::Default;
     };
 
     constexpr TextStyle defaultTextStyle() noexcept {
