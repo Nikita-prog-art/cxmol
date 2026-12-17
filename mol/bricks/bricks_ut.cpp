@@ -263,6 +263,26 @@ namespace {
     };
 }
 
+
+namespace {
+    // A scroll whose content extent is set by the test, to drive the sticky
+    // bottom pin through growth without a real child layout.
+    class StickyProbe final: public cx::Scroll {
+    public:
+        void setExtent(cx::f32 height) noexcept {
+            height_ = height;
+        }
+
+    protected:
+        void arrangeChildren(cx::Rect content) override {
+            setContentSize(cx::Size{content.w, height_});
+        }
+
+    private:
+        cx::f32 height_ = 0.0f;
+    };
+}
+
 STD_TEST_SUITE(BricksPage) {
     STD_TEST(PadsGapsAndGivesTheLeftoverHeightToTheGrowingList) {
         Bench bench;
@@ -781,6 +801,65 @@ STD_TEST_SUITE(BricksScroll) {
         STD_INSIST(!small->scrollable());
         tight.paint();
         STD_INSIST(!hasText(tight.dump(), u8"round "));
+    }
+
+    STD_TEST(StickyBottomFollowsGrowthUntilReaderScrollsUp) {
+        Bench bench;
+        auto* scroll = bench.root.make<StickyProbe>();
+
+        scroll->setExtent(500.0f);
+        scroll->setStickToBottom(true);
+        bench.attach(scroll);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->stickToBottom());
+        STD_INSIST(scroll->scrollOffset().y == 400.0f);
+
+        // Streaming growth keeps the reader at the bottom.
+        scroll->setExtent(600.0f);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->scrollOffset().y == 500.0f);
+
+        // Scrolling up disarms the pin; later growth must not yank the reader.
+        scroll->scrollBy(0.0f, -150.0f);
+        STD_INSIST(scroll->scrollOffset().y == 350.0f);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->scrollOffset().y == 350.0f);
+        scroll->setExtent(700.0f);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->scrollOffset().y == 350.0f);
+        STD_INSIST(!scroll->stickToBottom());
+
+        // Scrolling back to the bottom re-arms it.
+        scroll->scrollBy(0.0f, 1000.0f);
+        STD_INSIST(scroll->scrollOffset().y == 600.0f);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->stickToBottom());
+        scroll->setExtent(800.0f);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->scrollOffset().y == 700.0f);
+
+        // An explicit scrollToBottom snaps on the next arrange even while the
+        // content still has its old extent at call time.
+        scroll->scrollBy(0.0f, -300.0f);
+        STD_INSIST(scroll->scrollOffset().y == 400.0f);
+        scroll->scrollToBottom();
+        STD_INSIST(scroll->scrollOffset().y == 700.0f);
+        scroll->setExtent(900.0f);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->scrollOffset().y == 800.0f);
+
+        // Sticky is opt-in: a plain scroll stays where the reader left it.
+        Bench plain;
+        auto* other = plain.root.make<StickyProbe>();
+
+        other->setExtent(500.0f);
+        plain.attach(other);
+        plain.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(other->scrollOffset().y == 0.0f);
+        other->setExtent(700.0f);
+        plain.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(other->scrollOffset().y == 0.0f);
+        STD_INSIST(!other->stickToBottom());
     }
 }
 

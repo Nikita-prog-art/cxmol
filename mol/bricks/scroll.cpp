@@ -23,12 +23,79 @@ namespace cx {
         return clampSize(inner, constraints);
     }
 
+    void Scroll::arrangeChildren(Rect content) {
+        View::arrangeContent(content);
+    }
+
+    void Scroll::setStickToBottom(bool stick) noexcept {
+        stickyEnabled_ = stick;
+        stickToBottom_ = stick;
+        if (stick) {
+            snapPending_ = true;
+        }
+    }
+
+    bool Scroll::stickToBottom() const noexcept {
+        return stickToBottom_;
+    }
+
+    void Scroll::scrollToBottom() {
+        stickyEnabled_ = true;
+        stickToBottom_ = true;
+        snapPending_ = true;
+
+        const Point limit = maxScroll();
+
+        if (scrollOffset().y < limit.y) {
+            scrollBy(0.0f, limit.y - scrollOffset().y);
+        }
+    }
+
     void Scroll::arrangeContent(Rect content) {
+        // The previous bottom must be read before arranging children changes the
+        // content size: comparing against the new extent would read every
+        // streaming update as "the reader scrolled away".
+        const Point previousLimit = maxScroll();
+
+        arrangeChildren(content);
+
         if (ContentHeight() > 0.0f) {
             setContentSize(Size{content.w, ContentHeight()});
         }
 
-        View::arrangeContent(content);
+        if (!stickyEnabled_) {
+            return;
+        }
+
+        const Point limit = maxScroll();
+
+        if (snapPending_) {
+            snapPending_ = false;
+            stickToBottom_ = true;
+
+            if (scrollOffset().y < limit.y) {
+                scrollBy(0.0f, limit.y - scrollOffset().y);
+            }
+
+            return;
+        }
+
+        const bool atBottom = limit.y - scrollOffset().y < 2.0f;
+
+        if (stickToBottom_) {
+            if (previousLimit.y - scrollOffset().y > 12.0f) {
+                stickToBottom_ = false;
+            } else if (atBottom) {
+                stickToBottom_ = true;
+            }
+        } else if (atBottom) {
+            // The reader scrolled back to the bottom: re-arm the pin.
+            stickToBottom_ = true;
+        }
+
+        if (stickToBottom_ && scrollOffset().y < limit.y) {
+            scrollBy(0.0f, limit.y - scrollOffset().y);
+        }
     }
 
     namespace {

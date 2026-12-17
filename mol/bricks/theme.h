@@ -34,6 +34,10 @@ namespace cx {
         Color muted = rgb(128, 136, 152);
         Color accent = rgb(64, 110, 210);
         Color focusRing = rgb(120, 170, 255);
+        // Links in read-only content (Markdown/rich text).
+        Color link = rgb(120, 170, 255);
+        // Hairline rules and quote bars.
+        Color divider = rgba(255, 255, 255, 24);
 
         // Translucent highlight behind a selected String range. Alpha is part of
         // the token: the rasterizer and the GL renderer blend it, so the text

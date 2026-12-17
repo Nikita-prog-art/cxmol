@@ -9,6 +9,7 @@
 #include <mol/bricks/flex_box.h>
 #include <mol/bricks/label.h>
 #include <mol/bricks/list.h>
+#include <mol/bricks/markdown.h>
 #include <mol/bricks/page.h>
 #include <mol/bricks/paragraph.h>
 #include <mol/bricks/row.h>

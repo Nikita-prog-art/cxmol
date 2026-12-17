@@ -58,7 +58,8 @@ everything else may depend on them, they depend on nothing in-tree.
 | `mol/action`, `mol/frame` | side effects and the frame queue | `Action`, `Frame::schedule(deadline)`, `request_frame()`, frame/action counters |
 | `mol/paint` | frozen vocabulary and the display list | `Size/Point/Rect/Color`, `Canvas`, `DrawList` (`rect`, `round`, `clip`, `text`, `image`, `toText()`), `Damage` |
 | `mol/raster` | CPU RGBA8 rasterizer | `rasterize(DrawList, Canvas, Damage?, TextBackend*)`; AA rects/rounds, clip, text via backend, opaque-rect fast paths |
-| `mol/text` | the text contract | `TextBackend` (`match`/`shape`/`rasterize`/`metrics`), deterministic `stub`, UAX#14 `breakLines`, UAX#9 `bidiClass`/`bidiParagraphLevel`/`bidiLevels`/`lineVisualOrder`/`reorderLine`/`mirroredCodepoint`/`bidiGlyphs`, `TextAlign`/`textAlignOffset`, `textDirection`, `nextClusterBoundary`/`prevClusterBoundary` |
+| `mol/text` | the text contract | `TextBackend` (`match`/`shape`/`rasterize`/`metrics`), deterministic `stub`, UAX#14 `breakLines`, UAX#9 `bidiClass`/`bidiParagraphLevel`/`bidiLevels`/`lineVisualOrder`/`reorderLine`/`mirroredCodepoint`/`bidiGlyphs`, `TextAlign`/`textAlignOffset`, `textDirection`, `nextClusterBoundary`/`prevClusterBoundary`, `FontChain`/`FaceStyle` |
+| `mol/text/tex` | TeX math typesetter | `tex::layout(formula, baseSize, display)`: recursive-descent parser + layout to text/rule prims; fractions, roots, scripts, Greek/operators, sums/integrals with limits, matrices, aligned; unsupported input returns `ok=false` |
 | `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend | `SdlTtfBackend`, `GlyphAtlas` keyed by (font, size, dpi), committed DejaVuSans |
 | `mol/text/pango` | native Linux shaping | `PangoTextBackend`: itemize + item `analysis.level` + mol/text L2 (`lineVisualOrder`), FreeType A8 ink, bounded LRU shape/metrics cache, fixed-capacity A8 glyph raster cache (256 entries, 256 KiB arena, strict LRU) |
 | `mol/text/dwrite` | Windows shaping | `DirectWriteTextBackend`: `IDWriteTextAnalyzer`, grayscale-AA A8 masks, in-memory font file |
@@ -68,7 +69,7 @@ everything else may depend on them, they depend on nothing in-tree.
 | `mol/gl` | GPU renderer | self-contained loader (`gl::Api`), `GlSurface` seam, one-shader SDF + R8 text atlas, batches, scissor damage, `setContentScale` |
 | `mol/layout` | flexbox subset | `FlexStyle`/`FlexItem`, `flexMeasure`/`flexArrange`, `MeasureCache` keyed by (width, version) |
 | `mol/view` | the tree | `View` (children, bounds, `measure`/`arrange`/`paintTree`, `bind`, `invalidate`, focus/scroll/clip), `ViewRoot` (`handle`, `make<T>`, `frameNeeded`, `paint`, `takeDamage`, `drawnNodes`/`skippedNodes`, `focused`/`hovered`/`cursor`, `dumpViewTree`), a11y virtuals |
-| `mol/bricks` | components | page, row/flex box, button, string, label, scroll, virtualized list, `theme` (typed light/dark tokens), `viewKind`/`dumpProps` |
+| `mol/bricks` | components | page, row/flex box, button, string, label, paragraph, text area, markdown (`MarkdownView` + `markdown::parse`/`layout`), scroll (sticky-bottom opt-in), virtualized list, `theme` (typed light/dark tokens incl. `link`/`divider`), `viewKind`/`dumpProps` |
 | `mol/prop` | property macros | `CX_PROP`, `CX_PROP_TEXT`, `CX_PROP_MEM`, `CX_PROP_ACTION` |
 | `mol/a11y` | accessibility mirror | `A11yRole`, `dumpA11yTree`, `buildA11ySnapshot`, `diffA11ySnapshots`, `buildAtspiCache`/`diffAtspiCaches`, `AtspiProvider` |
 | `tools/molc` | tree compiler | `.view.tree` → `.build/gen/<Class>.view.h` + `loc.h`/`loc.json`; `selftest.sh` proves determinism and compile-failure gates |
@@ -318,6 +319,24 @@ Rules that hold across backends:
   its own card, but the caret is not part of the ring: a focused flat field
   still paints the caret (and `caretRect()` insets by the ring only when the
   ring is drawn), so a long input always shows where typing goes.
+
+- `MarkdownView` (`mol/bricks/markdown.h`) parses Markdown once into flat
+  `markdown::Document` arrays (blocks, spans, list items, TeX boxes; the
+  document owns a copy of the source) and lays it out for a width into
+  `markdown::Prim`s using only `bricksTheme()` tokens (`text`, `muted`, `link`,
+  `divider`, `surface`, with `blend()` for code/quote tones). Inline and
+  display TeX go through `cx::tex::layout` (`mol/text/tex.h`); a formula outside
+  the supported subset keeps its source as visible paragraph text. Paint
+  translates prims by `bounds()`, so it scrolls correctly inside a `Scroll`.
+  Links are styled and underlined but not clickable (no URL hit-testing yet).
+- `Scroll` has an opt-in sticky bottom (`setStickToBottom`/`scrollToBottom`):
+  `arrangeContent` snapshots the previous maximum scroll before calling the
+  virtual `arrangeChildren` hook, follows content growth while pinned, disarms
+  when the offset was more than 12 px above the previous bottom, and re-arms
+  once the offset is within 2 px of the bottom. `setStickToBottom(true)` and
+  `scrollToBottom()` request a snap on the next arrange, so a caller can switch
+  content before its new extent is measured. With the option off the scroll is
+  unchanged.
 
 ## 9. Renderers and damage
 
