@@ -803,6 +803,37 @@ STD_TEST_SUITE(BricksScroll) {
         STD_INSIST(!hasText(tight.dump(), u8"round "));
     }
 
+    STD_TEST(ContentSizeChangeDamagesTheViewport) {
+        Bench bench;
+        auto* scroll = bench.root.make<StickyProbe>();
+
+        scroll->setExtent(50.0f);
+        bench.attach(scroll);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        bench.paint();
+
+        cx::Damage consumed;
+
+        bench.root.takeDamage(consumed);
+        STD_INSIST(bench.root.damage().empty());
+
+        // The offset stays at zero while the extent changes: the viewport
+        // still has to be damaged, or partial presents keep stale pixels.
+        scroll->setExtent(150.0f);
+        bench.layout(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
+        STD_INSIST(scroll->scrollOffset().y == 0.0f);
+
+        const cx::Damage damage = bench.root.damage();
+
+        STD_INSIST(!damage.empty());
+        const cx::Rect bounds = damage.bounds();
+
+        STD_INSIST(bounds.x == 0.0f);
+        STD_INSIST(bounds.y == 0.0f);
+        STD_INSIST(bounds.w == 100.0f);
+        STD_INSIST(bounds.h == 100.0f);
+    }
+
     STD_TEST(StickyBottomFollowsGrowthUntilReaderScrollsUp) {
         Bench bench;
         auto* scroll = bench.root.make<StickyProbe>();
