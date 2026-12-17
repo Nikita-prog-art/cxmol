@@ -292,6 +292,66 @@ namespace cx {
         end = wordEnd;
     }
 
+    void selectionLineAt(SelectionRun const* runs, size_t count, Point point, u32& begin, u32& end) noexcept {
+        begin = 0;
+        end = 0;
+
+        if (runs == nullptr || count == 0) {
+            return;
+        }
+
+        f32 bestVertical = unboundedSize;
+        size_t chosen = count;
+
+        for (size_t i = 0; i < count; ++i) {
+            const SelectionRun& run = runs[i];
+            const f32 top = run.baseline - run.ascent;
+            const f32 bottom = run.baseline + run.descent;
+            const f32 vertical = point.y < top
+                                     ? top - point.y
+                                     : (point.y > bottom ? point.y - bottom : 0.0f);
+
+            if (vertical < bestVertical) {
+                bestVertical = vertical;
+                chosen = i;
+            }
+        }
+
+        if (chosen >= count) {
+            return;
+        }
+
+        const f32 baseline = runs[chosen].baseline;
+        u32 cursor = 0;
+        bool any = false;
+        u32 lineBegin = 0;
+        u32 lineEnd = 0;
+
+        for (size_t i = 0; i < count; ++i) {
+            const SelectionRun& run = runs[i];
+            const u32 runBegin = cursor;
+            const u32 runEnd = runBegin + static_cast<u32>(run.text.length());
+
+            if (run.baseline - baseline <= verticaltolerance &&
+                baseline - run.baseline <= verticaltolerance) {
+                if (!any) {
+                    lineBegin = runBegin;
+                    any = true;
+                }
+                if (runEnd > lineEnd) {
+                    lineEnd = runEnd;
+                }
+            }
+
+            cursor = runEnd + (run.breakAfter != SelectionBreak::None ? 1u : 0u);
+        }
+
+        if (any && lineEnd > lineBegin) {
+            begin = lineBegin;
+            end = lineEnd;
+        }
+    }
+
     void selectionPaint(DrawList& out, TextBackend& backend, SelectionRun const* runs, size_t count, u32 begin, u32 end, Point origin, Color color) noexcept {
         if (runs == nullptr || end <= begin) {
             return;

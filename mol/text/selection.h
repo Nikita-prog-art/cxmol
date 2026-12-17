@@ -55,6 +55,11 @@ namespace cx {
     // single clicked punctuation/space cluster.
     void selectionWordAt(TextBackend& backend, SelectionRun const* runs, size_t count, Point point, u32& begin, u32& end) noexcept;
 
+    // The visual line under `point`: every run on the nearest baseline band,
+    // from the first run through the end of the last run's text. The line's
+    // trailing separator is not included.
+    void selectionLineAt(SelectionRun const* runs, size_t count, Point point, u32& begin, u32& end) noexcept;
+
     // Paints the translucent highlight behind the glyphs; `origin` is the
     // content top-left in the caller's paint coordinates.
     void selectionPaint(DrawList& out, TextBackend& backend, SelectionRun const* runs, size_t count, u32 begin, u32 end, Point origin, Color color) noexcept;

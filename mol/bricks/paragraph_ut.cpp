@@ -183,4 +183,26 @@ STD_TEST_SUITE(Paragraph) {
         STD_INSIST(start == 16u && end == 17u);
         dropParagraph();
     }
+
+    STD_TEST(LineRangeAtSelectsTheVisualLine) {
+        makeParagraph();
+        gParagraph->setText(StringView(u8"one two\nthree four"));
+        arrange(400.0f, 100.0f);
+
+        u32 start = 0;
+        u32 end = 0;
+
+        gParagraph->lineRangeAt(cx::Point{4.0f, 5.0f}, start, end);
+        STD_INSIST(start == 0u && end == 7u);
+
+        gParagraph->lineRangeAt(cx::Point{4.0f, 20.0f}, start, end);
+        STD_INSIST(start == 8u && end == 18u);
+
+        gParagraph->setSelection(start, end);
+
+        stl::Buffer line;
+        gParagraph->appendSelectedText(line);
+        STD_INSIST(StringView(line) == StringView(u8"three four"));
+        dropParagraph();
+    }
 }
