@@ -3,10 +3,12 @@
 #include <mol/paint/draw_list.h>
 #include <mol/prop/prop.h>
 #include <mol/text/block.h>
+#include <mol/text/selection.h>
 #include <mol/text/text.h>
 #include <mol/view/view.h>
 
 #include <std/lib/buffer.h>
+#include <std/lib/vector.h>
 #include <std/sys/types.h>
 
 namespace cx {
@@ -32,6 +34,9 @@ namespace cx {
 
         void propChanged() {
             layoutValid_ = false;
+            hasSelection_ = false;
+            selectionStart_ = 0;
+            selectionEnd_ = 0;
             invalidate();
         }
 
@@ -49,11 +54,26 @@ namespace cx {
         // a chat window and its tests size a dynamic message this way.
         f32 heightAt(f32 width) const;
 
+        // ---- read-only text selection --------------------------------------
+        //
+        // Offsets are bytes in the flattened selectable text: the source text
+        // with a space where a soft wrap was inserted and a newline where an
+        // explicit line break was. They are editing-cluster boundaries.
+        u32 selectableLength() const;
+        u32 textOffsetAt(Point windowPoint) const;
+        bool hasSelection() const noexcept;
+        u32 selectionStart() const noexcept;
+        u32 selectionEnd() const noexcept;
+        void setSelection(u32 start, u32 end);
+        void clearSelection();
+        void appendSelectedText(stl::Buffer& out) const;
+
     protected:
         Size measureContent(Constraints constraints) const override;
 
     private:
         void ensureLayout(f32 wrapWidth) const;
+        f32 arrangedWidth() const;
 
         mutable BlockLayout layout_{};
         // Storage for the BlockLine array; grows only when the line count grows.
@@ -61,5 +81,9 @@ namespace cx {
         mutable f32 laidWidth_ = -1.0f;
         mutable u32 laidLength_ = 0;
         mutable bool layoutValid_ = false;
+        mutable stl::Vector<SelectionRun> runs_{};
+        mutable u32 selectionStart_ = 0;
+        mutable u32 selectionEnd_ = 0;
+        mutable bool hasSelection_ = false;
     };
 }

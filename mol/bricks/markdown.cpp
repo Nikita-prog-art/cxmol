@@ -545,6 +545,7 @@ void addDisplayMathBlock(Document &doc, stl::StringView raw,
   box.descent = result.descent;
   box.first = static_cast<u32>(doc.texPrims.length());
   box.count = static_cast<u32>(result.prims.length());
+  box.source = raw;
 
   for (size_t i = 0; i < result.prims.length(); ++i) {
     doc.texPrims.pushBack(result.prims[i]);
@@ -1120,12 +1121,18 @@ struct LineInfo {
   f32 top = 0.0f;
   f32 ascent = 0.0f;
   f32 descent = 0.0f;
+  // A wrap at a word boundary skips a space; a forced split of a long word
+  // does not, so copying must not insert one.
+  bool spaceBreak = false;
 };
 
 InlineResult layoutInline(LayoutState &state, u32 spanFirst, u32 spanCount,
                           f32 originX, f32 originY, f32 width, f32 baseSize,
                           bool baseBold, bool baseItalic,
-                          cx::Color baseColor) {
+                          cx::Color baseColor,
+                          stl::StringView prefixText = stl::StringView{},
+                          f32 prefixX = 0.0f,
+                          cx::TextStyle prefixStyle = cx::TextStyle{}) {
   InlineResult result;
   Document const &doc = state.doc;
   cx::TextBackend &backend = cx::bricksTextBackend();
@@ -1277,7 +1284,7 @@ InlineResult layoutInline(LayoutState &state, u32 spanFirst, u32 spanCount,
   u32 pendingSpacePiece = none;
   u32 lineFirst = 0;
 
-  const auto flushLine = [&]() {
+  const auto flushLine = [&](bool spaceBreak) {
     if (lineItems.length() > lineFirst) {
       LineInfo info;
 
@@ -1286,6 +1293,7 @@ InlineResult layoutInline(LayoutState &state, u32 spanFirst, u32 spanCount,
       info.top = lineTop;
       info.ascent = lineAscent;
       info.descent = lineDescent;
+      info.spaceBreak = spaceBreak;
       lines.pushBack(info);
       if (!result.hasLine) {
         result.hasLine = true;
@@ -1317,7 +1325,7 @@ InlineResult layoutInline(LayoutState &state, u32 spanFirst, u32 spanCount,
     }
 
     if (hasContent && cursor + pendingSpaceW + piece.width > limitX) {
-      flushLine();
+      flushLine(pendingSpaceW > 0.0f);
     }
 
     if (hasContent && pendingSpaceW > 0.0f && pendingSpacePiece != none) {
@@ -1345,7 +1353,7 @@ InlineResult layoutInline(LayoutState &state, u32 spanFirst, u32 spanCount,
       lineDescent = piece.descent;
     }
   }
-  flushLine();
+  flushLine(false);
 
   // Emit: inline-code backgrounds first (one pill per code span slice), then
   // the glyphs, link underlines and math primitives.
@@ -1419,6 +1427,59 @@ InlineResult layoutInline(LayoutState &state, u32 spanFirst, u32 spanCount,
     }
   }
 
+  // Selectable runs: one per visible item, including the spaces between words
+  // and the math boxes as their raw source. Soft wraps become a space in the
+  // flattened text; the caller terminates the block with a newline.
+  for (size_t li = 0; li < lines.length(); ++li) {
+    const LineInfo &line = lines[li];
+    const f32 baseline = originY + line.top + line.ascent;
+    const size_t lineRunStart = state.out.selectRuns.length();
+
+    if (li == 0 && !prefixText.empty()) {
+      SelectionRun prefix;
+
+      prefix.text = prefixText;
+      prefix.x = prefixX;
+      prefix.baseline = baseline;
+      prefix.width = backend.measure(prefixText, prefixStyle);
+      prefix.ascent = line.ascent;
+      prefix.descent = line.descent;
+      prefix.style = prefixStyle;
+      prefix.breakAfter = SelectionBreak::Space;
+      state.out.selectRuns.pushBack(prefix);
+    }
+
+    for (u32 k = 0; k < line.count; ++k) {
+      const LineItem &item = lineItems[line.first + k];
+      const Piece &piece = pieces[item.piece];
+      SelectionRun run;
+
+      run.x = item.x;
+      run.baseline = baseline;
+      run.ascent = line.ascent;
+      run.descent = line.descent;
+
+      if (piece.kind == PieceKind::Math) {
+        const Span &span = doc.spans[spanFirst + piece.spanId];
+
+        run.text = span.text;
+        run.width = piece.width;
+        run.atomic = true;
+      } else {
+        run.text = piece.text;
+        run.width = piece.width;
+        run.style = piece.style;
+      }
+
+      state.out.selectRuns.pushBack(run);
+    }
+
+    if (li + 1 < lines.length() && lines[li].spaceBreak &&
+        state.out.selectRuns.length() > lineRunStart) {
+      state.out.selectRuns.mutBack().breakAfter = SelectionBreak::Space;
+    }
+  }
+
   if (lines.length() > 0) {
     result.height = lineTop - lineGap;
   }
@@ -1443,6 +1504,7 @@ f32 layoutCode(LayoutState &state, Block const &block, f32 y, f32 width) {
   struct LineRange {
     size_t start = 0;
     size_t end = 0;
+    bool wrapped = false;
   };
 
   stl::Vector<LineRange> ranges{};
@@ -1477,7 +1539,7 @@ f32 layoutCode(LayoutState &state, Block const &block, f32 y, f32 width) {
           stl::StringView(text.data() + p, clusterEnd - p), style);
 
       if (acc > 0.0f && acc + cw > innerW) {
-        ranges.pushBack(LineRange{lineStart, p});
+        ranges.pushBack(LineRange{lineStart, p, true});
         lineStart = p;
         acc = 0.0f;
       }
@@ -1486,7 +1548,7 @@ f32 layoutCode(LayoutState &state, Block const &block, f32 y, f32 width) {
       p = clusterEnd;
     }
 
-    ranges.pushBack(LineRange{lineStart, e});
+    ranges.pushBack(LineRange{lineStart, e, false});
 
     if (e >= len) {
       break;
@@ -1508,13 +1570,30 @@ f32 layoutCode(LayoutState &state, Block const &block, f32 y, f32 width) {
 
   for (size_t i = 0; i < ranges.length(); ++i) {
     const LineRange &range = ranges[i];
+    const stl::StringView lineText =
+        range.end > range.start
+            ? stl::StringView(text.data() + range.start, range.end - range.start)
+            : stl::StringView{};
+    const f32 baseline = baseline0 + static_cast<f32>(i) * lineHeight;
 
     if (range.end > range.start) {
-      emitText(state.out, padX, baseline0 + static_cast<f32>(i) * lineHeight,
-               stl::StringView(text.data() + range.start,
-                               range.end - range.start),
-               style, state.colors.codeText);
+      emitText(state.out, padX, baseline, lineText, style,
+               state.colors.codeText);
     }
+
+    SelectionRun run;
+
+    run.text = lineText;
+    run.x = padX;
+    run.baseline = baseline;
+    run.width = lineText.empty() ? 0.0f : backend.measure(lineText, style);
+    run.ascent = metrics.ascent;
+    run.descent = metrics.descent;
+    run.style = style;
+    if (i + 1 < ranges.length() && !ranges[i].wrapped) {
+      run.breakAfter = SelectionBreak::Newline;
+    }
+    state.out.selectRuns.pushBack(run);
   }
 
   return bgH;
@@ -1549,6 +1628,7 @@ void emitTexBlock(LayoutState &state, Block const &block, f32 y, f32 width) {
 void layout(Document const &doc, f32 width, Colors const &colors,
             Layout &out) noexcept {
   out.prims.clear();
+  out.selectRuns.clear();
   out.height = 0.0f;
   if (width < 1.0f) {
     width = 1.0f;
@@ -1559,6 +1639,7 @@ void layout(Document const &doc, f32 width, Colors const &colors,
 
   for (size_t bi = 0; bi < doc.blocks.length(); ++bi) {
     const Block &block = doc.blocks[bi];
+    const size_t blockRuns = out.selectRuns.length();
 
     switch (block.kind) {
     case BlockKind::Paragraph: {
@@ -1606,21 +1687,25 @@ void layout(Document const &doc, f32 width, Colors const &colors,
           avail = 20.0f;
         }
 
-        const InlineResult r = layoutInline(state, item.spanFirst,
-                                            item.spanCount, textX, y, avail,
-                                            16.0f, false, false, colors.text);
         const cx::TextStyle markerStyle =
             makeStyle(16.0f, false, false, false);
         const cx::TextMetrics metrics =
             cx::bricksTextBackend().metrics(markerStyle);
+        const stl::StringView markerText =
+            item.number == 0 ? stl::StringView(u8"•") : item.marker;
+        const f32 markerX = item.number == 0 ? indent + 4.0f : indent;
+        const size_t itemRunStart = state.out.selectRuns.length();
+        const InlineResult r = layoutInline(state, item.spanFirst,
+                                            item.spanCount, textX, y, avail,
+                                            16.0f, false, false, colors.text,
+                                            markerText, markerX, markerStyle);
         const f32 baseline = y + (r.hasLine ? r.firstAscent : metrics.ascent);
 
-        if (item.number == 0) {
-          emitText(out, indent + 4.0f, baseline, stl::StringView(u8"•"),
-                   markerStyle, colors.text);
-        } else {
-          emitText(out, indent, baseline, item.marker, markerStyle,
-                   colors.text);
+        emitText(out, markerX, baseline, markerText, markerStyle,
+                 colors.text);
+
+        if (state.out.selectRuns.length() > itemRunStart) {
+          state.out.selectRuns.mutBack().breakAfter = SelectionBreak::Newline;
         }
 
         y += r.height + 4.0f;
@@ -1643,6 +1728,25 @@ void layout(Document const &doc, f32 width, Colors const &colors,
       emitTexBlock(state, block, y, width);
       const TexBox &box = doc.texBoxes[block.math];
 
+      if (!box.source.empty()) {
+        SelectionRun run;
+        f32 tx = (width - box.width) * 0.5f;
+
+        if (tx < 0.0f) {
+          tx = 0.0f;
+        }
+
+        run.text = box.source;
+        run.x = tx;
+        run.baseline = y + 4.0f + box.ascent;
+        run.width = box.width;
+        run.ascent = box.ascent;
+        run.descent = box.descent;
+        run.style = makeStyle(18.0f, false, false, false);
+        run.atomic = true;
+        out.selectRuns.pushBack(run);
+      }
+
       y += box.ascent + box.descent + 12.0f;
       break;
     }
@@ -1653,6 +1757,16 @@ void layout(Document const &doc, f32 width, Colors const &colors,
       break;
     }
     }
+
+    if (out.selectRuns.length() > blockRuns) {
+      out.selectRuns.mutBack().breakAfter = SelectionBreak::Newline;
+    }
+  }
+
+  // The last block has no following block to separate from: copying a full
+  // document must not append a phantom trailing newline.
+  if (out.selectRuns.length() > 0) {
+    out.selectRuns.mutBack().breakAfter = SelectionBreak::None;
   }
 
   out.height = y;
@@ -1704,6 +1818,9 @@ void MarkdownView::propChanged() {
     markdown::parse(Text(), doc_);
     dirty_ = true;
     laidWidth_ = -1.0f;
+    hasSelection_ = false;
+    selectionStart_ = 0;
+    selectionEnd_ = 0;
     invalidate();
 }
 
@@ -1712,9 +1829,91 @@ void MarkdownView::ensureLayout(f32 width) const {
         return;
     }
 
+    if (laidWidth_ >= 0.0f && laidWidth_ != width) {
+        hasSelection_ = false;
+        selectionStart_ = 0;
+        selectionEnd_ = 0;
+    }
+
     markdown::layout(doc_, width, markdown::colorsFromTheme(bricksTheme()), layout_);
     laidWidth_ = width;
     dirty_ = false;
+}
+
+f32 MarkdownView::arrangedWidth() const {
+    const f32 width = bounds().w - 2.0f * padding();
+
+    return width > 1.0f ? width : laidWidth_;
+}
+
+u32 MarkdownView::selectableLength() const {
+    ensureLayout(arrangedWidth());
+
+    return selectionTextLength(layout_.selectRuns.data(), layout_.selectRuns.length());
+}
+
+u32 MarkdownView::textOffsetAt(Point windowPoint) const {
+    ensureLayout(arrangedWidth());
+
+    const Rect box = windowBounds();
+    const Point local{windowPoint.x - (box.x + padding()), windowPoint.y - (box.y + padding())};
+
+    return selectionHit(bricksTextBackend(), layout_.selectRuns.data(), layout_.selectRuns.length(), local);
+}
+
+bool MarkdownView::hasSelection() const noexcept { return hasSelection_; }
+
+u32 MarkdownView::selectionStart() const noexcept { return selectionStart_; }
+
+u32 MarkdownView::selectionEnd() const noexcept { return selectionEnd_; }
+
+void MarkdownView::setSelection(u32 start, u32 end) {
+    ensureLayout(arrangedWidth());
+
+    const u32 length = selectionTextLength(layout_.selectRuns.data(), layout_.selectRuns.length());
+
+    if (start > length) {
+        start = length;
+    }
+    if (end > length) {
+        end = length;
+    }
+    if (start > end) {
+        const u32 swap = start;
+        start = end;
+        end = swap;
+    }
+
+    const bool selected = start != end;
+
+    if (selected == hasSelection_ && selectionStart_ == start && selectionEnd_ == end) {
+        return;
+    }
+
+    hasSelection_ = selected;
+    selectionStart_ = start;
+    selectionEnd_ = end;
+    invalidate();
+}
+
+void MarkdownView::clearSelection() {
+    if (!hasSelection_ && selectionStart_ == 0 && selectionEnd_ == 0) {
+        return;
+    }
+
+    hasSelection_ = false;
+    selectionStart_ = 0;
+    selectionEnd_ = 0;
+    invalidate();
+}
+
+void MarkdownView::appendSelectedText(stl::Buffer& out) const {
+    if (!hasSelection_) {
+        return;
+    }
+
+    ensureLayout(arrangedWidth());
+    selectionAppend(layout_.selectRuns.data(), layout_.selectRuns.length(), selectionStart_, selectionEnd_, out);
 }
 
 Size MarkdownView::measureContent(Constraints constraints) const {
@@ -1738,19 +1937,28 @@ void MarkdownView::paint(DrawList& out) const {
 
     ensureLayout(box.w);
 
+    // Backgrounds first, then the selection tint, then the glyphs: a code
+    // block's rounded background must not cover the highlight of a selection
+    // inside it.
     for (size_t i = 0; i < layout_.prims.length(); ++i) {
         const markdown::Prim& prim = layout_.prims[i];
 
-        switch (prim.kind) {
-        case markdown::Prim::Kind::Text:
-            out.text(Point{box.x + prim.x, box.y + prim.y}, prim.text, prim.color, prim.style);
-            break;
-        case markdown::Prim::Kind::Rect:
+        if (prim.kind == markdown::Prim::Kind::Rect) {
             out.rect(Rect{box.x + prim.x, box.y + prim.y, prim.w, prim.h}, prim.color);
-            break;
-        case markdown::Prim::Kind::Round:
+        } else if (prim.kind == markdown::Prim::Kind::Round) {
             out.round(Rect{box.x + prim.x, box.y + prim.y, prim.w, prim.h}, prim.radius, prim.color);
-            break;
+        }
+    }
+
+    if (hasSelection_) {
+        selectionPaint(out, bricksTextBackend(), layout_.selectRuns.data(), layout_.selectRuns.length(), selectionStart_, selectionEnd_, Point{box.x, box.y}, bricksTheme().selection);
+    }
+
+    for (size_t i = 0; i < layout_.prims.length(); ++i) {
+        const markdown::Prim& prim = layout_.prims[i];
+
+        if (prim.kind == markdown::Prim::Kind::Text) {
+            out.text(Point{box.x + prim.x, box.y + prim.y}, prim.text, prim.color, prim.style);
         }
     }
 }

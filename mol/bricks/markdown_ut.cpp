@@ -379,4 +379,58 @@ STD_TEST_SUITE(ChatMarkdown) {
     STD_INSIST(stl::StringView(dump).search(u8"text=\"# Title") != nullptr);
     STD_INSIST(stl::StringView(view->viewKind()) == stl::StringView("markdown"));
   }
+
+  STD_TEST(SelectsVisibleTextWithRawTexFormulas) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::MarkdownView* view = new cx::MarkdownView();
+    view->setText(StringView(u8"# Title\n\n**bold** and `code`\n\n"
+                             u8"Inline $E=mc^2$ formula.\n\n"
+                             u8"$$\\frac{1}{2}$$\n\n"
+                             u8"```\nline one\nline two\n```"));
+    view->arrange(cx::Rect{10.0f, 20.0f, 400.0f, 400.0f});
+
+    const u32 length = view->selectableLength();
+    const StringView expected = StringView(
+        u8"Title\nbold and code\nInline $E=mc^2$ formula.\n"
+        u8"$$\\frac{1}{2}$$\nline one\nline two");
+
+    STD_INSIST(length == expected.length());
+    STD_INSIST(view->textOffsetAt(cx::Point{10.0f, 20.0f}) == 0u);
+    STD_INSIST(view->textOffsetAt(cx::Point{400.0f, 400.0f}) == length);
+
+    // A formula is one atomic run: selecting inside it copies the raw source.
+    const u32 formulaAt = static_cast<u32>(StringView(u8"Title\nbold and code\nInline ")
+                                                .length());
+    const u32 formulaLength = static_cast<u32>(StringView(u8"$E=mc^2$").length());
+
+    view->setSelection(formulaAt, formulaAt + formulaLength);
+    STD_INSIST(view->hasSelection());
+
+    stl::Buffer formula;
+    view->appendSelectedText(formula);
+    STD_INSIST(StringView(formula) == StringView(u8"$E=mc^2$"));
+
+    view->setSelection(0u, length);
+
+    stl::Buffer copied;
+    view->appendSelectedText(copied);
+    STD_INSIST(StringView(copied) == expected);
+
+    cx::DrawList list;
+    view->paint(list);
+
+    bool highlight = false;
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (list.commands()[i].kind == cx::DrawCommandKind::Rect) {
+            highlight = true;
+        }
+    }
+    STD_INSIST(highlight);
+
+    view->setSelection(0u, 0u);
+    STD_INSIST(!view->hasSelection());
+
+    delete view;
+  }
 }
