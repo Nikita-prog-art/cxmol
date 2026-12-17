@@ -129,13 +129,13 @@ namespace cx {
         selectionWordAt(bricksTextBackend(), runs_.data(), runs_.length(), local, start, end);
     }
 
-    void Paragraph::lineRangeAt(Point windowPoint, u32& start, u32& end) const {
+    void Paragraph::paragraphRangeAt(Point windowPoint, u32& start, u32& end) const {
         ensureLayout(arrangedWidth());
 
         const Rect box = windowBounds();
         const Point local{windowPoint.x - (box.x + padding()), windowPoint.y - (box.y + padding())};
 
-        selectionLineAt(runs_.data(), runs_.length(), local, start, end);
+        selectionParagraphAt(runs_.data(), runs_.length(), local, start, end);
     }
 
     bool Paragraph::hasSelection() const noexcept { return hasSelection_; }

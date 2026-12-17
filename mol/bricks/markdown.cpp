@@ -1870,13 +1870,13 @@ void MarkdownView::wordRangeAt(Point windowPoint, u32& start, u32& end) const {
     selectionWordAt(bricksTextBackend(), layout_.selectRuns.data(), layout_.selectRuns.length(), local, start, end);
 }
 
-void MarkdownView::lineRangeAt(Point windowPoint, u32& start, u32& end) const {
+void MarkdownView::paragraphRangeAt(Point windowPoint, u32& start, u32& end) const {
     ensureLayout(arrangedWidth());
 
     const Rect box = windowBounds();
     const Point local{windowPoint.x - (box.x + padding()), windowPoint.y - (box.y + padding())};
 
-    selectionLineAt(layout_.selectRuns.data(), layout_.selectRuns.length(), local, start, end);
+    selectionParagraphAt(layout_.selectRuns.data(), layout_.selectRuns.length(), local, start, end);
 }
 
 bool MarkdownView::hasSelection() const noexcept { return hasSelection_; }

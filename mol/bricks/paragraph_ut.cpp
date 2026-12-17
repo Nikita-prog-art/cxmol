@@ -184,25 +184,26 @@ STD_TEST_SUITE(Paragraph) {
         dropParagraph();
     }
 
-    STD_TEST(LineRangeAtSelectsTheVisualLine) {
+    STD_TEST(ParagraphRangeAtSelectsWrappedParagraph) {
         makeParagraph();
-        gParagraph->setText(StringView(u8"one two\nthree four"));
-        arrange(400.0f, 100.0f);
+        gParagraph->setText(StringView(u8"one two three four five six\nseven eight"));
+        arrange(160.0f, 100.0f);
 
         u32 start = 0;
         u32 end = 0;
 
-        gParagraph->lineRangeAt(cx::Point{4.0f, 5.0f}, start, end);
-        STD_INSIST(start == 0u && end == 7u);
+        // The first source paragraph wraps over several visual lines.
+        gParagraph->paragraphRangeAt(cx::Point{4.0f, 5.0f}, start, end);
+        STD_INSIST(start == 0u && end == 27u);
 
-        gParagraph->lineRangeAt(cx::Point{4.0f, 20.0f}, start, end);
-        STD_INSIST(start == 8u && end == 18u);
+        gParagraph->paragraphRangeAt(cx::Point{4.0f, 37.0f}, start, end);
+        STD_INSIST(start == 28u && end == 39u);
 
         gParagraph->setSelection(start, end);
 
-        stl::Buffer line;
-        gParagraph->appendSelectedText(line);
-        STD_INSIST(StringView(line) == StringView(u8"three four"));
+        stl::Buffer paragraph;
+        gParagraph->appendSelectedText(paragraph);
+        STD_INSIST(StringView(paragraph) == StringView(u8"seven eight"));
         dropParagraph();
     }
 }
