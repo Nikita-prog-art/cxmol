@@ -335,8 +335,10 @@ Rules that hold across backends:
   when the offset was more than 12 px above the previous bottom, and re-arms
   once the offset is within 2 px of the bottom. `setStickToBottom(true)` and
   `scrollToBottom()` request a snap on the next arrange, so a caller can switch
-  content before its new extent is measured. With the option off the scroll is
-  unchanged.
+  content before its new extent is measured. `holdScrollOnNextArrange()`
+  suspends the follow for one arrange (a local expansion inside the content
+  stays put while the pin keeps its state), and the offset still clamps when
+  content shrinks. With the option off the scroll is unchanged.
 
 ## 9. Renderers and damage
 

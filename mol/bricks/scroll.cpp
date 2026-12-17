@@ -51,6 +51,10 @@ namespace cx {
         }
     }
 
+    void Scroll::holdScrollOnNextArrange() noexcept {
+        holdNextArrange_ = true;
+    }
+
     void Scroll::arrangeContent(Rect content) {
         // The previous bottom must be read before arranging children changes the
         // content size: comparing against the new extent would read every
@@ -63,7 +67,10 @@ namespace cx {
             setContentSize(Size{content.w, ContentHeight()});
         }
 
-        if (!stickyEnabled_) {
+        const bool hold = holdNextArrange_;
+        holdNextArrange_ = false;
+
+        if (!stickyEnabled_ || hold) {
             return;
         }
 

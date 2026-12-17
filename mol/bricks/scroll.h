@@ -66,6 +66,13 @@ namespace cx {
         bool stickToBottom() const noexcept;
         void scrollToBottom();
 
+        // Keeps the current offset for the next arrange even while the sticky
+        // pin is armed: a local expansion inside the content (a collapsible
+        // block opened by the reader) must not pull the viewport to the new
+        // bottom. The offset is still clamped when content shrinks. The pin
+        // state itself is left alone, so a later arrange re-evaluates it.
+        void holdScrollOnNextArrange() noexcept;
+
     protected:
         Size measureContent(Constraints constraints) const override;
         void arrangeContent(Rect content) override;
@@ -84,5 +91,6 @@ namespace cx {
         bool stickyEnabled_ = false;
         bool stickToBottom_ = false;
         bool snapPending_ = false;
+        bool holdNextArrange_ = false;
     };
 }
