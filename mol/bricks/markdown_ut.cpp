@@ -466,7 +466,7 @@ STD_TEST_SUITE(ChatMarkdown) {
     view->wordRangeAt(mathPoint, start, end);
     STD_INSIST(start == formulaAt && end == formulaAt + formulaLength);
 
-    view->lineRangeAt(boldPoint, start, end);
+    view->paragraphRangeAt(boldPoint, start, end);
     view->setSelection(start, end);
     stl::Buffer line;
     view->appendSelectedText(line);

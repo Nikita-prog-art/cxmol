@@ -292,7 +292,7 @@ namespace cx {
         end = wordEnd;
     }
 
-    void selectionLineAt(SelectionRun const* runs, size_t count, Point point, u32& begin, u32& end) noexcept {
+    void selectionParagraphAt(SelectionRun const* runs, size_t count, Point point, u32& begin, u32& end) noexcept {
         begin = 0;
         end = 0;
 
@@ -321,34 +321,38 @@ namespace cx {
             return;
         }
 
-        const f32 baseline = runs[chosen].baseline;
-        u32 cursor = 0;
-        bool any = false;
-        u32 lineBegin = 0;
-        u32 lineEnd = 0;
+        size_t first = chosen;
+        while (first > 0 && runs[first - 1].breakAfter != SelectionBreak::Newline) {
+            --first;
+        }
 
-        for (size_t i = 0; i < count; ++i) {
+        size_t last = chosen;
+        while (last + 1 < count && runs[last].breakAfter != SelectionBreak::Newline) {
+            ++last;
+        }
+
+        u32 cursor = 0;
+        u32 paragraphBegin = 0;
+        u32 paragraphEnd = 0;
+
+        for (size_t i = 0; i <= last; ++i) {
             const SelectionRun& run = runs[i];
             const u32 runBegin = cursor;
             const u32 runEnd = runBegin + static_cast<u32>(run.text.length());
 
-            if (run.baseline - baseline <= verticaltolerance &&
-                baseline - run.baseline <= verticaltolerance) {
-                if (!any) {
-                    lineBegin = runBegin;
-                    any = true;
-                }
-                if (runEnd > lineEnd) {
-                    lineEnd = runEnd;
-                }
+            if (i == first) {
+                paragraphBegin = runBegin;
+            }
+            if (i == last) {
+                paragraphEnd = runEnd;
             }
 
             cursor = runEnd + (run.breakAfter != SelectionBreak::None ? 1u : 0u);
         }
 
-        if (any && lineEnd > lineBegin) {
-            begin = lineBegin;
-            end = lineEnd;
+        if (paragraphEnd > paragraphBegin) {
+            begin = paragraphBegin;
+            end = paragraphEnd;
         }
     }
 
