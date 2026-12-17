@@ -161,4 +161,26 @@ STD_TEST_SUITE(Paragraph) {
         STD_INSIST(StringView(copied) == StringView(u8"abcdefghij"));
         dropParagraph();
     }
+
+    STD_TEST(WordRangeAtSelectsWordOrSinglePunctuation) {
+        makeParagraph();
+        gParagraph->setText(StringView(u8"alpha beta_gamma, x"));
+        arrange(400.0f, 100.0f);
+
+        u32 start = 0;
+        u32 end = 0;
+
+        gParagraph->wordRangeAt(cx::Point{52.0f, 5.0f}, start, end);
+        STD_INSIST(start == 6u && end == 16u);
+
+        gParagraph->setSelection(start, end);
+
+        stl::Buffer word;
+        gParagraph->appendSelectedText(word);
+        STD_INSIST(StringView(word) == StringView(u8"beta_gamma"));
+
+        gParagraph->wordRangeAt(cx::Point{132.0f, 5.0f}, start, end);
+        STD_INSIST(start == 16u && end == 17u);
+        dropParagraph();
+    }
 }

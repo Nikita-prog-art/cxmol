@@ -120,6 +120,15 @@ namespace cx {
         return selectionHit(bricksTextBackend(), runs_.data(), runs_.length(), local);
     }
 
+    void Paragraph::wordRangeAt(Point windowPoint, u32& start, u32& end) const {
+        ensureLayout(arrangedWidth());
+
+        const Rect box = windowBounds();
+        const Point local{windowPoint.x - (box.x + padding()), windowPoint.y - (box.y + padding())};
+
+        selectionWordAt(bricksTextBackend(), runs_.data(), runs_.length(), local, start, end);
+    }
+
     bool Paragraph::hasSelection() const noexcept { return hasSelection_; }
 
     u32 Paragraph::selectionStart() const noexcept { return selectionStart_; }

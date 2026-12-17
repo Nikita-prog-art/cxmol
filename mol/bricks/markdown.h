@@ -171,6 +171,7 @@ public:
     // breaks, and TeX formulas as their raw source (`$...$` / `$$...$$`).
     u32 selectableLength() const;
     u32 textOffsetAt(Point windowPoint) const;
+    void wordRangeAt(Point windowPoint, u32& start, u32& end) const;
     bool hasSelection() const noexcept;
     u32 selectionStart() const noexcept;
     u32 selectionEnd() const noexcept;

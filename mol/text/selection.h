@@ -49,6 +49,12 @@ namespace cx {
     // Appends the selected slice of the flattened text to `out`.
     void selectionAppend(SelectionRun const* runs, size_t count, u32 begin, u32 end, stl::Buffer& out) noexcept;
 
+    // The word under `point` (content-local): an atomic formula run selected
+    // whole, otherwise a run of letters/digits/underscore clusters around the
+    // clicked cluster (all non-ASCII clusters count as word characters), or the
+    // single clicked punctuation/space cluster.
+    void selectionWordAt(TextBackend& backend, SelectionRun const* runs, size_t count, Point point, u32& begin, u32& end) noexcept;
+
     // Paints the translucent highlight behind the glyphs; `origin` is the
     // content top-left in the caller's paint coordinates.
     void selectionPaint(DrawList& out, TextBackend& backend, SelectionRun const* runs, size_t count, u32 begin, u32 end, Point origin, Color color) noexcept;

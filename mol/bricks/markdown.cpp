@@ -1861,6 +1861,15 @@ u32 MarkdownView::textOffsetAt(Point windowPoint) const {
     return selectionHit(bricksTextBackend(), layout_.selectRuns.data(), layout_.selectRuns.length(), local);
 }
 
+void MarkdownView::wordRangeAt(Point windowPoint, u32& start, u32& end) const {
+    ensureLayout(arrangedWidth());
+
+    const Rect box = windowBounds();
+    const Point local{windowPoint.x - (box.x + padding()), windowPoint.y - (box.y + padding())};
+
+    selectionWordAt(bricksTextBackend(), layout_.selectRuns.data(), layout_.selectRuns.length(), local, start, end);
+}
+
 bool MarkdownView::hasSelection() const noexcept { return hasSelection_; }
 
 u32 MarkdownView::selectionStart() const noexcept { return selectionStart_; }

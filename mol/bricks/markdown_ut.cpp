@@ -403,6 +403,8 @@ STD_TEST_SUITE(ChatMarkdown) {
     const u32 formulaAt = static_cast<u32>(StringView(u8"Title\nbold and code\nInline ")
                                                 .length());
     const u32 formulaLength = static_cast<u32>(StringView(u8"$E=mc^2$").length());
+    u32 start = 0;
+    u32 end = 0;
 
     view->setSelection(formulaAt, formulaAt + formulaLength);
     STD_INSIST(view->hasSelection());
@@ -427,6 +429,42 @@ STD_TEST_SUITE(ChatMarkdown) {
         }
     }
     STD_INSIST(highlight);
+
+    // Double-click geometry: a word inside a paragraph and an atomic formula.
+    cx::markdown::Document doc;
+    cx::markdown::parse(view->Text(), doc);
+    cx::markdown::Layout laid;
+    cx::markdown::layout(doc, 400.0f, testColors(), laid);
+
+    const cx::SelectionRun *boldRun = nullptr;
+    const cx::SelectionRun *mathRun = nullptr;
+
+    for (size_t i = 0; i < laid.selectRuns.length(); ++i) {
+        const cx::SelectionRun &run = laid.selectRuns[i];
+
+        if (!run.atomic && run.text == StringView(u8"bold")) {
+            boldRun = &run;
+        }
+        if (run.atomic && run.text == StringView(u8"$E=mc^2$")) {
+            mathRun = &run;
+        }
+    }
+
+    STD_INSIST(boldRun != nullptr);
+    STD_INSIST(mathRun != nullptr);
+
+    const cx::Point boldPoint{10.0f + boldRun->x + boldRun->width * 0.5f,
+                              20.0f + boldRun->baseline - boldRun->ascent * 0.5f};
+    view->wordRangeAt(boldPoint, start, end);
+    view->setSelection(start, end);
+    stl::Buffer bold;
+    view->appendSelectedText(bold);
+    STD_INSIST(StringView(bold) == StringView(u8"bold"));
+
+    const cx::Point mathPoint{10.0f + mathRun->x + mathRun->width * 0.5f,
+                              20.0f + mathRun->baseline - mathRun->ascent * 0.5f};
+    view->wordRangeAt(mathPoint, start, end);
+    STD_INSIST(start == formulaAt && end == formulaAt + formulaLength);
 
     view->setSelection(0u, 0u);
     STD_INSIST(!view->hasSelection());
