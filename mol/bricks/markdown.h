@@ -18,6 +18,7 @@
 
 #include <mol/bricks/theme.h>
 #include <mol/prop/prop.h>
+#include <mol/text/selection.h>
 #include <mol/text/tex.h>
 #include <mol/text/text.h>
 #include <mol/view/view.h>
@@ -78,6 +79,9 @@ namespace markdown {
       f32 descent = 0.0f;
       u32 first = 0;
       u32 count = 0;
+      // The display-math source, delimiters included; the selectable run for a
+      // formula copies this when selected.
+      stl::StringView source{};
     };
 
     struct Document {
@@ -127,6 +131,9 @@ namespace markdown {
     struct Layout {
       f32 height = 0.0f;
       stl::Vector<Prim> prims{};
+      // Selectable runs over the visible (rendered) text; TeX is one atomic
+      // run whose text is the raw source with delimiters.
+      stl::Vector<SelectionRun> selectRuns{};
     };
 
     // Lays the document out in a column `width` pixels wide starting at (0, 0).
@@ -158,6 +165,19 @@ public:
 
     void paint(DrawList& out) const override;
 
+    // ---- read-only text selection ------------------------------------------
+    //
+    // Offsets address the flattened visible text: rendered words/spaces, line
+    // breaks, and TeX formulas as their raw source (`$...$` / `$$...$$`).
+    u32 selectableLength() const;
+    u32 textOffsetAt(Point windowPoint) const;
+    bool hasSelection() const noexcept;
+    u32 selectionStart() const noexcept;
+    u32 selectionEnd() const noexcept;
+    void setSelection(u32 start, u32 end);
+    void clearSelection();
+    void appendSelectedText(stl::Buffer& out) const;
+
 protected:
     Size measureContent(Constraints constraints) const override;
     void arrangeContent(Rect content) override;
@@ -165,11 +185,15 @@ protected:
 private:
     void propChanged();
     void ensureLayout(f32 width) const;
+    f32 arrangedWidth() const;
 
     stl::Buffer text_{};
     mutable markdown::Document doc_{};
     mutable markdown::Layout layout_{};
     mutable f32 laidWidth_ = -1.0f;
     mutable bool dirty_ = true;
+    mutable u32 selectionStart_ = 0;
+    mutable u32 selectionEnd_ = 0;
+    mutable bool hasSelection_ = false;
 };
 } // namespace cx

@@ -104,4 +104,61 @@ STD_TEST_SUITE(Paragraph) {
         STD_INSIST(gParagraph->measure(cx::Constraints{40.0f, 100.0f}).h == 64.0f);
         dropParagraph();
     }
+
+    STD_TEST(SelectsAcrossSoftWrapAndPaintsHighlight) {
+        makeParagraph();
+        gParagraph->setText(StringView(u8"aaaa bbbb cccc"));
+        arrange(40.0f, 100.0f);
+
+        const u32 length = gParagraph->selectableLength();
+
+        STD_INSIST(length == 14u);
+        STD_INSIST(gParagraph->textOffsetAt(cx::Point{0.0f, 0.0f}) == 0u);
+        STD_INSIST(gParagraph->textOffsetAt(cx::Point{80.0f, 50.0f}) == length);
+
+        gParagraph->setSelection(0u, length);
+        STD_INSIST(gParagraph->hasSelection());
+        STD_INSIST(gParagraph->selectionStart() == 0u);
+        STD_INSIST(gParagraph->selectionEnd() == length);
+
+        stl::Buffer copied;
+
+        gParagraph->appendSelectedText(copied);
+        STD_INSIST(StringView(copied) == StringView(u8"aaaa bbbb cccc"));
+
+        cx::DrawList list;
+
+        gParagraph->paint(list);
+
+        bool highlight = false;
+
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (list.commands()[i].kind == cx::DrawCommandKind::Rect) {
+                highlight = true;
+            }
+        }
+
+        STD_INSIST(highlight);
+
+        gParagraph->setText(StringView(u8"changed"));
+        STD_INSIST(!gParagraph->hasSelection());
+        dropParagraph();
+    }
+
+    STD_TEST(ForcedSplitOfALongWordCopiesWithoutSpaces) {
+        makeParagraph();
+        gParagraph->setText(StringView(u8"abcdefghij"));
+        arrange(32.0f, 100.0f);
+
+        const u32 length = gParagraph->selectableLength();
+
+        STD_INSIST(length == 10u);
+
+        gParagraph->setSelection(0u, length);
+
+        stl::Buffer copied;
+        gParagraph->appendSelectedText(copied);
+        STD_INSIST(StringView(copied) == StringView(u8"abcdefghij"));
+        dropParagraph();
+    }
 }

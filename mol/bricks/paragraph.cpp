@@ -16,6 +16,14 @@ namespace cx {
             return;
         }
 
+        const bool changed = layoutValid_ && (laidWidth_ != wrapWidth || laidLength_ != text.length());
+
+        if (changed) {
+            hasSelection_ = false;
+            selectionStart_ = 0;
+            selectionEnd_ = 0;
+        }
+
         TextBackend& backend = bricksTextBackend();
         const TextStyle style = bricksTheme().textStyle;
 
@@ -35,6 +43,44 @@ namespace cx {
         laidWidth_ = wrapWidth;
         laidLength_ = text.length();
         layoutValid_ = true;
+
+        // Build the selectable runs from the laid-out lines: one run per visual
+        // line, with soft wraps separated by a space and explicit breaks by a
+        // newline, so copying a wrapped message keeps its logical text.
+        runs_.clear();
+
+        const TextMetrics metrics = backend.metrics(style);
+        const size_t count = layout_.stored < layout_.count ? layout_.stored : layout_.count;
+
+        const BlockLine* lineData = static_cast<const BlockLine*>(lines_.data());
+
+        for (size_t i = 0; i < count; ++i) {
+            const BlockLine& line = lineData[i];
+            const stl::StringView span =
+                text.suffix(text.length() - line.begin).prefix(line.end - line.begin);
+
+            SelectionRun run;
+
+            run.text = span;
+            run.x = textAlignOffset(Align(), textDirection(span), laidWidth_, line.width);
+            run.baseline = line.y + metrics.ascent;
+            run.width = line.width;
+            run.ascent = metrics.ascent;
+            run.descent = metrics.descent;
+            run.style = style;
+
+            if (i + 1 < count) {
+                if (line.end < text.length() && text[line.end] == u8'\n') {
+                    run.breakAfter = SelectionBreak::Newline;
+                } else if (lineData[i + 1].begin > line.end) {
+                    // Wrapping skipped whitespace between words; a forced split
+                    // inside a long word has no skipped byte and stays joined.
+                    run.breakAfter = SelectionBreak::Space;
+                }
+            }
+
+            runs_.pushBack(run);
+        }
     }
 
     Size Paragraph::measureContent(Constraints constraints) const {
@@ -51,6 +97,82 @@ namespace cx {
         ensureLayout(width);
 
         return layout_.height;
+    }
+
+    f32 Paragraph::arrangedWidth() const {
+        const f32 width = bounds().w - 2.0f * padding();
+
+        return width > 1.0f ? width : laidWidth_;
+    }
+
+    u32 Paragraph::selectableLength() const {
+        ensureLayout(arrangedWidth());
+
+        return selectionTextLength(runs_.data(), runs_.length());
+    }
+
+    u32 Paragraph::textOffsetAt(Point windowPoint) const {
+        ensureLayout(arrangedWidth());
+
+        const Rect box = windowBounds();
+        const Point local{windowPoint.x - (box.x + padding()), windowPoint.y - (box.y + padding())};
+
+        return selectionHit(bricksTextBackend(), runs_.data(), runs_.length(), local);
+    }
+
+    bool Paragraph::hasSelection() const noexcept { return hasSelection_; }
+
+    u32 Paragraph::selectionStart() const noexcept { return selectionStart_; }
+
+    u32 Paragraph::selectionEnd() const noexcept { return selectionEnd_; }
+
+    void Paragraph::setSelection(u32 start, u32 end) {
+        ensureLayout(arrangedWidth());
+
+        const u32 length = selectionTextLength(runs_.data(), runs_.length());
+
+        if (start > length) {
+            start = length;
+        }
+        if (end > length) {
+            end = length;
+        }
+        if (start > end) {
+            const u32 swap = start;
+            start = end;
+            end = swap;
+        }
+
+        const bool selected = start != end;
+
+        if (selected == hasSelection_ && selectionStart_ == start && selectionEnd_ == end) {
+            return;
+        }
+
+        hasSelection_ = selected;
+        selectionStart_ = start;
+        selectionEnd_ = end;
+        invalidate();
+    }
+
+    void Paragraph::clearSelection() {
+        if (!hasSelection_ && selectionStart_ == 0 && selectionEnd_ == 0) {
+            return;
+        }
+
+        hasSelection_ = false;
+        selectionStart_ = 0;
+        selectionEnd_ = 0;
+        invalidate();
+    }
+
+    void Paragraph::appendSelectedText(stl::Buffer& out) const {
+        if (!hasSelection_) {
+            return;
+        }
+
+        ensureLayout(arrangedWidth());
+        selectionAppend(runs_.data(), runs_.length(), selectionStart_, selectionEnd_, out);
     }
 
     void Paragraph::paint(DrawList& out) const {
@@ -76,6 +198,10 @@ namespace cx {
         const Color color = Muted() ? theme.muted : theme.text;
 
         out.clip(box);
+
+        if (hasSelection_) {
+            selectionPaint(out, backend, runs_.data(), runs_.length(), selectionStart_, selectionEnd_, Point{box.x, box.y}, theme.selection);
+        }
 
         for (size_t i = 0; i < count; ++i) {
             const BlockLine& line = lines[i];
