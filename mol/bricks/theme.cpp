@@ -19,6 +19,8 @@ namespace cx {
         theme.muted = rgb(110, 118, 132);
         theme.accent = rgb(48, 96, 200);
         theme.focusRing = rgb(40, 90, 220);
+        theme.link = rgb(36, 84, 196);
+        theme.divider = rgba(0, 0, 0, 30);
         theme.selection = rgba(48, 96, 200, 64);
 
         return theme;
@@ -33,6 +35,8 @@ namespace cx {
         theme.muted = rgb(128, 136, 152);
         theme.accent = rgb(64, 110, 210);
         theme.focusRing = rgb(120, 170, 255);
+        theme.link = rgb(120, 170, 255);
+        theme.divider = rgba(255, 255, 255, 24);
         theme.selection = rgba(120, 170, 255, 64);
 
         return theme;

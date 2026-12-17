@@ -52,12 +52,37 @@ namespace cx {
 
         void paint(DrawList& out) const override;
 
+        // ---- sticky bottom -------------------------------------------------
+        //
+        // When enabled, arrangeContent keeps the offset pinned to the bottom of
+        // the content as it grows (a streaming transcript, a log), unless the
+        // reader scrolled away from the bottom: a prior offset further than 12
+        // px above the previous bottom disarms the pin, and scrolling back
+        // within 2 px of the bottom re-arms it. Arranging itself never changes
+        // a disarmed offset. setStickToBottom(true) and scrollToBottom() request
+        // a snap to the new bottom on the next arrange, so a caller can switch
+        // transcripts before the new content has been measured.
+        void setStickToBottom(bool stick) noexcept;
+        bool stickToBottom() const noexcept;
+        void scrollToBottom();
+
     protected:
         Size measureContent(Constraints constraints) const override;
         void arrangeContent(Rect content) override;
 
+        // Where a subclass places its children: the default arranges every child
+        // at `content`. Override this rather than arrangeContent to keep the
+        // sticky-bottom behaviour around a custom layout; set the content size
+        // (or ContentHeight) inside it.
+        virtual void arrangeChildren(Rect content);
+
         // A subclass that paints its own background (a transcript on the page
         // background, a tinted panel) still wants the standard indicator bars.
         void paintIndicators(DrawList& out) const;
+
+    private:
+        bool stickyEnabled_ = false;
+        bool stickToBottom_ = false;
+        bool snapPending_ = false;
     };
 }

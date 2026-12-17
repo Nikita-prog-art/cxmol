@@ -1,0 +1,382 @@
+#include <mol/bricks/markdown.h>
+
+#include <mol/bricks/theme.h>
+
+#include <std/str/view.h>
+#include <std/tst/ut.h>
+
+using namespace stl;
+
+namespace {
+cx::markdown::Colors testColors() {
+  cx::markdown::Colors c{};
+
+  c.text = cx::rgb(240, 240, 240);
+  c.muted = cx::rgb(160, 160, 160);
+  c.link = cx::rgb(1, 2, 3);
+  c.codeBackground = cx::rgb(40, 40, 40);
+  c.codeText = cx::rgb(200, 200, 200);
+  c.rule = cx::rgb(70, 70, 70);
+  c.heading = cx::rgb(255, 255, 255);
+  c.quoteBar = cx::rgb(90, 90, 90);
+  c.quoteText = cx::rgb(180, 180, 180);
+  c.inlineCodeBackground = cx::rgb(50, 50, 50);
+  c.inlineCodeText = cx::rgb(210, 210, 210);
+
+  return c;
+}
+
+bool sameColor(cx::Color a, cx::Color b) {
+  return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+const cx::markdown::Prim *findText(const cx::markdown::Layout &layout, StringView text) {
+  for (size_t i = 0; i < layout.prims.length(); ++i) {
+    const cx::markdown::Prim &prim = layout.prims[i];
+
+    if (prim.kind == cx::markdown::Prim::Kind::Text && prim.text == text) {
+      return &prim;
+    }
+  }
+
+  return nullptr;
+}
+
+size_t countKind(const cx::markdown::Layout &layout, cx::markdown::Prim::Kind kind) {
+  size_t count = 0;
+
+  for (size_t i = 0; i < layout.prims.length(); ++i) {
+    if (layout.prims[i].kind == kind) {
+      ++count;
+    }
+  }
+
+  return count;
+}
+
+size_t countBlock(const cx::markdown::Document &doc, cx::markdown::BlockKind kind) {
+  size_t count = 0;
+
+  for (size_t i = 0; i < doc.blocks.length(); ++i) {
+    if (doc.blocks[i].kind == kind) {
+      ++count;
+    }
+  }
+
+  return count;
+}
+} // namespace
+
+STD_TEST_SUITE(ChatMarkdown) {
+  STD_TEST(InlineStylesBecomeStyledPrims) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::markdown::Document doc;
+    cx::markdown::parse(
+        StringView(u8"plain **bold** *italic* `code` [link](https://example.com)"),
+        doc);
+
+    const cx::markdown::Span *bold = nullptr;
+    const cx::markdown::Span *italic = nullptr;
+    const cx::markdown::Span *code = nullptr;
+    const cx::markdown::Span *link = nullptr;
+
+    for (size_t i = 0; i < doc.spans.length(); ++i) {
+      const cx::markdown::Span &span = doc.spans[i];
+
+      if (span.text == StringView(u8"bold")) {
+        bold = &span;
+      } else if (span.text == StringView(u8"italic")) {
+        italic = &span;
+      } else if (span.text == StringView(u8"code")) {
+        code = &span;
+      } else if (span.text == StringView(u8"link")) {
+        link = &span;
+      }
+    }
+
+    STD_INSIST(bold != nullptr && bold->bold);
+    STD_INSIST(italic != nullptr && italic->italic);
+    STD_INSIST(code != nullptr && code->kind == cx::markdown::SpanKind::Code);
+    STD_INSIST(link != nullptr && link->link);
+    STD_INSIST(link->url == StringView("https://example.com"));
+
+    const cx::markdown::Colors colors = testColors();
+    cx::markdown::Layout layout;
+
+    cx::markdown::layout(doc, 600.0f, colors, layout);
+
+    const cx::markdown::Prim *boldPrim = findText(layout, StringView(u8"bold"));
+    const cx::markdown::Prim *italicPrim = findText(layout, StringView(u8"italic"));
+    const cx::markdown::Prim *codePrim = findText(layout, StringView(u8"code"));
+    const cx::markdown::Prim *linkPrim = findText(layout, StringView(u8"link"));
+
+    STD_INSIST(boldPrim != nullptr && boldPrim->style.weight == 700.0f);
+    STD_INSIST(italicPrim != nullptr && italicPrim->style.italic);
+    STD_INSIST(codePrim != nullptr &&
+               codePrim->style.family == cx::FontFamily::Mono);
+    STD_INSIST(linkPrim != nullptr && sameColor(linkPrim->color, colors.link));
+    STD_INSIST(countKind(layout, cx::markdown::Prim::Kind::Round) >= 1);
+  }
+
+  STD_TEST(HeadingsListsAndRulesHaveTheirBlocks) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::markdown::Document doc;
+    cx::markdown::parse(
+        StringView(u8"# Title\n\nSome text\n\n- one\n- two\n\n1. first\n2. "
+                   u8"second\n\n---"),
+        doc);
+
+    STD_INSIST(countBlock(doc, cx::markdown::BlockKind::Heading) == 1);
+    STD_INSIST(countBlock(doc, cx::markdown::BlockKind::Paragraph) == 1);
+    STD_INSIST(countBlock(doc, cx::markdown::BlockKind::List) == 1);
+    STD_INSIST(doc.items.length() == 4);
+    STD_INSIST(countBlock(doc, cx::markdown::BlockKind::Rule) == 1);
+    STD_INSIST(doc.blocks[0].kind == cx::markdown::BlockKind::Heading);
+    STD_INSIST(doc.blocks[0].level == 1);
+
+    const cx::markdown::Colors colors = testColors();
+    cx::markdown::Layout layout;
+
+    cx::markdown::layout(doc, 500.0f, colors, layout);
+
+    const cx::markdown::Prim *title = findText(layout, StringView(u8"Title"));
+
+    STD_INSIST(title != nullptr);
+    STD_INSIST(title->style.weight == 700.0f);
+    STD_INSIST(title->style.size > 16.0f);
+    STD_INSIST(findText(layout, StringView(u8"one")) != nullptr);
+    STD_INSIST(findText(layout, StringView(u8"two")) != nullptr);
+    STD_INSIST(findText(layout, StringView(u8"first")) != nullptr);
+    STD_INSIST(findText(layout, StringView(u8"second")) != nullptr);
+    STD_INSIST(findText(layout, StringView(u8"1.")) != nullptr);
+    STD_INSIST(findText(layout, StringView(u8"2.")) != nullptr);
+
+    size_t bullets = 0;
+    size_t rules = 0;
+
+    for (size_t i = 0; i < layout.prims.length(); ++i) {
+      const cx::markdown::Prim &prim = layout.prims[i];
+
+      if (prim.kind == cx::markdown::Prim::Kind::Text &&
+          prim.text == StringView(u8"\xE2\x80\xA2")) {
+        ++bullets;
+      }
+      if (prim.kind == cx::markdown::Prim::Kind::Rect && prim.w == 500.0f) {
+        ++rules;
+      }
+    }
+
+    STD_INSIST(bullets == 2);
+    STD_INSIST(rules >= 1);
+  }
+
+  STD_TEST(CodeBlockDrawsACardWithMonospaceLines) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::markdown::Document doc;
+    cx::markdown::parse(
+        StringView(u8"```cpp\nint a = 1;\nlong b = 2;\n```"), doc);
+
+    STD_INSIST(doc.blocks.length() == 1);
+    STD_INSIST(doc.blocks[0].kind == cx::markdown::BlockKind::Code);
+
+    const cx::markdown::Colors colors = testColors();
+    cx::markdown::Layout layout;
+
+    cx::markdown::layout(doc, 480.0f, colors, layout);
+
+    const cx::markdown::Prim *line0 = findText(layout, StringView(u8"int a = 1;"));
+    const cx::markdown::Prim *line1 = findText(layout, StringView(u8"long b = 2;"));
+
+    STD_INSIST(line0 != nullptr && line1 != nullptr);
+    STD_INSIST(line0->style.family == cx::FontFamily::Mono);
+    STD_INSIST(line1->y > line0->y);
+    STD_INSIST(countKind(layout, cx::markdown::Prim::Kind::Round) >= 1);
+
+    bool card = false;
+
+    for (size_t i = 0; i < layout.prims.length(); ++i) {
+      const cx::markdown::Prim &prim = layout.prims[i];
+
+      if (prim.kind == cx::markdown::Prim::Kind::Round && prim.w == 480.0f &&
+          prim.h > 30.0f && sameColor(prim.color, colors.codeBackground)) {
+        card = true;
+      }
+    }
+
+    STD_INSIST(card);
+  }
+
+  STD_TEST(QuoteDrawsABarAndUsesQuoteColors) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::markdown::Document doc;
+    cx::markdown::parse(StringView(u8"> quoted **text**"), doc);
+
+    STD_INSIST(doc.blocks.length() == 1);
+    STD_INSIST(doc.blocks[0].kind == cx::markdown::BlockKind::Quote);
+
+    const cx::markdown::Colors colors = testColors();
+    cx::markdown::Layout layout;
+
+    cx::markdown::layout(doc, 400.0f, colors, layout);
+
+    const cx::markdown::Prim *quoted = findText(layout, StringView(u8"quoted"));
+    const cx::markdown::Prim *text = findText(layout, StringView(u8"text"));
+
+    STD_INSIST(quoted != nullptr);
+    STD_INSIST(text != nullptr);
+    STD_INSIST(sameColor(quoted->color, colors.quoteText));
+    STD_INSIST(text->style.weight == 700.0f);
+    STD_INSIST(sameColor(text->color, colors.quoteText));
+
+    bool bar = false;
+
+    for (size_t i = 0; i < layout.prims.length(); ++i) {
+      const cx::markdown::Prim &prim = layout.prims[i];
+
+      if (prim.kind == cx::markdown::Prim::Kind::Rect && prim.w == 2.0f &&
+          prim.h > 4.0f && sameColor(prim.color, colors.quoteBar)) {
+        bar = true;
+      }
+    }
+
+    STD_INSIST(bar);
+  }
+
+  STD_TEST(DisplayMathRendersAndUnsupportedFallsBackToSource) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::markdown::Document doc;
+    cx::markdown::parse(
+        StringView(u8"$$\\frac{1}{2}$$\n\n$$\\nope{x}$$"), doc);
+
+    STD_INSIST(doc.blocks.length() == 2);
+    STD_INSIST(doc.blocks[0].kind == cx::markdown::BlockKind::DisplayMath);
+    STD_INSIST(doc.blocks[1].kind == cx::markdown::BlockKind::Paragraph);
+    STD_INSIST(doc.texBoxes.length() == 1);
+
+    const cx::markdown::Colors colors = testColors();
+    cx::markdown::Layout layout;
+
+    cx::markdown::layout(doc, 500.0f, colors, layout);
+
+    STD_INSIST(findText(layout, StringView(u8"1")) != nullptr);
+    STD_INSIST(findText(layout, StringView(u8"2")) != nullptr);
+    STD_INSIST(findText(layout, StringView(u8"$$\\nope{x}$$")) != nullptr);
+    STD_INSIST(countKind(layout, cx::markdown::Prim::Kind::Rect) >= 1);
+  }
+
+  STD_TEST(InlineMathUsesSmallerScriptsAndFallsBack) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::markdown::Document doc;
+    cx::markdown::parse(StringView(u8"value $x^2$ and $\\nope$"), doc);
+
+    STD_INSIST(doc.blocks.length() == 1);
+    STD_INSIST(doc.texBoxes.length() == 1);
+
+    const cx::markdown::Colors colors = testColors();
+    cx::markdown::Layout layout;
+
+    cx::markdown::layout(doc, 500.0f, colors, layout);
+
+    const cx::markdown::Prim *sup = findText(layout, StringView(u8"2"));
+
+    STD_INSIST(sup != nullptr);
+    STD_INSIST(sup->style.size < 16.0f);
+    STD_INSIST(findText(layout, StringView(u8"$\\nope$")) != nullptr);
+  }
+
+  STD_TEST(AlignedMathColumnsLineUpThroughMarkdown) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::markdown::Document doc;
+    cx::markdown::parse(
+        StringView(u8"$$\n\\begin{aligned} x &= y \\\\ aa &= b \\end{aligned}\n$$"),
+        doc);
+
+    STD_INSIST(doc.blocks.length() == 1);
+    STD_INSIST(doc.blocks[0].kind == cx::markdown::BlockKind::DisplayMath);
+
+    const cx::markdown::Colors colors = testColors();
+    cx::markdown::Layout layout;
+
+    cx::markdown::layout(doc, 500.0f, colors, layout);
+
+    const cx::markdown::Prim *eq0 = nullptr;
+    const cx::markdown::Prim *eq1 = nullptr;
+
+    for (size_t i = 0; i < layout.prims.length(); ++i) {
+      const cx::markdown::Prim &prim = layout.prims[i];
+
+      if (prim.kind == cx::markdown::Prim::Kind::Text &&
+          prim.text == StringView(u8"=")) {
+        if (eq0 == nullptr) {
+          eq0 = &prim;
+        } else {
+          eq1 = &prim;
+        }
+      }
+    }
+
+    STD_INSIST(eq0 != nullptr && eq1 != nullptr);
+    STD_INSIST(eq0->x == eq1->x);
+  }
+
+  STD_TEST(ViewOwnsItsTextAndPaintsAtItsBounds) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::Pool pool;
+    cx::ViewRoot root;
+    auto *view = root.make<cx::MarkdownView>();
+
+    {
+      stl::Buffer scratch;
+      const stl::StringView source(u8"# Title\n\n**owned** answer");
+
+      scratch.append(source.data(), source.length());
+
+      view->setText(stl::StringView(scratch));
+      scratch.reset();
+      scratch.append(u8"xxxxxxxxxxxxxxxxxxxx", 20);
+    }
+
+    view->arrange(cx::Rect{10.0f, 20.0f, 400.0f, 200.0f});
+
+    cx::DrawList out;
+
+    view->paint(out);
+
+    const cx::DrawCommand *title = nullptr;
+    const cx::DrawCommand *owned = nullptr;
+
+    for (size_t i = 0; i < out.size(); ++i) {
+      const cx::DrawCommand &command = out.commands()[i];
+
+      if (command.kind == cx::DrawCommandKind::Text &&
+          command.text == stl::StringView(u8"Title")) {
+        title = &command;
+      }
+      if (command.kind == cx::DrawCommandKind::Text &&
+          command.text == stl::StringView(u8"owned")) {
+        owned = &command;
+      }
+    }
+
+    STD_INSIST(title != nullptr);
+    STD_INSIST(owned != nullptr);
+    STD_INSIST(owned->style.weight == 700.0f);
+    STD_INSIST(title->point.x >= 10.0f);
+    STD_INSIST(title->point.y > 20.0f);
+    STD_INSIST(view->Text() == stl::StringView(u8"# Title\n\n**owned** answer"));
+
+    stl::Buffer dump;
+
+    view->dumpProps(dump);
+    STD_INSIST(stl::StringView(dump).search(u8"text=\"# Title") != nullptr);
+    STD_INSIST(stl::StringView(view->viewKind()) == stl::StringView("markdown"));
+  }
+}
