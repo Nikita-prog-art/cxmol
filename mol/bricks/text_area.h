@@ -26,7 +26,9 @@ namespace cx {
     // Up/Down move by visual line keeping the column where it can; Home/End jump
     // to the visual line edges; Backspace/Delete remove a cluster or the
     // selection; Shift+arrows and Shift+Home/End extend the selection; Ctrl+A/C/X/V
-    // are select all, copy, cut, paste; Escape blurs. A click places the caret.
+    // are select all, copy, cut, paste; Escape blurs. A click places the caret;
+    // dragging selects, double-click selects a word and triple-click selects a
+    // paragraph (the wheel scrolls the field itself when its content overflows).
     //
     // Movement is logical/LTR: the caret maps to the line's left-to-right prefix
     // width. Mixed-direction paragraphs are laid out by the backend but the
@@ -43,6 +45,7 @@ namespace cx {
 
         void propChanged() {
             layoutValid_ = false;
+            caretScrollPending_ = true;
             invalidate();
         }
 
@@ -86,7 +89,14 @@ namespace cx {
         Cursor cursor() const override;
         bool onKeyDown(Event const& event) override;
         bool onEvent(Event const& event) override;
+        bool onWheel(Event const& event) override;
         void paint(DrawList& out) const override;
+
+        // True while a mouse selection drag (including a double/triple-click
+        // press) is in progress. The enclosing pane forwards moves/ups that
+        // leave the field so releasing outside still ends the drag.
+        bool selectionDragging() const noexcept;
+        bool handleSelectionDrag(Event const& event);
 
         // Caret rectangle in window space (1 px wide, one line tall), exactly the
         // rectangle paint() draws; empty when the field is not focused.
@@ -113,6 +123,14 @@ namespace cx {
         void moveEdge(bool home, bool extend);
         void placeCaretAt(Point windowPoint);
         void ensureCaretVisible(Rect textBox) const;
+        Rect textBoxRect() const;
+        u32 offsetAtPoint(Point windowPoint, bool clusterUnderPoint) const;
+        bool wordSelectionAt(Point windowPoint, u32& begin, u32& end) const;
+        bool paragraphSelectionAt(Point windowPoint, u32& begin, u32& end) const;
+        void setSelection(u32 anchor, u32 caret);
+        void updateMouseSelection(Point point);
+        void extendMouseSelectionFromBase(Point point);
+        void finishMouseSelection(Point point, bool update);
 
         u32 lineOfCaret() const;
         f32 caretXInLine(u32 lineIndex) const;
@@ -131,5 +149,17 @@ namespace cx {
         // Internal scroll offset (pixels) and the column target of Up/Down.
         mutable f32 scrollY_ = 0.0f;
         f32 desiredX_ = -1.0f;
+        // The wheel scrolls without moving the caret; the next caret/value
+        // change re-arms the paint-time "bring the caret back into view" step.
+        mutable bool caretScrollPending_ = true;
+        bool mouseDragging_ = false;
+        bool rangeDragPending_ = false;
+        bool rangeDragBase_ = false;
+        u32 baseAnchor_ = 0;
+        u32 baseFocus_ = 0;
+        bool lastClickValid_ = false;
+        Point lastClickPoint_{};
+        u64 lastClickUs_ = 0;
+        u32 clickCount_ = 1;
     };
 }

@@ -4,7 +4,9 @@
 #include <mol/host/clipboard.h>
 #include <mol/host/host.h>
 #include <mol/layout/layout.h>
+#include <mol/text/selection.h>
 #include <mol/text/text.h>
+#include <mol/time/clock.h>
 
 namespace cx {
     namespace {
@@ -126,6 +128,7 @@ namespace cx {
         layoutValid_ = false;
         scrollY_ = 0.0f;
         desiredX_ = -1.0f;
+        caretScrollPending_ = true;
         invalidate();
     }
 
@@ -213,6 +216,7 @@ namespace cx {
         }
         if (offset != caret_ || anchorChanged) {
             caret_ = offset;
+            caretScrollPending_ = true;
             invalidate();
         }
     }
@@ -265,6 +269,7 @@ namespace cx {
         anchor_ = caret_;
         layoutValid_ = false;
         desiredX_ = -1.0f;
+        caretScrollPending_ = true;
         invalidate();
 
         return true;
@@ -284,6 +289,7 @@ namespace cx {
         anchor_ = begin;
         layoutValid_ = false;
         desiredX_ = -1.0f;
+        caretScrollPending_ = true;
         invalidate();
 
         return true;
@@ -373,6 +379,7 @@ namespace cx {
 
         const f32 lineHeight = layout_.lineHeight;
         const f32 top = static_cast<f32>(lineOfCaret()) * lineHeight;
+        const f32 maxScroll = layout_.height > textBox.h ? layout_.height - textBox.h : 0.0f;
 
         if (top < scrollY_) {
             scrollY_ = top;
@@ -382,6 +389,9 @@ namespace cx {
         }
         if (scrollY_ < 0.0f) {
             scrollY_ = 0.0f;
+        }
+        if (scrollY_ > maxScroll) {
+            scrollY_ = maxScroll;
         }
     }
 
@@ -415,7 +425,21 @@ namespace cx {
         const f32 textWidth = content.w - 2.0f * textInsetX();
 
         if (textWidth > 0.0f) {
+            if (!layoutValid_ || laidWidth_ != textWidth) {
+                caretScrollPending_ = true;
+            }
             ensureLayout(textWidth);
+
+            const f32 textHeight = content.h - 2.0f * textInsetY();
+            const f32 maxScroll = layout_.height > textHeight && textHeight > 0.0f
+                                      ? layout_.height - textHeight
+                                      : 0.0f;
+            if (scrollY_ < 0.0f) {
+                scrollY_ = 0.0f;
+            }
+            if (scrollY_ > maxScroll) {
+                scrollY_ = maxScroll;
+            }
         }
     }
 
@@ -486,16 +510,22 @@ namespace cx {
         desiredX_ = -1.0f;
     }
 
-    void TextArea::placeCaretAt(Point windowPoint) {
+    Rect TextArea::textBoxRect() const {
         const Theme& theme = bricksTheme();
-        const f32 ring = focused() ? theme.focusRingWidth : 0.0f;
-        const Rect box = windowBounds().inset(ring);
+        const bool ring = focused() && !Disabled() && !Flat();
+        const f32 ringWidth = ring ? theme.focusRingWidth : 0.0f;
+        const Rect box = windowBounds().inset(ringWidth);
         const f32 ix = textInsetX();
         const f32 iy = textInsetY();
-        const Rect textBox{box.x + ix, box.y + iy, box.w - 2.0f * ix, box.h - 2.0f * iy};
+
+        return Rect{box.x + ix, box.y + iy, box.w - 2.0f * ix, box.h - 2.0f * iy};
+    }
+
+    u32 TextArea::offsetAtPoint(Point windowPoint, bool clusterUnderPoint) const {
+        const Rect textBox = textBoxRect();
 
         if (isEmpty(textBox)) {
-            return;
+            return caret_;
         }
 
         ensureLayout(textBox.w);
@@ -503,8 +533,7 @@ namespace cx {
         const size_t count = layout_.stored < layout_.count ? layout_.stored : layout_.count;
 
         if (count == 0 || !(layout_.lineHeight > 0.0f)) {
-            moveCaret(0, false);
-            return;
+            return 0;
         }
 
         const f32 localY = windowPoint.y - textBox.y + scrollY_;
@@ -518,9 +547,141 @@ namespace cx {
         }
 
         const BlockLine* lines = static_cast<const BlockLine*>(lines_.data());
-        const cx::StringView value = Value();
+        const BlockLine& line = lines[static_cast<size_t>(lineIndex)];
         const f32 localX = windowPoint.x - textBox.x;
-        const u32 offset = blockOffsetAtX(bricksTextBackend(), value, theme.textStyle, lines[static_cast<size_t>(lineIndex)], localX);
+        const Theme& theme = bricksTheme();
+
+        if (!clusterUnderPoint || line.end <= line.begin) {
+            return blockOffsetAtX(bricksTextBackend(), Value(), theme.textStyle, line, localX);
+        }
+
+        const cx::StringView value = Value();
+        const cx::StringView lineText =
+            value.suffix(value.length() - line.begin).prefix(line.end - line.begin);
+        u32 at = 0;
+
+        while (at < lineText.length()) {
+            u32 next = nextClusterBoundary(lineText, at);
+
+            if (next <= at || next > lineText.length()) {
+                next = static_cast<u32>(lineText.length());
+            }
+
+            const f32 x1 = next == lineText.length()
+                               ? bricksTextBackend().measure(lineText, theme.textStyle)
+                               : bricksTextBackend().measure(lineText.prefix(next), theme.textStyle);
+
+            if (localX < x1 || next == lineText.length()) {
+                return line.begin + at;
+            }
+
+            at = next;
+        }
+
+        return line.begin;
+    }
+
+    bool TextArea::wordSelectionAt(Point windowPoint, u32& begin, u32& end) const {
+        const u32 offset = offsetAtPoint(windowPoint, true);
+
+        selectionWordAtOffset(Value(), offset, begin, end);
+
+        return end > begin;
+    }
+
+    bool TextArea::paragraphSelectionAt(Point windowPoint, u32& begin, u32& end) const {
+        const cx::StringView value = Value();
+
+        if (value.empty()) {
+            begin = 0;
+            end = 0;
+            return false;
+        }
+
+        u32 offset = offsetAtPoint(windowPoint, false);
+
+        if (offset > value.length()) {
+            offset = static_cast<u32>(value.length());
+        }
+
+        u32 start = offset;
+        while (start > 0 && value[start - 1] != u8'\n') {
+            --start;
+        }
+
+        u32 stop = offset;
+        while (stop < value.length() && value[stop] != u8'\n') {
+            ++stop;
+        }
+
+        begin = start;
+        end = stop;
+        return end > begin;
+    }
+
+    void TextArea::setSelection(u32 anchor, u32 caret) {
+        if (anchor > valueLength_) {
+            anchor = valueLength_;
+        }
+        if (caret > valueLength_) {
+            caret = valueLength_;
+        }
+        if (anchor_ == anchor && caret_ == caret) {
+            return;
+        }
+
+        anchor_ = anchor;
+        caret_ = caret;
+        desiredX_ = -1.0f;
+        caretScrollPending_ = true;
+        invalidate();
+    }
+
+    void TextArea::updateMouseSelection(Point point) {
+        const u32 offset = offsetAtPoint(point, false);
+
+        if (!rangeDragPending_) {
+            setSelection(anchor_, offset);
+            return;
+        }
+
+        rangeDragPending_ = false;
+
+        const u32 start = baseAnchor_ < baseFocus_ ? baseAnchor_ : baseFocus_;
+        const u32 end = baseAnchor_ < baseFocus_ ? baseFocus_ : baseAnchor_;
+
+        if (offset < start) {
+            setSelection(offset, end);
+        } else if (offset > end) {
+            setSelection(start, offset);
+        } else {
+            setSelection(start, end);
+        }
+    }
+
+    void TextArea::finishMouseSelection(Point point, bool update) {
+        if (!mouseDragging_) {
+            return;
+        }
+
+        if (update && !rangeDragBase_) {
+            const u32 offset = offsetAtPoint(point, false);
+            setSelection(anchor_, offset);
+        }
+
+        mouseDragging_ = false;
+        rangeDragPending_ = false;
+        rangeDragBase_ = false;
+    }
+
+    void TextArea::placeCaretAt(Point windowPoint) {
+        const Rect textBox = textBoxRect();
+
+        if (isEmpty(textBox)) {
+            return;
+        }
+
+        const u32 offset = offsetAtPoint(windowPoint, false);
 
         moveCaret(offset, false);
         desiredX_ = -1.0f;
@@ -580,14 +741,131 @@ namespace cx {
             case EventType::CompositionCancel:
                 return true;
             case EventType::MouseDown:
-                if (event.button == MouseButton::Left) {
-                    placeCaretAt(event.pos);
+                if (event.button != MouseButton::Left) {
+                    return false;
+                }
+                {
+                    const u64 now = cx::nowUs();
+                    bool repeated = false;
+
+                    if (lastClickValid_ && now >= lastClickUs_ &&
+                        now - lastClickUs_ <= 450000) {
+                        const f32 dx = event.pos.x - lastClickPoint_.x;
+                        const f32 dy = event.pos.y - lastClickPoint_.y;
+                        if (dx * dx + dy * dy <= 36.0f) {
+                            repeated = true;
+                        }
+                    }
+
+                    if (!repeated) {
+                        clickCount_ = 1;
+                    } else if (clickCount_ < 3) {
+                        ++clickCount_;
+                    }
+
+                    u32 start = 0;
+                    u32 end = 0;
+                    bool word = false;
+
+                    if (clickCount_ == 2) {
+                        word = wordSelectionAt(event.pos, start, end);
+                    } else if (clickCount_ == 3) {
+                        word = paragraphSelectionAt(event.pos, start, end);
+                    }
+
+                    mouseDragging_ = true;
+                    lastClickValid_ = true;
+                    lastClickPoint_ = event.pos;
+                    lastClickUs_ = now;
+
+                    if (word) {
+                        rangeDragPending_ = true;
+                        rangeDragBase_ = true;
+                        baseAnchor_ = start;
+                        baseFocus_ = end;
+                        setSelection(start, end);
+                    } else {
+                        placeCaretAt(event.pos);
+                        rangeDragPending_ = false;
+                        rangeDragBase_ = false;
+                        baseAnchor_ = anchor_;
+                        baseFocus_ = caret_;
+                    }
                     return true;
                 }
-                return false;
+            case EventType::MouseMove:
+                if (!mouseDragging_) {
+                    return false;
+                }
+                updateMouseSelection(event.pos);
+                return true;
+            case EventType::MouseUp:
+                if (!mouseDragging_) {
+                    return false;
+                }
+                if (event.button == MouseButton::Left) {
+                    finishMouseSelection(event.pos, true);
+                }
+                return true;
             default:
                 return false;
         }
+    }
+
+    bool TextArea::selectionDragging() const noexcept {
+        return mouseDragging_;
+    }
+
+    bool TextArea::handleSelectionDrag(Event const& event) {
+        if (!mouseDragging_) {
+            return false;
+        }
+        if (event.type == EventType::MouseMove) {
+            updateMouseSelection(event.pos);
+            return true;
+        }
+        if (event.type == EventType::MouseUp) {
+            if (event.button == MouseButton::Left) {
+                finishMouseSelection(event.pos, true);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    bool TextArea::onWheel(Event const& event) {
+        if (Disabled()) {
+            return false;
+        }
+
+        const Rect textBox = textBoxRect();
+
+        if (isEmpty(textBox)) {
+            return false;
+        }
+
+        ensureLayout(textBox.w);
+
+        const f32 maxScroll = layout_.height > textBox.h ? layout_.height - textBox.h : 0.0f;
+
+        if (maxScroll <= 0.0f) {
+            return false;
+        }
+
+        f32 next = scrollY_ - event.wheel.y * wheelScrollStep;
+
+        if (next < 0.0f) {
+            next = 0.0f;
+        }
+        if (next > maxScroll) {
+            next = maxScroll;
+        }
+        if (next != scrollY_) {
+            scrollY_ = next;
+            caretScrollPending_ = false;
+            invalidate();
+        }
+        return true;
     }
 
     bool TextArea::onKeyDown(Event const& event) {
@@ -741,7 +1019,10 @@ namespace cx {
         }
 
         ensureLayout(textBox.w);
-        ensureCaretVisible(textBox);
+        if (caretScrollPending_) {
+            ensureCaretVisible(textBox);
+            caretScrollPending_ = false;
+        }
 
         const cx::StringView value = Value();
         const size_t count = layout_.stored < layout_.count ? layout_.stored : layout_.count;

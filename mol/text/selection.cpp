@@ -140,6 +140,76 @@ namespace cx {
         }
     }
 
+    void selectionWordAtOffset(stl::StringView text, u32 offset, u32& begin, u32& end) noexcept {
+        begin = 0;
+        end = 0;
+
+        if (text.empty()) {
+            return;
+        }
+
+        if (offset > text.length()) {
+            offset = static_cast<u32>(text.length());
+        }
+        if (offset >= text.length()) {
+            offset = prevClusterBoundary(text, static_cast<u32>(text.length()));
+        } else {
+            const u32 prev = prevClusterBoundary(text, offset);
+            const u32 next = nextClusterBoundary(text, prev);
+            if (next > offset) {
+                offset = prev;
+            }
+        }
+
+        const auto clusterEndAt = [&](u32 at) -> u32 {
+            if (at >= text.length()) {
+                return static_cast<u32>(text.length());
+            }
+
+            u32 e = nextClusterBoundary(text, at);
+
+            if (e <= at || e > text.length()) {
+                e = static_cast<u32>(text.length());
+            }
+
+            return e;
+        };
+
+        const auto isWordAt = [&](u32 at) -> bool {
+            const u32 e = clusterEndAt(at);
+            return e > at && isWordCluster(stl::StringView(text.data() + at, e - at));
+        };
+
+        if (!isWordAt(offset)) {
+            begin = offset;
+            end = clusterEndAt(offset);
+            return;
+        }
+
+        u32 wordStart = offset;
+
+        while (wordStart > 0) {
+            const u32 prev = prevClusterBoundary(text, wordStart);
+            if (prev >= wordStart || !isWordAt(prev)) {
+                break;
+            }
+            wordStart = prev;
+        }
+
+        u32 wordEnd = clusterEndAt(wordStart);
+
+        while (wordEnd < text.length()) {
+            const u32 next = clusterEndAt(wordEnd);
+            if (next <= wordEnd || !isWordAt(wordEnd)) {
+                break;
+            }
+            wordEnd = next;
+        }
+
+        begin = wordStart;
+        end = wordEnd;
+    }
+
     void selectionWordAt(TextBackend& backend, SelectionRun const* runs, size_t count, Point point, u32& begin, u32& end) noexcept {
         begin = 0;
         end = 0;
@@ -237,59 +307,13 @@ namespace cx {
             return;
         }
 
-        const auto clusterEndAt = [&](u32 at) -> u32 {
-            if (at >= text.length()) {
-                return static_cast<u32>(text.length());
-            }
-
-            u32 e = nextClusterBoundary(text, at);
-
-            if (e <= at || e > text.length()) {
-                e = static_cast<u32>(text.length());
-            }
-
-            return e;
-        };
-
-        const auto isWordAt = [&](u32 at) -> bool {
-            const u32 e = clusterEndAt(at);
-            return e > at && isWordCluster(stl::StringView(text.data() + at, e - at));
-        };
-
         u32 start = chosenBegin + clusterStart;
 
         if (start > text.length()) {
             start = static_cast<u32>(text.length());
         }
 
-        if (!isWordAt(start)) {
-            begin = start;
-            end = clusterEndAt(start);
-            return;
-        }
-
-        u32 wordStart = start;
-
-        while (wordStart > 0) {
-            const u32 prev = prevClusterBoundary(text, wordStart);
-            if (prev >= wordStart || !isWordAt(prev)) {
-                break;
-            }
-            wordStart = prev;
-        }
-
-        u32 wordEnd = clusterEndAt(wordStart);
-
-        while (wordEnd < text.length()) {
-            const u32 next = clusterEndAt(wordEnd);
-            if (next <= wordEnd || !isWordAt(wordEnd)) {
-                break;
-            }
-            wordEnd = next;
-        }
-
-        begin = wordStart;
-        end = wordEnd;
+        selectionWordAtOffset(text, start, begin, end);
     }
 
     void selectionParagraphAt(SelectionRun const* runs, size_t count, Point point, u32& begin, u32& end) noexcept {

@@ -296,4 +296,138 @@ STD_TEST_SUITE(TextArea) {
         STD_INSIST(caret);
         dropArea();
     }
+
+    STD_TEST(MouseDragSelectsRange) {
+        makeArea();
+        gArea->setValue(StringView(u8"hello world"));
+        gArea->arrange(cx::Rect{0.0f, 0.0f, 400.0f, 120.0f});
+
+        const cx::Theme& theme = cx::bricksTheme();
+        const cx::Rect box = gArea->windowBounds();
+        const cx::f32 x0 = box.x + theme.insetX;
+        const cx::f32 y0 = box.y + theme.insetY + 5.0f;
+
+        auto mouse = [&](cx::EventType type, cx::MouseButton button,
+                         cx::Point point) {
+            cx::Event event;
+
+            event.type = type;
+            event.button = button;
+            event.pos = point;
+            return gRoot->handle(event);
+        };
+
+        STD_INSIST(mouse(cx::EventType::MouseDown, cx::MouseButton::Left,
+                         cx::Point{x0 + 2.0f, y0}));
+        STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                         cx::Point{x0 + 5.0f * 8.0f + 2.0f, y0}));
+        STD_INSIST(mouse(cx::EventType::MouseUp, cx::MouseButton::Left,
+                         cx::Point{x0 + 5.0f * 8.0f + 2.0f, y0}));
+
+        STD_INSIST(StringView(gArea->selection()) == StringView(u8"hello"));
+        STD_INSIST(!gArea->selectionDragging());
+        dropArea();
+    }
+
+    STD_TEST(DoubleAndTripleClickSelectWordAndParagraph) {
+        makeArea();
+        gArea->setValue(StringView(u8"alpha beta\ngamma delta"));
+        gArea->arrange(cx::Rect{0.0f, 0.0f, 400.0f, 120.0f});
+
+        const cx::Theme& theme = cx::bricksTheme();
+        const cx::Rect box = gArea->windowBounds();
+        const cx::f32 x0 = box.x + theme.insetX;
+        const cx::f32 y0 = box.y + theme.insetY + 5.0f;
+
+        auto mouse = [&](cx::EventType type, cx::MouseButton button,
+                         cx::Point point) {
+            cx::Event event;
+
+            event.type = type;
+            event.button = button;
+            event.pos = point;
+            return gRoot->handle(event);
+        };
+
+        // Double-click beta, hold, drag left.
+        const cx::Point beta{x0 + 6.0f * 8.0f + 8.0f, y0};
+        mouse(cx::EventType::MouseDown, cx::MouseButton::Left, beta);
+        mouse(cx::EventType::MouseUp, cx::MouseButton::Left, beta);
+        mouse(cx::EventType::MouseDown, cx::MouseButton::Left, beta);
+        STD_INSIST(StringView(gArea->selection()) == StringView(u8"beta"));
+        STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                         cx::Point{x0 + 2.0f, y0}));
+        mouse(cx::EventType::MouseUp, cx::MouseButton::Left,
+              cx::Point{x0 + 2.0f, y0});
+        STD_INSIST(StringView(gArea->selection()) ==
+                   StringView(u8"alpha beta"));
+
+        // Triple-click the second paragraph, hold, drag to the first line.
+        const cx::Point second{x0 + 10.0f * 8.0f + 4.0f, y0 + 16.0f};
+        mouse(cx::EventType::MouseDown, cx::MouseButton::Left, second);
+        mouse(cx::EventType::MouseUp, cx::MouseButton::Left, second);
+        mouse(cx::EventType::MouseDown, cx::MouseButton::Left, second);
+        mouse(cx::EventType::MouseUp, cx::MouseButton::Left, second);
+        mouse(cx::EventType::MouseDown, cx::MouseButton::Left, second);
+        STD_INSIST(StringView(gArea->selection()) ==
+                   StringView(u8"gamma delta"));
+        STD_INSIST(mouse(cx::EventType::MouseMove, cx::MouseButton::Left,
+                         cx::Point{x0 + 2.0f, y0}));
+        mouse(cx::EventType::MouseUp, cx::MouseButton::Left,
+              cx::Point{x0 + 2.0f, y0});
+        STD_INSIST(StringView(gArea->selection()) ==
+                   StringView(u8"alpha beta\ngamma delta"));
+        dropArea();
+    }
+
+    STD_TEST(WheelScrollsFieldWithoutSnappingBackToCaret) {
+        makeArea();
+        gArea->setRows(1);
+        gArea->setValue(StringView(
+            u8"line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7"
+            u8"\nline 8\nline 9\nline 10"));
+        gArea->arrange(cx::Rect{0.0f, 0.0f, 400.0f, 80.0f});
+        gArea->focus();
+
+        for (u32 i = 0; i < 15; ++i) {
+            press(cx::Key::Up);
+        }
+        press(cx::Key::Home);
+
+        cx::DrawList list;
+
+        gRoot->invalidate();
+        STD_INSIST(gRoot->paint(list));
+
+        const cx::Rect before = gArea->caretRect();
+
+        cx::Event wheel;
+
+        wheel.type = cx::EventType::Wheel;
+        wheel.pos = cx::Point{50.0f, 30.0f};
+        wheel.wheel = cx::Point{0.0f, -1.0f};
+        STD_INSIST(gRoot->handle(wheel));
+
+        list.clear();
+        gRoot->invalidate();
+        STD_INSIST(gRoot->paint(list));
+
+        const cx::Rect after = gArea->caretRect();
+
+        STD_INSIST(after.y == before.y - cx::wheelScrollStep);
+
+        // Scrolling back up returns to the top, still without moving the caret.
+        wheel.wheel = cx::Point{0.0f, 1.0f};
+        STD_INSIST(gRoot->handle(wheel));
+
+        list.clear();
+        gRoot->invalidate();
+        STD_INSIST(gRoot->paint(list));
+
+        const cx::Rect back = gArea->caretRect();
+
+        STD_INSIST(back.y == before.y);
+        STD_INSIST(gArea->caret() == 0);
+        dropArea();
+    }
 }
