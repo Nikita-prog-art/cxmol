@@ -1,6 +1,5 @@
 #include <mol/text/tex.h>
 
-#include <mol/bricks/theme.h> // bricksTextBackend()
 
 #include <std/str/view.h>
 
@@ -1743,7 +1742,8 @@ Result layout(stl::StringView formula, f32 baseSize, bool display,
 
   parser.src = formula;
   parser.display = display;
-  parser.backend = backend != nullptr ? backend : &cx::bricksTextBackend();
+  cx::StubTextBackend stubBackend;
+  parser.backend = backend != nullptr ? backend : &stubBackend;
 
   const u32 root = parser.parseExpression();
 

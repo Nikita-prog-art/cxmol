@@ -83,7 +83,7 @@ namespace cx {
         bool hasSelection() const noexcept;
         cx::StringView selection() const noexcept;
 
-        // Clipboard shortcuts go through the process-wide in-process seam
+        // Clipboard shortcuts go through the view context's clipboard seam
         // (mol/host/clipboard.h); a host with a system clipboard writes and
         // refreshes through it. Exposed so an app can wire a menu item to the
         // same operations the Ctrl+A/C/X/V keys use.

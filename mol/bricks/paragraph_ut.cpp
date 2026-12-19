@@ -15,8 +15,6 @@ namespace {
     cx::Paragraph* gParagraph = nullptr;
 
     void makeParagraph() {
-        cx::setBricksTextBackend(nullptr);
-
         gRoot = new cx::ViewRoot();
         gParagraph = gRoot->make<cx::Paragraph>();
         gRoot->setRoot(gParagraph);

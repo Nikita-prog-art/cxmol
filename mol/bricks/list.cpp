@@ -40,7 +40,6 @@ namespace cx {
     List::List() noexcept
         : Scroll()
         , rows_() {
-        setRowHeight(effectiveRowHeight());
     }
 
     List::~List() = default;

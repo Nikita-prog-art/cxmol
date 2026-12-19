@@ -1525,10 +1525,9 @@ namespace cx {
         impl_->frameNeeded = true;
         // A real system clipboard is available now: Ctrl+C/X/V cross
         // applications instead of staying in-process.
-        Clipboard& sink = impl_->clipboardSeam != nullptr
-                              ? *impl_->clipboardSeam
-                              : clipboard();
-        sink.install(&clipboardRead, &clipboardWrite, hwnd);
+        if (impl_->clipboardSeam != nullptr) {
+            impl_->clipboardSeam->install(&clipboardRead, &clipboardWrite, hwnd);
+        }
     }
 
     Win32Host::~Win32Host() {
@@ -1536,10 +1535,9 @@ namespace cx {
             return;
         }
 
-        Clipboard& sink = impl_->clipboardSeam != nullptr
-                              ? *impl_->clipboardSeam
-                              : clipboard();
-        sink.uninstall(impl_->hwnd);
+        if (impl_->clipboardSeam != nullptr) {
+            impl_->clipboardSeam->uninstall(impl_->hwnd);
+        }
 
         if (impl_->uia != nullptr) {
             win32UiaDestroy(impl_->uia);

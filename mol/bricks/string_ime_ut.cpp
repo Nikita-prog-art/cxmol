@@ -7,6 +7,8 @@
 using namespace stl;
 
 namespace {
+    cx::ViewRoot& testRoot() { static cx::ViewRoot root; return root; }
+
     cx::Event compositionEvent(cx::EventType type, cx::StringView text, u32 caret = cx::noTextCaret) {
         cx::Event event{};
         event.type = type;
@@ -45,6 +47,7 @@ namespace {
 STD_TEST_SUITE(BricksStringIme) {
     STD_TEST(PreviewIsPaintedCommitFoldsItIn) {
         cx::String field;
+        field.useContext(testRoot().context());
 
         cx::ViewRoot root;
         root.setRoot(&field);
@@ -70,6 +73,7 @@ STD_TEST_SUITE(BricksStringIme) {
 
     STD_TEST(CancelRestoresThePreviousValue) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(u8"ab");
         field.onEvent(compositionEvent(cx::EventType::CompositionStart, u8"xy"));
         STD_INSIST(field.composing());
@@ -85,6 +89,7 @@ STD_TEST_SUITE(BricksStringIme) {
     // rectangle paint() draws and must follow the value, the preview and focus.
     STD_TEST(CaretRectIsEmptyUnfocusedAndFollowsTheCaret) {
         cx::String field;
+        field.useContext(testRoot().context());
 
         cx::ViewRoot root;
         root.setRoot(&field);
@@ -124,6 +129,7 @@ STD_TEST_SUITE(BricksStringIme) {
     // painted rectangle is the published one.
     STD_TEST(CompositionCaretFollowsTheImeCursor) {
         cx::String field;
+        field.useContext(testRoot().context());
 
         cx::ViewRoot root;
         root.setRoot(&field);

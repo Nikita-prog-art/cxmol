@@ -1,7 +1,10 @@
 #include <mol/a11y/events.h>
 
 #include <mol/a11y/snapshot.h>
-#include <mol/bricks/bricks.h>
+#include <mol/bricks/button.h>
+#include <mol/bricks/label.h>
+#include <mol/bricks/page.h>
+#include <mol/bricks/string.h>
 #include <mol/view/view.h>
 
 #include <std/str/view.h>
@@ -10,6 +13,8 @@
 using namespace stl;
 
 namespace {
+    cx::ViewRoot& testRoot() { static cx::ViewRoot root; return root; }
+
     // Index of the only event of `kind`, or a11yNoNode.
     u32 onlyEvent(cx::A11yEventList const& events, cx::A11yEventKind kind) {
         u32 found = cx::a11yNoNode;
@@ -636,7 +641,9 @@ namespace {
 STD_TEST_SUITE(A11yEvents) {
     STD_TEST(UnchangedTreeEmitsNothing) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Button button;
+        button.useContext(testRoot().context());
         button.setLabel(u8"Add");
         page.addChild(&button);
         page.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
@@ -655,8 +662,11 @@ STD_TEST_SUITE(A11yEvents) {
 
     STD_TEST(FocusMovesEmitLossThenGain) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::String field;
+        field.useContext(testRoot().context());
         cx::Button button;
+        button.useContext(testRoot().context());
         field.setHint(u8"input");
         button.setLabel(u8"Add");
         page.addChild(&field);
@@ -700,8 +710,11 @@ STD_TEST_SUITE(A11yEvents) {
 
     STD_TEST(NameValueAndTextEditsAreSeparateChannels) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Label label;
+        label.useContext(testRoot().context());
         cx::String field;
+        field.useContext(testRoot().context());
         label.setText(u8"one");
         field.setHint(u8"hint");
         field.setValue(u8"buy milk");
@@ -741,7 +754,9 @@ STD_TEST_SUITE(A11yEvents) {
 
     STD_TEST(ShrinkingTextEmitsADeletion) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(u8"buy milk");
         page.addChild(&field);
         page.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 100.0f});
@@ -767,7 +782,9 @@ STD_TEST_SUITE(A11yEvents) {
     // "milk" did not change, it only moved.
     STD_TEST(MiddleEditsReportTheChangedSpanNotTheMovedSuffix) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::String field;
+        field.useContext(testRoot().context());
         field.setHint(u8"hint");
         field.setValue(u8"buy milk");
         page.addChild(&field);
@@ -812,7 +829,9 @@ STD_TEST_SUITE(A11yEvents) {
     // from the start of the value, and they only fire when they really moved.
     STD_TEST(CaretAndSelectionChangesHaveTheirOwnEvents) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::String field;
+        field.useContext(testRoot().context());
         field.setHint(u8"hint");
         field.setValue(u8"buy milk");
         page.addChild(&field);
@@ -867,7 +886,9 @@ STD_TEST_SUITE(A11yEvents) {
 
     STD_TEST(EnabledStateHasItsOwnEvents) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Button button;
+        button.useContext(testRoot().context());
         button.setLabel(u8"Add");
         page.addChild(&button);
         page.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
@@ -895,8 +916,11 @@ STD_TEST_SUITE(A11yEvents) {
 
     STD_TEST(ChildAddAndRemoveReportTheParentAndSlot) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Label first;
+        first.useContext(testRoot().context());
         cx::Label second;
+        second.useContext(testRoot().context());
         first.setText(u8"first");
         second.setText(u8"second");
         page.addChild(&first);
@@ -938,6 +962,7 @@ STD_TEST_SUITE(A11yEvents) {
 
     STD_TEST(OverflowIsFlaggedNotSilent) {
         static cx::Page page;
+        page.useContext(testRoot().context());
         static cx::Label labels[cx::a11yMaxEvents + 16u];
 
         for (u32 i = 0; i < cx::a11yMaxEvents + 16u; ++i) {
@@ -972,7 +997,10 @@ STD_TEST_SUITE(A11yEvents) {
         const u8 replaced[] = {'a', 'b', 0xD1, 0x88, 'd'};
 
         cx::Page page;
+
+        page.useContext(testRoot().context());
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(stl::StringView(value, sizeof(value)));
         page.addChild(&field);
         page.arrange(cx::Rect{0.0f, 0.0f, 200.0f, 100.0f});
@@ -1141,6 +1169,7 @@ STD_TEST_SUITE(A11yEvents) {
     STD_TEST(RandomOverflowStopsAtCapacity) {
         constexpr u32 labelCount = 300u;
         static cx::Page page;
+        page.useContext(testRoot().context());
         static cx::Label labels[labelCount];
 
         for (u32 i = 0; i < labelCount; ++i) {

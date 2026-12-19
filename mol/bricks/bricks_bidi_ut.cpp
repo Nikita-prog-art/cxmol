@@ -46,7 +46,7 @@ namespace {
     // pixels that differ from it inside [fromX, toX). The stub backend inks one
     // solid 8 x (ascent + descent) box per code point, so this is a stable
     // pixel-level view of where the run landed.
-    u32 inkInColumns(cx::DrawList const& list, i32 width, i32 height, i32 fromX, i32 toX, cx::Color background, u8* pixels, cx::Canvas& canvas) {
+    u32 inkInColumns(cx::DrawList const& list, cx::TextBackend& backend, i32 width, i32 height, i32 fromX, i32 toX, cx::Color background, u8* pixels, cx::Canvas& canvas) {
         canvas = cx::Canvas{width, height, width * 4, pixels};
 
         for (i32 y = 0; y < height; ++y) {
@@ -60,7 +60,7 @@ namespace {
             }
         }
 
-        cx::rasterize(list, canvas, &cx::bricksTextBackend());
+        cx::rasterize(list, canvas, &backend);
 
         u32 ink = 0;
 
@@ -80,8 +80,6 @@ namespace {
 
 STD_TEST_SUITE(BricksBidiAlign) {
     STD_TEST(LabelStartsAtTheRightForRtlAndTheLeftForLtr) {
-        cx::setBricksTextBackend(nullptr);
-
         {
             cx::Label label;
             cx::ViewRoot root;
@@ -120,8 +118,6 @@ STD_TEST_SUITE(BricksBidiAlign) {
     }
 
     STD_TEST(PageTitleStartsAtTheRightForRtl) {
-        cx::setBricksTextBackend(nullptr);
-
         cx::Page page;
         cx::ViewRoot root;
         cx::DrawList list;
@@ -141,8 +137,6 @@ STD_TEST_SUITE(BricksBidiAlign) {
     }
 
     STD_TEST(LabelEndAndCenterPlaceTheRunInsideTheBox) {
-        cx::setBricksTextBackend(nullptr);
-
         {
             cx::Label label;
             cx::ViewRoot root;
@@ -204,8 +198,6 @@ STD_TEST_SUITE(BricksBidiAlign) {
     }
 
     STD_TEST(PageTitleEndInLtrMovesItRightAndEndInRtlMovesItLeft) {
-        cx::setBricksTextBackend(nullptr);
-
         {
             cx::Page page;
             cx::ViewRoot root;
@@ -248,8 +240,6 @@ STD_TEST_SUITE(BricksBidiAlign) {
     }
 
     STD_TEST(ButtonAlignsItsLabelInsideTheInnerBox) {
-        cx::setBricksTextBackend(nullptr);
-
         auto paintAt = [](cx::TextAlign align) {
             cx::Button button;
             cx::ViewRoot root;
@@ -280,11 +270,9 @@ STD_TEST_SUITE(BricksBidiAlign) {
     }
 
     STD_TEST(RtlLabelInkLandsRightAndEndMovesItLeft) {
-        cx::setBricksTextBackend(nullptr);
-
         constexpr i32 width = 200;
         constexpr i32 height = 24;
-        const cx::Color background = cx::bricksTheme().pageBackground;
+        const cx::Color background = cx::darkTheme().pageBackground;
         u8 pixels[width * height * 4];
         cx::Canvas canvas{};
 
@@ -299,8 +287,8 @@ STD_TEST_SUITE(BricksBidiAlign) {
         list.clear();
         STD_INSIST(root.paint(list));
 
-        const u32 leftInk = inkInColumns(list, width, height, 0, width / 2, background, pixels, canvas);
-        const u32 rightInk = inkInColumns(list, width, height, width / 2, width, background, pixels, canvas);
+        const u32 leftInk = inkInColumns(list, root.textBackend(), width, height, 0, width / 2, background, pixels, canvas);
+        const u32 rightInk = inkInColumns(list, root.textBackend(), width, height, width / 2, width, background, pixels, canvas);
 
         STD_INSIST(leftInk == 0);
         STD_INSIST(rightInk > 0);
@@ -311,8 +299,8 @@ STD_TEST_SUITE(BricksBidiAlign) {
         list.clear();
         STD_INSIST(root.paint(list));
 
-        const u32 endLeft = inkInColumns(list, width, height, 0, width / 2, background, pixels, canvas);
-        const u32 endRight = inkInColumns(list, width, height, width / 2, width, background, pixels, canvas);
+        const u32 endLeft = inkInColumns(list, root.textBackend(), width, height, 0, width / 2, background, pixels, canvas);
+        const u32 endRight = inkInColumns(list, root.textBackend(), width, height, width / 2, width, background, pixels, canvas);
 
         STD_INSIST(endLeft > 0);
         STD_INSIST(endRight == 0);
@@ -322,8 +310,8 @@ STD_TEST_SUITE(BricksBidiAlign) {
         list.clear();
         STD_INSIST(root.paint(list));
 
-        const u32 centerLeft = inkInColumns(list, width, height, 0, width / 2, background, pixels, canvas);
-        const u32 centerRight = inkInColumns(list, width, height, width / 2, width, background, pixels, canvas);
+        const u32 centerLeft = inkInColumns(list, root.textBackend(), width, height, 0, width / 2, background, pixels, canvas);
+        const u32 centerRight = inkInColumns(list, root.textBackend(), width, height, width / 2, width, background, pixels, canvas);
 
         STD_INSIST(centerLeft > 0 && centerRight > 0);
 

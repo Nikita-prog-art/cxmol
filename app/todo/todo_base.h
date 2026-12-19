@@ -26,7 +26,7 @@
 #include <app/todo/todo_list.h>
 #include <app/todo/todo_model.h>
 
-#include <mol/bricks/bricks.h>
+#include <mol/bricks/page.h>
 #include <mol/mem/mem.h>
 #include <mol/prop/prop.h>
 #include <mol/view/view.h>

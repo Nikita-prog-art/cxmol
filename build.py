@@ -223,8 +223,9 @@ view_trees = [
     for tree in sorted(build.glob("$(S)/**/*.view.tree"))
     if not tree.startswith("$(S)/third_party/")
 ]
-# Localization catalogs are inputs too: editing loc/<locale>.json must rerun
-# molc even when no tree changed.
+# Localization catalogs and the generator itself are inputs too: editing
+# loc/<locale>.json or molc.py must rerun the generator even when no tree
+# changed.
 localization_catalogs = [
     path
     for path in sorted(build.glob("$(S)/**/loc/*.json"))
@@ -237,7 +238,8 @@ if view_trees:
 
 generate = command(
     name="gen",
-    inputs=view_trees + localization_catalogs,
+    inputs=view_trees + localization_catalogs +
+    [os.path.join(root, "tools", "molc", "molc.py")],
     outputs=gen_outputs,
     cmd=[
         "python3",

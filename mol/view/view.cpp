@@ -116,16 +116,31 @@ namespace cx {
         return root_;
     }
 
+    bool View::hasContext() const noexcept {
+        return context_ != nullptr;
+    }
+
+    void View::useContext(BricksContext& context) noexcept {
+        attachContext(&context);
+    }
+
     Theme const& View::theme() const noexcept {
-        return root_ != nullptr ? root_->theme() : bricksTheme();
+        STD_INSIST(context_ != nullptr);
+
+        return context_->theme;
     }
 
     TextBackend& View::textBackend() const noexcept {
-        return root_ != nullptr ? root_->textBackend() : bricksTextBackend();
+        STD_INSIST(context_ != nullptr);
+
+        return context_->textBackend != nullptr ? *context_->textBackend
+                                                : context_->stubBackend;
     }
 
     Clipboard& View::clipboard() const noexcept {
-        return root_ != nullptr ? root_->clipboard() : cx::clipboard();
+        STD_INSIST(context_ != nullptr && context_->clipboard != nullptr);
+
+        return *context_->clipboard;
     }
 
     View* View::addChild(View* child) {
@@ -144,6 +159,8 @@ namespace cx {
             // The rest of the tree was bound when it was attached: bind the new
             // subtree exactly once, now that every node points at this root.
             child->bindTree();
+        } else if (context_) {
+            child->attachContext(context_);
         }
 
         invalidate();
@@ -635,6 +652,8 @@ namespace cx {
         STD_INSIST(root != nullptr);
         STD_INSIST(root_ == nullptr || root_ == root);
         root_ = root;
+        context_ = &root->context();
+        contextAttached();
 
         for (auto* child : children_) {
             child->attachRoot(root);
@@ -642,10 +661,22 @@ namespace cx {
     }
 
     void View::detachRoot() {
+        // A detached view keeps its presentation context: it is still owned by
+        // the same arena and may be reattached (chat rows live in a spare list
+        // while the transcript is hidden). Attaching to another root replaces it.
         root_ = nullptr;
 
         for (auto* child : children_) {
             child->detachRoot();
+        }
+    }
+
+    void View::attachContext(BricksContext* context) {
+        context_ = context;
+        contextAttached();
+
+        for (auto* child : children_) {
+            child->attachContext(context);
         }
     }
 
@@ -668,58 +699,55 @@ namespace cx {
 }
 
 BricksContext& ViewRoot::context() noexcept {
-    if (context_ == nullptr) {
-        context_ = pool_->make<BricksContext>();
-        context_->theme = bricksTheme();
-        context_->kind = themeKind();
-    }
+    return *context_;
+}
 
+BricksContext const& ViewRoot::context() const noexcept {
     return *context_;
 }
 
 Theme const& ViewRoot::theme() const noexcept {
-    return context_ != nullptr ? context_->theme : bricksTheme();
+    return context_->theme;
 }
 
 TextBackend& ViewRoot::textBackend() const noexcept {
-    if (context_ != nullptr && context_->textBackend != nullptr) {
-        return *context_->textBackend;
-    }
-
-    return bricksTextBackend();
+    return context_->textBackend != nullptr ? *context_->textBackend
+                                            : context_->stubBackend;
 }
 
 Clipboard& ViewRoot::clipboard() const noexcept {
-    if (context_ != nullptr && context_->clipboard != nullptr) {
-        return *context_->clipboard;
-    }
-
-    return cx::clipboard();
+    return *context_->clipboard;
 }
 
-void ViewRoot::setBricksTheme(Theme const& theme) {
-    context().theme = theme;
+ThemeKind ViewRoot::themeKind() const noexcept {
+    return context_->kind;
+}
+
+void ViewRoot::setTheme(Theme const& theme) {
+    context_->theme = theme;
 }
 
 void ViewRoot::setTheme(ThemeKind kind) noexcept {
-    BricksContext& current = context();
-
-    current.kind = kind;
-    current.theme = kind == ThemeKind::Light ? lightTheme() : darkTheme();
+    context_->kind = kind;
+    context_->theme = kind == ThemeKind::Light ? lightTheme() : darkTheme();
 }
 
 void ViewRoot::setTextBackend(TextBackend* backend) noexcept {
-    context().textBackend = backend;
+    context_->textBackend = backend;
 }
 
 void ViewRoot::setClipboard(Clipboard* clipboard) noexcept {
-    context().clipboard = clipboard;
+    if (clipboard != nullptr) {
+        context_->clipboard = clipboard;
+    }
 }
 
 ViewRoot::ViewRoot(stl::ObjPool* pool)
         : frame_()
         , pool_(pool != nullptr ? ObjPool::Ref(pool) : ObjPool::fromMemory()) {
-    }
+    context_ = pool_->make<BricksContext>();
+    context_->clipboard = pool_->make<Clipboard>();
+}
 
     ViewRoot::~ViewRoot() {
         // Detach before the pool destroys the nodes: a node destructor that

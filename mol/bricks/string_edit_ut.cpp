@@ -16,6 +16,8 @@
 using namespace stl;
 
 namespace {
+    cx::ViewRoot& testRoot() { static cx::ViewRoot root; return root; }
+
     cx::Event keyEvent(cx::Key key, cx::Mods mods = cx::Mods::None) {
         cx::Event event{};
 
@@ -74,8 +76,8 @@ namespace {
         return true;
     }
 
-    // The clipboard is process-wide, like the theme: a test that uses it starts
-    // and ends with no backend and an empty copy, so order never matters.
+    // Each test root owns its clipboard, like its theme: a test that uses it
+    // starts and ends with no backend and an empty copy, so order never matters.
     bool near(cx::f32 a, cx::f32 b) {
         const cx::f32 diff = a > b ? a - b : b - a;
 
@@ -83,8 +85,8 @@ namespace {
     }
 
     void resetClipboard() {
-        cx::clipboard().install(nullptr, nullptr, nullptr);
-        cx::clipboard().set(cx::StringView());
+        testRoot().clipboard().install(nullptr, nullptr, nullptr);
+        testRoot().clipboard().set(cx::StringView());
     }
 
     stl::Buffer systemClipboard;
@@ -106,7 +108,7 @@ namespace {
 
     // The first command painted with the theme's selection color, or null.
     const cx::DrawCommand* selectionCommand(cx::DrawList const& list) {
-        const cx::Color selection = cx::bricksTheme().selection;
+        const cx::Color selection = testRoot().theme().selection;
 
         for (const cx::DrawCommand& command : list.commands()) {
             if (command.kind == cx::DrawCommandKind::Rect && command.color.r == selection.r && command.color.g == selection.g && command.color.b == selection.b && command.color.a == selection.a) {
@@ -134,6 +136,8 @@ STD_TEST_SUITE(BricksStringEdit) {
         text[64] = static_cast<u8>(0xA9); // store the lead byte alone.
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(cx::StringView(text, sizeof(text)));
 
         STD_INSIST(field.Value().length() == 63);
@@ -151,6 +155,8 @@ STD_TEST_SUITE(BricksStringEdit) {
         text[65] = static_cast<u8>(0x80); // rather than stored half-decoded.
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(cx::StringView(text, 64)); // 62 ASCII + 2 of 4 bytes
 
         // The two leading bytes belong to one cluster and cannot be stored.
@@ -169,6 +175,8 @@ STD_TEST_SUITE(BricksStringEdit) {
         static const u8 broken[] = {u8'a', u8'b', static_cast<u8>(0xC3)};
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(cx::StringView(broken, sizeof(broken)));
 
         // The source itself ends mid-sequence: the field stores the valid
@@ -186,6 +194,8 @@ STD_TEST_SUITE(BricksStringEdit) {
         text[62] = static_cast<u8>(0xA9);
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(cx::StringView(text, sizeof(text)));
 
         STD_INSIST(field.Value().length() == 63);
@@ -200,6 +210,8 @@ STD_TEST_SUITE(BricksStringEdit) {
         text[64] = static_cast<u8>(0xA9);
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.onEvent(compositionEvent(cx::EventType::CompositionStart, cx::StringView(text, sizeof(text))));
 
         STD_INSIST(field.composing());
@@ -219,6 +231,8 @@ STD_TEST_SUITE(BricksStringEdit) {
         fillAscii(xs, sizeof(xs), u8'x');
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(u8"abc");
 
         // 3 stored + 61 bytes of room: a 64-byte commit fills the buffer to the
@@ -255,6 +269,7 @@ STD_TEST_SUITE(BricksStringEdit) {
 
         u8 expected[sizeof(keys) / sizeof(keys[0]) * 2u];
         cx::String field;
+        field.useContext(testRoot().context());
 
         for (u32 i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
             field.setValue(u8"");
@@ -289,6 +304,8 @@ STD_TEST_SUITE(BricksStringEdit) {
 
         cx::String field;
 
+        field.useContext(testRoot().context());
+
         for (u32 i = 0; i < 10u; ++i) {
             const auto key = static_cast<cx::Key>(static_cast<u16>(cx::Key::Digit0) + static_cast<u16>(i));
 
@@ -302,6 +319,8 @@ STD_TEST_SUITE(BricksStringEdit) {
         static const cx::StringView hebrewShalom = u8"\u05E9\u05DC\u05D5\u05DD";
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(hebrewShalom);
 
         // caret 6 sits before the final mem: punctuation typed there lands in
@@ -340,6 +359,8 @@ STD_TEST_SUITE(BricksStringEdit) {
         event.text = cx::StringView(text, sizeof(text));
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(u8"x");
         STD_INSIST(field.onKeyDown(event));
         STD_INSIST(field.Value() == cx::StringView(u8"x\u00E9"));
@@ -360,6 +381,7 @@ STD_TEST_SUITE(BricksStringEdit) {
 
     STD_TEST(CtrlAndAltChordsAreNotTyped) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(u8"ab");
 
         cx::Event event{};
@@ -383,6 +405,7 @@ STD_TEST_SUITE(BricksStringEdit) {
 
     STD_TEST(SuperChordsAreNotTyped) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(u8"ab");
 
         cx::Event event{};
@@ -405,6 +428,7 @@ STD_TEST_SUITE(BricksStringEdit) {
 
         cx::ViewRoot root;
         cx::String field;
+        field.useContext(testRoot().context());
         cx::DrawList list;
 
         root.setRoot(&field);
@@ -447,6 +471,7 @@ STD_TEST_SUITE(BricksStringEdit) {
     STD_TEST(DeleteRemovesTheClusterAfterTheCaret) {
         cx::ViewRoot root;
         cx::String field;
+        field.useContext(testRoot().context());
         cx::DrawList list;
 
         root.setRoot(&field);
@@ -488,6 +513,8 @@ STD_TEST_SUITE(BricksStringEdit) {
         static const u8 text[] = {u8'e', static_cast<u8>(0xCC), static_cast<u8>(0x81), u8'x'};
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(cx::StringView(text, sizeof(text)));
         STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home)));
         STD_INSIST(field.caret() == 0);
@@ -509,6 +536,7 @@ STD_TEST_SUITE(BricksStringEdit) {
 
     STD_TEST(ShiftArrowsExtendTheSelection) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(u8"abcd");
         STD_INSIST(field.caret() == 4);
         STD_INSIST(!field.hasSelection());
@@ -543,6 +571,7 @@ STD_TEST_SUITE(BricksStringEdit) {
 
     STD_TEST(ShiftHomeAndShiftEndExtendToTheLogicalEdges) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(u8"abcd");
         STD_INSIST(field.caret() == 4);
 
@@ -577,6 +606,8 @@ STD_TEST_SUITE(BricksStringEdit) {
         };
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(cx::StringView(hebrewShalom, sizeof(hebrewShalom)));
         STD_INSIST(field.caret() == 8);
 
@@ -596,6 +627,8 @@ STD_TEST_SUITE(BricksStringEdit) {
         resetClipboard();
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(u8"abcd");
         field.selectAll();
         STD_INSIST(field.selection() == u8"abcd");
@@ -609,6 +642,7 @@ STD_TEST_SUITE(BricksStringEdit) {
 
     STD_TEST(BackspaceAndDeleteRemoveTheWholeSelection) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(u8"abcdef");
 
         field.selectAll();
@@ -634,16 +668,18 @@ STD_TEST_SUITE(BricksStringEdit) {
         resetClipboard();
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(u8"caf\xC3\xA9");
         STD_INSIST(field.onKeyDown(keyEvent(cx::Key::A, cx::Mods::Ctrl)));
         STD_INSIST(field.selectionBegin() == 0);
         STD_INSIST(field.selectionEnd() == 5);
 
-        const u64 setsBase = cx::clipboard().sets();
+        const u64 setsBase = testRoot().clipboard().sets();
 
         STD_INSIST(field.onKeyDown(keyEvent(cx::Key::C, cx::Mods::Ctrl)));
-        STD_INSIST(cx::clipboard().text() == u8"caf\xC3\xA9");
-        STD_INSIST(cx::clipboard().sets() == setsBase + 1);
+        STD_INSIST(testRoot().clipboard().text() == u8"caf\xC3\xA9");
+        STD_INSIST(testRoot().clipboard().sets() == setsBase + 1);
         // Copying changes nothing on screen.
         STD_INSIST(field.Value() == u8"caf\xC3\xA9");
 
@@ -664,13 +700,15 @@ STD_TEST_SUITE(BricksStringEdit) {
         resetClipboard();
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(u8"hello world");
         STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home, cx::Mods::Shift)));
         STD_INSIST(field.onKeyDown(keyEvent(cx::Key::X, cx::Mods::Ctrl)));
         STD_INSIST(field.Value().empty());
         STD_INSIST(field.caret() == 0);
         STD_INSIST(!field.hasSelection());
-        STD_INSIST(cx::clipboard().text() == u8"hello world");
+        STD_INSIST(testRoot().clipboard().text() == u8"hello world");
 
         // Pasting it back restores the value byte for byte.
         STD_INSIST(field.onKeyDown(keyEvent(cx::Key::V, cx::Mods::Ctrl)));
@@ -694,10 +732,12 @@ STD_TEST_SUITE(BricksStringEdit) {
         };
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(u8"abc");
 
         // Clipboard text is arbitrary UTF-8: paste it over the selection.
-        cx::clipboard().set(cx::StringView(hebrewShalom, sizeof(hebrewShalom)));
+        testRoot().clipboard().set(cx::StringView(hebrewShalom, sizeof(hebrewShalom)));
         field.selectAll();
         STD_INSIST(field.onKeyDown(keyEvent(cx::Key::V, cx::Mods::Ctrl)));
         STD_INSIST(field.Value() == cx::StringView(hebrewShalom, sizeof(hebrewShalom)));
@@ -710,20 +750,22 @@ STD_TEST_SUITE(BricksStringEdit) {
 
     STD_TEST(PastePullsInTheSystemClipboard) {
         resetClipboard();
-        cx::clipboard().install(&readSystemClipboard, nullptr, nullptr);
+        testRoot().clipboard().install(&readSystemClipboard, nullptr, nullptr);
         systemClipboard.reset();
         systemClipboard.append(u8"system", 6);
         systemClipboardReads = 0;
 
         cx::String field;
 
+        field.useContext(testRoot().context());
+
         // The in-process copy is stale; the paste refreshes from the backend
         // first, which is how text copied in another application arrives.
-        cx::clipboard().set(u8"stale");
+        testRoot().clipboard().set(u8"stale");
         STD_INSIST(field.onKeyDown(keyEvent(cx::Key::V, cx::Mods::Ctrl)));
         STD_INSIST(systemClipboardReads == 1);
         STD_INSIST(field.Value() == u8"system");
-        STD_INSIST(cx::clipboard().text() == u8"system");
+        STD_INSIST(testRoot().clipboard().text() == u8"system");
 
         resetClipboard();
     }
@@ -731,6 +773,7 @@ STD_TEST_SUITE(BricksStringEdit) {
     STD_TEST(CollapsingASelectionAtTheCaretStillRepaints) {
         cx::ViewRoot root;
         cx::String field;
+        field.useContext(testRoot().context());
         cx::DrawList list;
 
         root.setRoot(&field);
@@ -759,9 +802,11 @@ STD_TEST_SUITE(BricksStringEdit) {
     }
 
     STD_TEST(SelectionPaintsOneOverlayRectBehindTheText) {
-        cx::setBricksTextBackend(nullptr);
+        testRoot().setTextBackend(nullptr);
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         cx::ViewRoot root;
         cx::DrawList list;
 
@@ -775,7 +820,7 @@ STD_TEST_SUITE(BricksStringEdit) {
         STD_INSIST(root.paint(list));
         STD_INSIST(selectionCommand(list) == nullptr);
 
-        const cx::Theme& theme = cx::bricksTheme();
+        const cx::Theme& theme = testRoot().theme();
         const cx::f32 innerX = theme.focusRingWidth;
         const cx::f32 originX = innerX + theme.insetX;
         const cx::f32 advance = cx::stubTextMetrics.advance;
@@ -820,6 +865,8 @@ STD_TEST_SUITE(BricksStringEdit) {
         };
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(cx::StringView(mixed, sizeof(mixed)));
         STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Home)));
         STD_INSIST(field.caret() == 0);

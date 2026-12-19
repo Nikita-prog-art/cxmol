@@ -6,12 +6,19 @@
 
 namespace cx {
     Page::Page() noexcept {
-        setPadding(theme().padding);
-        setGap(theme().gap);
         setAlign(TextAlign::Start);
     }
 
     Page::~Page() = default;
+
+    void Page::contextAttached() {
+        if (!paddingExplicit_) {
+            View::setPadding(theme().padding);
+        }
+        if (!gapExplicit_) {
+            setGap(theme().gap);
+        }
+    }
 
     f32 Page::titleHeight() const {
         if (Title().empty()) {

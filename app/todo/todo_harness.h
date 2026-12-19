@@ -17,6 +17,7 @@
 #include <app/todo/todo_list.h>
 #include <app/todo/todo_model.h>
 
+#include <mol/bricks/theme.h>
 #include <mol/host/headless.h>
 #include <mol/host/host.h>
 #include <mol/paint/canvas.h>
@@ -32,10 +33,22 @@
 
 inline constexpr cx::Size todoDefaultWindow{1000.0f, 700.0f};
 
+// Presentation choices owned by the app run (one per process invocation),
+// installed on every root the run builds. No library-global theme or backend.
+struct TodoPresentation {
+    cx::ThemeKind kind = cx::ThemeKind::Light;
+    cx::TextBackend* backend = nullptr;
+};
+
 class TodoScene {
 public:
-    explicit TodoScene(u32 itemCapacity = TodoModel::defaultItemCapacity)
+    explicit TodoScene(u32 itemCapacity = TodoModel::defaultItemCapacity, TodoPresentation const* presentation = nullptr)
         : model_(itemCapacity) {
+        if (presentation != nullptr) {
+            root_.setTheme(presentation->kind);
+            root_.setTextBackend(presentation->backend);
+        }
+
         app_ = root_.make<TodoApp>();
 
         // Before setRoot(): the generated bind() re-binds this same Mem into the
@@ -123,9 +136,9 @@ private:
 
 class TodoHarness {
 public:
-    explicit TodoHarness(cx::Size windowSize = todoDefaultWindow, u32 itemCapacity = TodoModel::defaultItemCapacity)
+    explicit TodoHarness(cx::Size windowSize = todoDefaultWindow, u32 itemCapacity = TodoModel::defaultItemCapacity, TodoPresentation const* presentation = nullptr)
         : host_(cx::HostConfig{u8"cxmol todo", windowSize, 1.0f})
-        , scene_(itemCapacity)
+        , scene_(itemCapacity, presentation)
         , window_(windowSize) {
         resizeCanvas(windowSize);
         arrange();
@@ -202,7 +215,7 @@ public:
             drawList_.clear();
 
             if (scene_.viewRoot().paint(drawList_)) {
-                cx::rasterize(drawList_, canvas_, &cx::bricksTextBackend());
+                cx::rasterize(drawList_, canvas_, &scene_.viewRoot().textBackend());
                 host_.present(canvas_);
                 ++presents;
             } else {

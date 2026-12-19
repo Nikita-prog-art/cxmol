@@ -10,7 +10,7 @@
 #include <app/todo/todo_list.h>
 #include <app/todo/todo_model.h>
 
-#include <mol/bricks/bricks.h>
+#include <mol/bricks/list.h>
 #include <mol/bricks/label.h>
 #include <mol/frame/frame.h>
 #include <mol/paint/draw_list.h>

@@ -1022,7 +1022,10 @@ STD_TEST_SUITE(HostWin32) {
     #include <uiautomation.h>
 
     #include <mol/a11y/a11y.h>
-    #include <mol/bricks/bricks.h>
+    #include <mol/bricks/button.h>
+#include <mol/bricks/label.h>
+#include <mol/bricks/page.h>
+#include <mol/bricks/string.h>
     #include <mol/host/win32_uia.h>
 
     #include <stdio.h>

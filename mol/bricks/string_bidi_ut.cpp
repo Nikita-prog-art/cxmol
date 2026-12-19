@@ -18,6 +18,8 @@
 using namespace stl;
 
 namespace {
+    cx::ViewRoot& testRoot() { static cx::ViewRoot root; return root; }
+
     // "abc " + Hebrew alef/bet/gimel: 7 clusters, 10 bytes.
     const cx::StringView mixed = u8"abc \u05D0\u05D1\u05D2";
 
@@ -57,7 +59,7 @@ namespace {
     }
 
     const cx::DrawCommand* selectionCommand(cx::DrawList const& list) {
-        const cx::Color selection = cx::bricksTheme().selection;
+        const cx::Color selection = testRoot().theme().selection;
 
         for (const cx::DrawCommand& command : list.commands()) {
             if (command.kind == cx::DrawCommandKind::Rect && command.color.r == selection.r && command.color.g == selection.g && command.color.b == selection.b && command.color.a == selection.a) {
@@ -71,9 +73,11 @@ namespace {
 
 STD_TEST_SUITE(BricksStringBidi) {
     STD_TEST(MixedRunCaretUsesTheShapedVisualPosition) {
-        cx::setBricksTextBackend(nullptr);
+        testRoot().setTextBackend(nullptr);
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         cx::ViewRoot root;
         cx::DrawList list;
 
@@ -82,7 +86,7 @@ STD_TEST_SUITE(BricksStringBidi) {
         field.setValue(mixed);
         STD_INSIST(field.focus());
 
-        const cx::Theme& theme = cx::bricksTheme();
+        const cx::Theme& theme = testRoot().theme();
         const cx::f32 originX = theme.focusRingWidth + theme.insetX;
 
         // Caret at byte 4 is the logical boundary before alef; alef is the
@@ -119,9 +123,11 @@ STD_TEST_SUITE(BricksStringBidi) {
     }
 
     STD_TEST(MixedRunCaretAtTheLogicalEndStaysVisual) {
-        cx::setBricksTextBackend(nullptr);
+        testRoot().setTextBackend(nullptr);
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         cx::ViewRoot root;
         cx::DrawList list;
 
@@ -130,7 +136,7 @@ STD_TEST_SUITE(BricksStringBidi) {
         field.setValue(mixed);
         STD_INSIST(field.focus());
 
-        const cx::Theme& theme = cx::bricksTheme();
+        const cx::Theme& theme = testRoot().theme();
         const cx::f32 originX = theme.focusRingWidth + theme.insetX;
 
         // setValue() leaves the caret at the logical end: after gimel, which is
@@ -147,9 +153,9 @@ STD_TEST_SUITE(BricksStringBidi) {
     }
 
     STD_TEST(AlignEndAndCenterMoveTheRunAndItsCaret) {
-        cx::setBricksTextBackend(nullptr);
+        testRoot().setTextBackend(nullptr);
 
-        const cx::Theme& theme = cx::bricksTheme();
+        const cx::Theme& theme = testRoot().theme();
         const cx::f32 innerX = theme.focusRingWidth;
         const cx::f32 innerWidth = 200.0f - 2.0f * theme.focusRingWidth;
         const cx::f32 valueWidth = 3.0f * cx::stubTextMetrics.advance;
@@ -161,6 +167,7 @@ STD_TEST_SUITE(BricksStringBidi) {
 
         {
             cx::String field;
+            field.useContext(testRoot().context());
             cx::ViewRoot root;
             cx::DrawList list;
 
@@ -209,6 +216,7 @@ STD_TEST_SUITE(BricksStringBidi) {
             // An RTL value with End starts at the left; its caret at the logical
             // end is still the visual left edge of the run.
             cx::String field;
+            field.useContext(testRoot().context());
             cx::ViewRoot root;
             cx::DrawList list;
 
@@ -231,9 +239,11 @@ STD_TEST_SUITE(BricksStringBidi) {
     }
 
     STD_TEST(MixedSelectionHighlightFollowsTheShapedCaretMapping) {
-        cx::setBricksTextBackend(nullptr);
+        testRoot().setTextBackend(nullptr);
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         cx::ViewRoot root;
         cx::DrawList list;
 
@@ -242,7 +252,7 @@ STD_TEST_SUITE(BricksStringBidi) {
         field.setValue(mixed);
         STD_INSIST(field.focus());
 
-        const cx::Theme& theme = cx::bricksTheme();
+        const cx::Theme& theme = testRoot().theme();
         const cx::f32 originX = theme.focusRingWidth + theme.insetX;
         const cx::f32 advance = cx::stubTextMetrics.advance;
 

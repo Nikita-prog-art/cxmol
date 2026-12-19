@@ -13,7 +13,7 @@
 namespace cx {
     // A static single-line text label.
     //
-    // The label paints its text through bricksTextBackend() at the theme's text
+    // The label paints its text through the view context at the theme's text
     // size. `Muted` selects the theme's secondary text tone (a typed token, not
     // a per-instance color string), so a row can grey out a completed item
     // without a style map.

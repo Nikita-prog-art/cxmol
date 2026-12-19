@@ -160,10 +160,10 @@ and empty lists are no-ops.
   Preview text is an overlay on the value — no new draw commands.
 - Selection lives on the focused `String` as well: a caret and an anchor, both
   on cluster boundaries. Shift+arrows and Shift+Home/End extend it, a plain
-  arrow collapses it, Ctrl+A/C/X/V go through `cx::clipboard()`, and typing,
+  arrow collapses it, Ctrl+A/C/X/V go through the view context's clipboard, and typing,
   pasting or an IME commit replaces it. The highlight is one translucent `Rect`
   behind the text (`Theme::selection`), again no new draw command kind.
-- `cx::clipboard()` (`mol/host/clipboard.h`) is the process-wide seam: a fixed
+- Each `ViewRoot` owns its `Clipboard` (`mol/host/clipboard.h`): a fixed
   in-process copy that always works, plus an optional system backend a host
   installs (`SDL3Host` → `SDL_SetClipboardText`, `Win32Host` →
   `CF_UNICODETEXT`). `set()` writes through, `refresh()` pulls the system copy in
@@ -308,7 +308,7 @@ Rules that hold across backends:
   code point, so `Value()` is valid UTF-8 whenever its input prefix is.
 - Selection is an anchor plus the caret, drawn as one translucent `Rect` behind
   the text (`Theme::selection`, no new draw command); `Ctrl+A/C/X/V` go through
-  the process-wide `mol/host/clipboard.h` seam (4096 bytes, system backend when
+  the root-owned `mol/host/clipboard.h` seam (4096 bytes, system backend when
   the host has one) and typing, paste or an IME commit replace the selection.
 - The cursor shape the view asks for is applied by the host (`Host::setCursor`,
   a no-op default; SDL3 caches `SDL_Cursor`, Win32 re-applies on `WM_SETCURSOR`).
@@ -323,7 +323,7 @@ Rules that hold across backends:
 - `MarkdownView` (`mol/bricks/markdown.h`) parses Markdown once into flat
   `markdown::Document` arrays (blocks, spans, list items, TeX boxes; the
   document owns a copy of the source) and lays it out for a width into
-  `markdown::Prim`s using only `bricksTheme()` tokens (`text`, `muted`, `link`,
+  `markdown::Prim`s using only `theme()` tokens (`text`, `muted`, `link`,
   `divider`, `surface`, with `blend()` for code/quote tones). Inline and
   display TeX go through `cx::tex::layout` (`mol/text/tex.h`); a formula outside
   the supported subset keeps its source as visible paragraph text. Paint
@@ -1025,5 +1025,6 @@ destructor.
 any pool: the quarantine registry (`mol/mem/mem.cpp`) exists precisely to outlive
 the pools it holds, and the Vulkan instance/device (`mol/vk/vk_api.cpp`) is one
 per process so the classic-vs-modern gate records both paths on the same device.
-Both carry a comment at the declaration; everything else is either loop state or
-immutable constant data.
+Both carry a comment at the declaration; presentation state (theme, text backend,
+clipboard) is owned by each `ViewRoot`'s context, and everything else is either
+loop state or immutable constant data.

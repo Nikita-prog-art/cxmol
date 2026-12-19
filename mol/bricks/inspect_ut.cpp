@@ -4,7 +4,14 @@
 // colors only (the arranged structure and the tree dump stay identical).
 // No golden files, no stored images, no fixture directories.
 
-#include <mol/bricks/bricks.h>
+#include <mol/bricks/button.h>
+#include <mol/bricks/label.h>
+#include <mol/bricks/list.h>
+#include <mol/bricks/page.h>
+#include <mol/bricks/row.h>
+#include <mol/bricks/scroll.h>
+#include <mol/bricks/string.h>
+#include <mol/bricks/theme.h>
 
 #include <mol/mem/mem.h>
 #include <mol/paint/draw_list.h>
@@ -122,7 +129,6 @@ STD_TEST_SUITE(MolBricksInspect) {
     // The dark preset changes the rendered page color; the arranged geometry and
     // the dump (which carries structure/props, never colors) are identical.
     STD_TEST(DarkThemeChangesThePageColourButNotTheStructure) {
-        const cx::ThemeKind previous = cx::themeKind();
         cx::ViewRoot root;
         auto* page = root.make<cx::Page>();
 
@@ -130,8 +136,8 @@ STD_TEST_SUITE(MolBricksInspect) {
         root.setRoot(page);
         page->arrange(cx::Rect{0.0f, 0.0f, 120.0f, 80.0f});
 
-        cx::setTheme(cx::ThemeKind::Light);
-        STD_INSIST(cx::themeKind() == cx::ThemeKind::Light);
+        root.setTheme(cx::ThemeKind::Light);
+        STD_INSIST(root.themeKind() == cx::ThemeKind::Light);
 
         cx::DrawList lightList;
         STD_INSIST(root.paint(lightList));
@@ -145,8 +151,8 @@ STD_TEST_SUITE(MolBricksInspect) {
         Buffer lightDump;
         cx::dumpViewTree(*page, lightDump);
 
-        cx::setTheme(cx::ThemeKind::Dark);
-        STD_INSIST(cx::themeKind() == cx::ThemeKind::Dark);
+        root.setTheme(cx::ThemeKind::Dark);
+        STD_INSIST(root.themeKind() == cx::ThemeKind::Dark);
 
         Buffer darkDump;
         cx::dumpViewTree(*page, darkDump);
@@ -172,6 +178,5 @@ STD_TEST_SUITE(MolBricksInspect) {
         STD_INSIST(cx::lightTheme().radius == cx::darkTheme().radius);
         STD_INSIST(cx::lightTheme().pageBackground != cx::darkTheme().pageBackground);
 
-        cx::setTheme(previous);
     }
 }

@@ -233,8 +233,8 @@ namespace {
     // `--inspector`: build the default todo scene, settle it through the
     // window-less harness (arrange + paint, no host window, no display) and
     // print the inspector dump of the arranged tree. Exits 0 after the dump.
-    int runInspector() {
-        TodoHarness harness;
+    int runInspector(TodoPresentation const& presentation) {
+        TodoHarness harness(todoDefaultWindow, TodoModel::defaultItemCapacity, &presentation);
 
         stl::Buffer dump;
         cx::dumpViewTree(harness.app(), dump);
@@ -246,8 +246,8 @@ namespace {
         return 0;
     }
 
-    int runA11y() {
-        TodoHarness harness;
+    int runA11y(TodoPresentation const& presentation) {
+        TodoHarness harness(todoDefaultWindow, TodoModel::defaultItemCapacity, &presentation);
 
         stl::Buffer dump;
         cx::dumpA11yTree(harness.app(), dump);
@@ -1298,8 +1298,8 @@ namespace {
     // receive the provider's org.a11y.atspi.Event.Object signals for focus,
     // name/value, text and list-structure changes. Prints one machine-readable
     // line and exits non-zero on the first mismatch.
-    int runAtspi() {
-        TodoHarness harness;
+    int runAtspi(TodoPresentation const& presentation) {
+        TodoHarness harness(todoDefaultWindow, TodoModel::defaultItemCapacity, &presentation);
         TodoApp& app = harness.app();
         TodoModel& model = harness.model();
 
@@ -2554,8 +2554,8 @@ namespace {
     }
 #endif
 
-    int runHeadlessCheck() {
-        TodoHarness harness;
+    int runHeadlessCheck(TodoPresentation const& presentation) {
+        TodoHarness harness(todoDefaultWindow, TodoModel::defaultItemCapacity, &presentation);
         TodoApp& app = harness.app();
         TodoModel& model = harness.model();
         cx::ViewRoot& root = harness.scene().viewRoot();
@@ -2736,7 +2736,9 @@ namespace {
     }
 #endif
 
-    int runBench(bool fourK) {
+    int runBench(bool fourK, TodoPresentation const& presentation) {
+        cx::StubTextBackend stubBackend;
+        cx::TextBackend& backend = presentation.backend != nullptr ? *presentation.backend : stubBackend;
         TodoBenchConfig config{};
 
         if (fourK) {
@@ -2749,7 +2751,7 @@ namespace {
 
         int status = 0;
 
-        if (!reportBench("cpu", runTodoBench(config))) {
+        if (!reportBench("cpu", runTodoBench(config, TodoBenchPresenter{&todoBenchPresentCpu, nullptr}, &presentation))) {
             status = 1;
         }
 
@@ -2763,7 +2765,7 @@ namespace {
                 fprintf(stderr, "todo: gl target init failed for the benchmark\n");
                 return 1;
             }
-            target.renderer.setTextBackend(&cx::bricksTextBackend());
+            target.renderer.setTextBackend(&backend);
 
             // B14: the budget comes from the renderer that actually answered,
             // not from the platform: llvmpipe/softpipe/software fill 4K on the
@@ -2790,7 +2792,7 @@ namespace {
                 glVendor
             );
 
-            const TodoBenchResult glResult = runTodoBench(glConfig, TodoBenchPresenter{&glBenchPresent, &target});
+            const TodoBenchResult glResult = runTodoBench(glConfig, TodoBenchPresenter{&glBenchPresent, &target}, &presentation);
             if (!reportBench(todo_gl::rendererName(), glResult)) {
                 status = 1;
             }
@@ -2937,14 +2939,14 @@ namespace {
     // pixels changes between `--compare` and `--compare --vk`. The scene is the
     // todo UI by default and the B13 shaped-run panel under `--script-scene`.
     template <typename Target>
-    int runCompareWith(cx::f32 scale, bool scriptScene, Target& target, stl::StringView dumpPath = {}) {
+    int runCompareWith(cx::f32 scale, bool scriptScene, Target& target, stl::StringView dumpPath, TodoPresentation const& presentation) {
         constexpr i32 width = 800;
         constexpr i32 height = 600;
         const i32 pixelWidth = static_cast<i32>(static_cast<cx::f32>(width) * scale + 0.5f);
         const i32 pixelHeight = static_cast<i32>(static_cast<cx::f32>(height) * scale + 0.5f);
         const cx::Size size{static_cast<float>(width), static_cast<float>(height)};
 
-        TodoHarness harness(size, 20);
+        TodoHarness harness(size, 20, &presentation);
 
         for (u32 i = 0; i < 20u; ++i) {
             u8 text[24];
@@ -2964,7 +2966,7 @@ namespace {
         harness.viewRoot().invalidate();
         list.clear();
 
-        cx::TextBackend& backend = cx::bricksTextBackend();
+        cx::TextBackend& backend = harness.viewRoot().textBackend();
 
         if (scriptScene) {
             paintScriptCompareScene(list, backend);
@@ -3076,13 +3078,13 @@ namespace {
         return 0;
     }
 
-    int runCompare(cx::f32 scale, bool scriptScene, stl::StringView dumpPath = {}) {
+    int runCompare(cx::f32 scale, bool scriptScene, stl::StringView dumpPath, TodoPresentation const& presentation) {
 #if CX_TODO_GL
         // Offscreen video: headless pixel comparison must not touch a desktop.
         cx::sdl3glPreferOffscreen();
         todo_gl::GlTarget target;
 
-        return runCompareWith(scale, scriptScene, target, dumpPath);
+        return runCompareWith(scale, scriptScene, target, dumpPath, presentation);
 #else
         fprintf(stderr, "todo: --compare needs a GL build (EGL headers not compiled in)\n");
         return 2;
@@ -3096,7 +3098,7 @@ namespace {
     // gate records "skip: ..." instead of going red on a host that simply has no
     // Vulkan. Windowed present is out of scope: this is the offscreen target plus
     // its readback.
-    int runCompareVk(cx::f32 scale, bool scriptScene, stl::StringView dumpPath = {}) {
+    int runCompareVk(cx::f32 scale, bool scriptScene, stl::StringView dumpPath, TodoPresentation const& presentation) {
 #if CX_TODO_VK
         if (!cx::vk::available()) {
             printf("todo compare skip renderer=cpu,vk reason=%s\n", cx::vk::unavailableReason());
@@ -3105,7 +3107,7 @@ namespace {
         }
         todo_vk::VkTarget target;
 
-        return runCompareWith(scale, scriptScene, target, dumpPath);
+        return runCompareWith(scale, scriptScene, target, dumpPath, presentation);
 #else
         (void)scale;
         (void)scriptScene;
@@ -3120,7 +3122,7 @@ namespace {
     // readback bytes — not the same statistics. A missing transition, a
     // different clear or a different blend shows up as a byte diff here, and
     // the gate treats any diff as a bug.
-    int runVkIdentity() {
+    int runVkIdentity(TodoPresentation const& presentation) {
 #if CX_TODO_VK
         if (!cx::vk::available()) {
             printf("todo vk identity skip renderer=cpu,vk reason=%s\n", cx::vk::unavailableReason());
@@ -3147,7 +3149,8 @@ namespace {
         constexpr i32 width = 320;
         constexpr i32 height = 240;
         const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
-        cx::TextBackend& backend = cx::bricksTextBackend();
+        cx::StubTextBackend stubBackend;
+        cx::TextBackend& backend = presentation.backend != nullptr ? *presentation.backend : stubBackend;
 
         // One list, painted twice: rectangles, an SDF round, a translucent fill
         // and text (the atlas upload path), so the comparison covers the clear,
@@ -3257,8 +3260,10 @@ namespace {
     // offscreen window holds the GL context; one warmed frame is drawn through
     // GlRenderer, then the loop only waits (no paints, no actions, no pool
     // allocations). One machine-readable line, non-zero on any idle work.
-    int runGlIdle() {
+    int runGlIdle(TodoPresentation const& presentation) {
 #if CX_TODO_GL
+        cx::StubTextBackend stubBackend;
+        cx::TextBackend& backend = presentation.backend != nullptr ? *presentation.backend : stubBackend;
         cx::sdl3glPreferOffscreen();
 
         cx::SDL3Host host(cx::HostConfig{u8"cxmol todo gl-idle", todoDefaultWindow, 1.0f});
@@ -3278,9 +3283,9 @@ namespace {
             fprintf(stderr, "todo: --gl-idle could not initialise the GL renderer\n");
             return 2;
         }
-        renderer.setTextBackend(&cx::bricksTextBackend());
+        renderer.setTextBackend(&backend);
 
-        TodoHarness harness(host.size(), 16);
+        TodoHarness harness(host.size(), 16, &presentation);
 
         for (u32 i = 0; i < 16u; ++i) {
             u8 text[24];
@@ -3373,8 +3378,10 @@ namespace {
     // like the interactive loop. dev/live.sh samples /proc/<pid>/stat across the
     // idle window and owns the CPU verdict; this function prints the frame,
     // swap and idle counters and the capture extent.
-    int runLiveIdle(stl::StringView bmpPath) {
+    int runLiveIdle(stl::StringView bmpPath, TodoPresentation const& presentation) {
 #if CX_TODO_GL
+        cx::StubTextBackend stubBackend;
+        cx::TextBackend& backend = presentation.backend != nullptr ? *presentation.backend : stubBackend;
         cx::SDL3Host host(cx::HostConfig{u8"cxmol-live", cx::Size{960.0f, 600.0f}, 1.0f, true});
 
         if (!host.available()) {
@@ -3405,14 +3412,14 @@ namespace {
             return 2;
         }
 
-        renderer.setTextBackend(&cx::bricksTextBackend());
+        renderer.setTextBackend(&backend);
 
         const cx::Size logical = host.size();
 
         renderer.resize(static_cast<i32>(logical.w + 0.5f), static_cast<i32>(logical.h + 0.5f));
         renderer.setContentScale(host.dpiScale());
 
-        TodoScene scene;
+        TodoScene scene(TodoModel::defaultItemCapacity, &presentation);
 
         for (u32 i = 0; i < 8u; ++i) {
             u8 text[24];
@@ -3648,7 +3655,7 @@ namespace {
     // pixelated; instead the display list is scaled and rasterized into a
     // physical canvas and presented 1:1. The 100% path is untouched: same
     // canvas, same rasterize, same partial present.
-    void presentCpu(cx::Host& host, cx::DrawList const& list, GateCanvas& frame, cx::DrawList& scratch) {
+    void presentCpu(cx::Host& host, cx::DrawList const& list, GateCanvas& frame, cx::DrawList& scratch, cx::TextBackend& backend) {
         // The ratio the host actually presents at, not a cached DPI hint: a
         // hidden or just-shown window can report 96 for a moment, and the pixels
         // are the ground truth.
@@ -3664,8 +3671,6 @@ namespace {
                 scale = ratioW > ratioH ? ratioW : ratioH;
             }
         }
-
-        auto& backend = cx::bricksTextBackend();
 
         if (!(scale > 1.0f)) {
             frame.resize(host.size());
@@ -3690,14 +3695,14 @@ namespace {
     // the cross-platform screenshot (Linux Pango/FreeType vs Windows DirectWrite)
     // and it needs no window, no display and no GPU. `--scale` renders it at a
     // display density, exactly like the comparison gate does.
-    int runShot(stl::StringView path, cx::f32 scale) {
+    int runShot(stl::StringView path, cx::f32 scale, TodoPresentation const& presentation) {
         constexpr i32 width = 1000;
         constexpr i32 height = 700;
         const i32 pixelWidth = static_cast<i32>(static_cast<cx::f32>(width) * scale + 0.5f);
         const i32 pixelHeight = static_cast<i32>(static_cast<cx::f32>(height) * scale + 0.5f);
         const cx::Size logical{static_cast<float>(width), static_cast<float>(height)};
 
-        TodoScene scene;
+        TodoScene scene(TodoModel::defaultItemCapacity, &presentation);
 
         for (u32 i = 0; i < 6u; ++i) {
             u8 text[24];
@@ -3725,7 +3730,7 @@ namespace {
         pixels.grow(static_cast<size_t>(pixelWidth) * static_cast<size_t>(pixelHeight) * 4u);
         std::memset(pixels.mutData(), 0, pixels.length());
         cx::Canvas canvas{pixelWidth, pixelHeight, pixelWidth * 4, static_cast<u8*>(pixels.mutData())};
-        ScaledTextBackend backend{&cx::bricksTextBackend(), scale};
+        ScaledTextBackend backend{&scene.viewRoot().textBackend(), scale};
 
         cx::rasterize(scaled, canvas, &backend);
 
@@ -3792,7 +3797,9 @@ namespace {
     // instead of sleeping) with an empty queue. Exactly one machine-readable
     // line; any idle frame/action/allocation, a frame outside the 1..2 budget
     // or a failed scripted assertion exits non-zero.
-    int runWin32Idle(bool useGl) {
+    int runWin32Idle(bool useGl, TodoPresentation const& presentation) {
+        cx::StubTextBackend stubBackend;
+        cx::TextBackend& backend = presentation.backend != nullptr ? *presentation.backend : stubBackend;
         cx::Win32Host host(cx::HostConfig{u8"cxmol todo win32-idle", todoDefaultWindow, 1.0f});
 
         if (!host.available()) {
@@ -3812,7 +3819,7 @@ namespace {
                 return 2;
             }
 
-            glRenderer.setTextBackend(&cx::bricksTextBackend());
+            glRenderer.setTextBackend(&backend);
             glRenderer.setContentScale(host.dpiScale());
             glRenderer.resize(static_cast<i32>(host.size().w), static_cast<i32>(host.size().h));
             glReady = true;
@@ -3821,7 +3828,7 @@ namespace {
         HWND window = static_cast<HWND>(host.windowHandle());
         const cx::f32 scale = host.dpiScale();
 
-        TodoScene scene;
+        TodoScene scene(TodoModel::defaultItemCapacity, &presentation);
         TodoApp& app = scene.app();
         TodoModel& model = scene.model();
         cx::ViewRoot& root = scene.viewRoot();
@@ -3861,7 +3868,7 @@ namespace {
                         glRenderer.draw(drawList, taken.rects(), taken.count());
                         host.glSurface()->swap();
                     } else {
-                        presentCpu(host, drawList, frame, scaledList);
+                        presentCpu(host, drawList, frame, scaledList, scene.viewRoot().textBackend());
                     }
                     ++presents;
                 } else {
@@ -4093,7 +4100,7 @@ namespace {
         }
     };
 
-    int runUiaProvider() {
+    int runUiaProvider(TodoPresentation const& presentation) {
         // UIA marshals the provider object between the processes through COM;
         // the hosting thread initializes before the window exists so no WndProc
         // call ever arrives with COM uninitialized.
@@ -4114,7 +4121,7 @@ namespace {
             return 2;
         }
 
-        TodoScene scene;
+        TodoScene scene(TodoModel::defaultItemCapacity, &presentation);
         TodoApp& app = scene.app();
         cx::ViewRoot& root = scene.viewRoot();
         cx::DrawList drawList;
@@ -4261,7 +4268,7 @@ namespace {
                 drawList.clear();
 
                 if (root.paint(drawList)) {
-                    cx::rasterize(drawList, frame.canvas, &cx::bricksTextBackend());
+                    cx::rasterize(drawList, frame.canvas, &scene.viewRoot().textBackend());
                     host.present(frame.canvas);
                 } else {
                     root.frame().run();
@@ -4340,7 +4347,7 @@ namespace {
     // deterministic (ARCH section 9). The BMP and the gate line have the same
     // shape; the GL run appends `renderer=win32+gl` and reports
     // capture=backbuffer.
-    int runWin32Shot(stl::StringView path, bool useGl) {
+    int runWin32Shot(stl::StringView path, bool useGl, TodoPresentation const& presentation) {
         if (path.empty()) {
             fprintf(stderr, "todo: --win32-shot needs a Windows path (--win32-shot=C:\\...)\n");
             return 2;
@@ -4355,7 +4362,7 @@ namespace {
 
         // Deterministic content so the capture has rows and text, not just the
         // page background.
-        TodoScene scene;
+        TodoScene scene(TodoModel::defaultItemCapacity, &presentation);
 
         for (u32 i = 0; i < 6u; ++i) {
             u8 text[24];
@@ -4382,7 +4389,7 @@ namespace {
                 return 2;
             }
 
-            renderer.setTextBackend(&cx::bricksTextBackend());
+            renderer.setTextBackend(&scene.viewRoot().textBackend());
             // Logical scene coordinates, physical client pixels.
             const cx::Size logical = host.size();
 
@@ -4485,7 +4492,7 @@ namespace {
         // physical canvas at the display density, so the window DC holds a 1:1
         // frame.
         cx::DrawList scaledList;
-        presentCpu(host, drawList, frame, scaledList);
+        presentCpu(host, drawList, frame, scaledList, scene.viewRoot().textBackend());
 
         // The show queues a WM_PAINT; drain it, then present again so the window
         // DC holds the frame that is captured.
@@ -4541,8 +4548,8 @@ namespace {
     }
 #endif
 
-    int runInteractive(cx::Host& host, bool useGl) {
-        TodoScene scene;
+    int runInteractive(cx::Host& host, bool useGl, TodoPresentation const& presentation) {
+        TodoScene scene(TodoModel::defaultItemCapacity, &presentation);
         cx::ViewRoot& root = scene.viewRoot();
         cx::DrawList drawList;
         cx::DrawList scaledList;
@@ -4560,7 +4567,7 @@ namespace {
             if (!host.enableGl() || host.glSurface() == nullptr || !glRenderer.init(*host.glSurface())) {
                 fprintf(stderr, "todo: --gl has no window GL surface on this host; using the CPU path\n");
             } else {
-                glRenderer.setTextBackend(&cx::bricksTextBackend());
+                glRenderer.setTextBackend(&scene.viewRoot().textBackend());
                 glRenderer.resize(static_cast<i32>(host.size().w), static_cast<i32>(host.size().h));
                 glRenderer.setContentScale(host.dpiScale());
                 glReady = true;
@@ -4615,7 +4622,7 @@ namespace {
                         glRenderer.draw(drawList, taken.rects(), taken.count());
                         host.glSurface()->swap();
                     } else {
-                        presentCpu(host, drawList, canvas, scaledList);
+                        presentCpu(host, drawList, canvas, scaledList, scene.viewRoot().textBackend());
                     }
                 } else {
                     // Only a pending action or deadline can get here; run it so
@@ -4814,9 +4821,10 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    // The theme before any tree is built: bricks read the tokens (padding, gap,
-    // text style, colors) while constructing and painting.
-    cx::setTheme(theme);
+    // The app-owned presentation before any tree is built: each scene installs
+    // the theme kind and text backend on its root context.
+    TodoPresentation presentation;
+    presentation.kind = theme;
 
     // The real font when this build and host have SDL_ttf; the deterministic
     // stub otherwise. The font bytes are embedded in libmol, so no font file has
@@ -4834,7 +4842,7 @@ int main(int argc, char** argv) {
             fprintf(stderr, "todo: --text=pango is unavailable (Pango/font not found)\n");
             return 2;
         }
-        cx::setBricksTextBackend(&pango);
+        presentation.backend = &pango;
 #else
         fprintf(stderr, "todo: --text=pango is unavailable in this build\n");
         return 2;
@@ -4854,7 +4862,7 @@ int main(int argc, char** argv) {
             return 2;
         }
 
-        cx::setBricksTextBackend(&dwrite);
+        presentation.backend = &dwrite;
         fprintf(stderr, "todo: text backend=dwrite\n");
 #else
         fprintf(stderr, "todo: --text=dwrite is unavailable in this build (DirectWrite is Windows-only)\n");
@@ -4864,7 +4872,7 @@ int main(int argc, char** argv) {
         // The deterministic stub stays installed.
     } else if (!haveTextOption || textOption == u8"ttf") {
         if (ttf.valid()) {
-            cx::setBricksTextBackend(&ttf);
+            presentation.backend = &ttf;
         } else if (haveTextOption) {
             fprintf(stderr, "todo: --text=ttf is unavailable (SDL_ttf/font not found)\n");
             return 2;
@@ -4877,15 +4885,15 @@ int main(int argc, char** argv) {
     // After the theme and the text backend: the shot must show the same fonts and
     // colours the windowed app would, so it cannot run earlier.
     if (!shotPath.empty()) {
-        return runShot(shotPath, compareScale);
+        return runShot(shotPath, compareScale, presentation);
     }
 
     if (inspector) {
-        return runInspector();
+        return runInspector(presentation);
     }
 
     if (a11y) {
-        return runA11y();
+        return runA11y(presentation);
     }
 
     if (liveIdle) {
@@ -4893,21 +4901,21 @@ int main(int argc, char** argv) {
         fprintf(stderr, "todo: --live-idle needs a non-Windows SDL3 host; use --win32-idle/--win32-shot on Windows\n");
         return 2;
 #else
-        return runLiveIdle(liveShotPath);
+        return runLiveIdle(liveShotPath, presentation);
 #endif
     }
 
 #if defined(_WIN32)
     if (uiaProvider) {
-        return runUiaProvider();
+        return runUiaProvider(presentation);
     }
 
     if (win32Idle) {
-        return runWin32Idle(gl);
+        return runWin32Idle(gl, presentation);
     }
 
     if (win32Shot) {
-        return runWin32Shot(win32ShotPath, gl);
+        return runWin32Shot(win32ShotPath, gl, presentation);
     }
 #else
     if (win32Idle || win32Shot || uiaProvider) {
@@ -4918,7 +4926,7 @@ int main(int argc, char** argv) {
 
 #if defined(CX_TODO_ATSPI)
     if (atspiMode) {
-        return runAtspi();
+        return runAtspi(presentation);
     }
 #else
     if (atspiMode) {
@@ -4928,11 +4936,11 @@ int main(int argc, char** argv) {
 #endif
 
     if (glIdle) {
-        return runGlIdle();
+        return runGlIdle(presentation);
     }
 
     if (vkIdentity) {
-        return runVkIdentity();
+        return runVkIdentity(presentation);
     }
 
     if (compareVk) {
@@ -4940,15 +4948,15 @@ int main(int argc, char** argv) {
             fprintf(stderr, "todo: --vk only applies to --compare\n");
             return 2;
         }
-        return runCompareVk(compareScale, scriptScene, vkDumpPath);
+        return runCompareVk(compareScale, scriptScene, vkDumpPath, presentation);
     }
 
     if (compare) {
-        return runCompare(compareScale, scriptScene, vkDumpPath);
+        return runCompare(compareScale, scriptScene, vkDumpPath, presentation);
     }
 
     if (bench || bench4k) {
-        return runBench(bench4k);
+        return runBench(bench4k, presentation);
     }
 
     if (!forceHeadless) {
@@ -4959,7 +4967,7 @@ int main(int argc, char** argv) {
 
         if (host.available()) {
             host.show();
-            return runInteractive(host, gl);
+            return runInteractive(host, gl, presentation);
         }
 #else
         if (cx::sdl3Compiled) {
@@ -4969,11 +4977,11 @@ int main(int argc, char** argv) {
 
             if (host.available()) {
                 host.show();
-                return runInteractive(host, gl);
+                return runInteractive(host, gl, presentation);
             }
         }
 #endif
     }
 
-    return runHeadlessCheck();
+    return runHeadlessCheck(presentation);
 }

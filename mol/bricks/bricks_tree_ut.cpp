@@ -115,7 +115,7 @@ STD_TEST_SUITE(BricksTreeCodegen) {
         Buffer dump;
         list.toText(dump);
 
-        // Page background + title through bricksTextBackend(), and the hint of
+        // Page background + title through textBackend(), and the hint of
         // the empty string field.
         STD_INSIST(containsText(dump, u8"Bricks fixture"));
         STD_INSIST(containsText(dump, u8"Type a name"));

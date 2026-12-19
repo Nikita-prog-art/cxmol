@@ -1,7 +1,13 @@
 #include <mol/a11y/a11y.h>
 #include <mol/a11y/events.h>
 #include <mol/a11y/snapshot.h>
-#include <mol/bricks/bricks.h>
+#include <mol/bricks/button.h>
+#include <mol/bricks/label.h>
+#include <mol/bricks/list.h>
+#include <mol/bricks/page.h>
+#include <mol/bricks/row.h>
+#include <mol/bricks/scroll.h>
+#include <mol/bricks/string.h>
 
 #include <mol/paint/draw_list.h>
 #include <mol/view/view.h>
@@ -13,6 +19,8 @@
 using namespace stl;
 
 namespace {
+    cx::ViewRoot& testRoot() { static cx::ViewRoot root; return root; }
+
     bool contains(stl::Buffer const& dump, stl::StringView needle) {
         const u8* bytes = static_cast<const u8*>(dump.data());
         const size_t length = dump.length();
@@ -77,10 +85,15 @@ namespace {
 STD_TEST_SUITE(A11yMirror) {
     STD_TEST(RolesNamesBoundsAndFlags) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::String field;
+        field.useContext(testRoot().context());
         cx::Button button;
+        button.useContext(testRoot().context());
         cx::Label label;
+        label.useContext(testRoot().context());
         cx::Row row;
+        row.useContext(testRoot().context());
 
         page.setTitle(u8"Todos");
         field.setHint(u8"hint");
@@ -126,8 +139,11 @@ STD_TEST_SUITE(A11yMirror) {
     // mirror reports disabled=1 and a11yEnabled() false.
     STD_TEST(DisabledSourceComesFromTheBrick) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Button enabled;
+        enabled.useContext(testRoot().context());
         cx::Button disabled;
+        disabled.useContext(testRoot().context());
 
         enabled.setLabel(u8"Add");
         disabled.setLabel(u8"Delete");
@@ -158,9 +174,13 @@ STD_TEST_SUITE(A11yMirror) {
     // EnabledChanged/DisabledChanged for the provider adapters.
     STD_TEST(EnabledIsOneSourceForEveryBrick) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::String field;
+        field.useContext(testRoot().context());
         cx::List list;
+        list.useContext(testRoot().context());
         cx::Button button;
+        button.useContext(testRoot().context());
 
         field.setHint(u8"hint");
         field.setValue(u8"draft");
@@ -228,7 +248,9 @@ STD_TEST_SUITE(A11yMirror) {
     // coordinate system inside the toolkit.
     STD_TEST(SnapshotBoundsAreWindowSpaceAndMatchPaintTree) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Scroll scroll;
+        scroll.useContext(testRoot().context());
         PaintProbe probe;
 
         page.setPadding(0.0f);
@@ -299,10 +321,13 @@ STD_TEST_SUITE(A11yMirror) {
     // for exactly the frame the write invalidated.
     STD_TEST(AccessibleWriteGoesThroughTheBrick) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setHint(u8"hint");
         field.setValue(u8"before");
 
         cx::Page page;
+
+        page.useContext(testRoot().context());
         page.addChild(&field);
 
         cx::ViewRoot root;
@@ -331,9 +356,13 @@ STD_TEST_SUITE(A11yMirror) {
 
     STD_TEST(A11yAndInspectorAgreeOnTheNodeSet) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Row row;
+        row.useContext(testRoot().context());
         cx::Button button;
+        button.useContext(testRoot().context());
         cx::Label label;
+        label.useContext(testRoot().context());
 
         button.setLabel(u8"Add");
         label.setText(u8"note");
@@ -382,8 +411,12 @@ STD_TEST_SUITE(A11yMirror) {
         };
 
         cx::Page page;
+
+        page.useContext(testRoot().context());
         cx::Label hidden;
+        hidden.useContext(testRoot().context());
         cx::Label shown;
+        shown.useContext(testRoot().context());
         Parked parked;
 
         hidden.setText(u8"gone");

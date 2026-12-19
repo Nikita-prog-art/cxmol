@@ -5,7 +5,8 @@
 // no-split-cluster invariant.
 
 #include <mol/a11y/snapshot.h>
-#include <mol/bricks/bricks.h>
+#include <mol/bricks/page.h>
+#include <mol/bricks/string.h>
 #include <mol/bricks/string.h>
 #include <mol/paint/draw_list.h>
 #include <mol/view/view.h>
@@ -15,6 +16,8 @@
 using namespace stl;
 
 namespace {
+    cx::ViewRoot& testRoot() { static cx::ViewRoot root; return root; }
+
     // "e" + U+0301 COMBINING ACUTE ACCENT + "x": one editing cluster, three
     // bytes for the first two code points.
     const u8 eAcuteX[] = {'e', 0xCC, 0x81, 'x'};
@@ -58,6 +61,7 @@ STD_TEST_SUITE(BricksStringA11y) {
     STD_TEST(InsertAtAByteOffsetLandsInTheMiddleAndMovesTheCaret) {
         cx::ViewRoot root;
         cx::String field;
+        field.useContext(testRoot().context());
         cx::DrawList list;
 
         root.setRoot(&field);
@@ -86,6 +90,7 @@ STD_TEST_SUITE(BricksStringA11y) {
 
     STD_TEST(InsertClampsInsideAClusterToItsStart) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(cx::StringView(eAcuteX, sizeof(eAcuteX)));
 
         // Byte 1 is between the base "e" and its combining mark, not a cluster
@@ -99,6 +104,7 @@ STD_TEST_SUITE(BricksStringA11y) {
 
     STD_TEST(InsertClampsPastTheEndAndToTheValue) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(u8"ab");
 
         STD_INSIST(field.a11yInsertText(999u, u8"!"));
@@ -112,6 +118,7 @@ STD_TEST_SUITE(BricksStringA11y) {
 
     STD_TEST(DeleteExpandsToWholeClustersAndClampsPastTheEnd) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(cx::StringView(eAcuteX, sizeof(eAcuteX)));
 
         // [0, 1) covers only the base "e" of the first cluster: the whole
@@ -129,6 +136,7 @@ STD_TEST_SUITE(BricksStringA11y) {
 
     STD_TEST(DeleteRejectsAnEmptyOrInvertedRange) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(u8"abc");
 
         STD_INSIST(!field.a11yDeleteText(1u, 1u));
@@ -138,6 +146,7 @@ STD_TEST_SUITE(BricksStringA11y) {
 
     STD_TEST(SetCaretClampsToAClusterAndCollapsesTheSelection) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(cx::StringView(eAcuteX, sizeof(eAcuteX)));
         field.selectAll();
         STD_INSIST(field.hasSelection());
@@ -156,6 +165,7 @@ STD_TEST_SUITE(BricksStringA11y) {
 
     STD_TEST(SetSelectionReportsTheLogicalBoundsAndClampsBothEdges) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(u8"buy milk");
 
         STD_INSIST(field.a11ySetSelection(8u, 4u));
@@ -179,6 +189,7 @@ STD_TEST_SUITE(BricksStringA11y) {
 
     STD_TEST(SetSelectionOnAClusterCoversWholeClusters) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(cx::StringView(eAcuteX, sizeof(eAcuteX)));
 
         // End inside the cluster: the selection includes the whole cluster.
@@ -196,6 +207,8 @@ STD_TEST_SUITE(BricksStringA11y) {
         static const u8 hebrew[] = {0xD7, 0xA9, 0xD7, 0x9C, 0xD7, 0x95, 0xD7, 0x9D};
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(u8"x");
         field.a11ySetCaretOffset(1u);
 
@@ -210,7 +223,9 @@ STD_TEST_SUITE(BricksStringA11y) {
 
     STD_TEST(SnapshotCarriesTheCaretAndSelection) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::String field;
+        field.useContext(testRoot().context());
         field.setHint(u8"hint");
         field.setValue(u8"buy milk");
         page.addChild(&field);
