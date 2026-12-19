@@ -530,17 +530,17 @@ namespace cx {
     }
 
     Size String::measureContent(Constraints constraints) const {
-        const Theme& theme = bricksTheme();
-        const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
-        const f32 value = bricksTextBackend().measure(Value(), theme.textStyle);
-        const f32 hint = bricksTextBackend().measure(Hint(), theme.textStyle);
+        const Theme& theme = this->theme();
+        const TextMetrics metrics = textBackend().metrics(theme.textStyle);
+        const f32 value = textBackend().measure(Value(), theme.textStyle);
+        const f32 hint = textBackend().measure(Hint(), theme.textStyle);
         const f32 text = value > hint ? value : hint;
 
         return clampSize(Size{text + 2.0f * theme.insetX, metrics.lineHeight + 2.0f * theme.insetY}, constraints);
     }
 
     f32 String::runOriginX(Rect inner, cx::StringView display, f32 displayWidth) const {
-        const Theme& theme = bricksTheme();
+        const Theme& theme = this->theme();
         const f32 textBoxWidth = inner.w - 2.0f * theme.insetX;
 
         // Start/End follow the paragraph direction: an RTL run starts at the
@@ -562,8 +562,8 @@ namespace cx {
         }
 
         Glyph glyphs[glyphSlots];
-        const Theme& theme = bricksTheme();
-        const ShapedText shaped = bricksTextBackend().shape(display, theme.textStyle, glyphs, glyphSlots);
+        const Theme& theme = this->theme();
+        const ShapedText shaped = textBackend().shape(display, theme.textStyle, glyphs, glyphSlots);
 
         if (shaped.truncated || shaped.count == 0) {
             return false;
@@ -630,8 +630,8 @@ namespace cx {
     }
 
     Rect String::caretRectIn(Rect inner, cx::StringView display, f32 displayWidth) const {
-        const Theme& theme = bricksTheme();
-        const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
+        const Theme& theme = this->theme();
+        const TextMetrics metrics = textBackend().metrics(theme.textStyle);
         const f32 baselineY = inner.y + (inner.h - metrics.lineHeight) * 0.5f + metrics.ascent;
         const f32 originX = runOriginX(inner, display, displayWidth);
         const u32 offset = composing_ ? compositionCaret_ : caret_;
@@ -642,7 +642,7 @@ namespace cx {
             // keep the historical measure(prefix) position, mirrored for RTL.
             const bool rtl = cx::textDirection(display) == cx::TextDirection::Rtl;
             const cx::StringView prefix = composing_ ? cx::StringView(composition_, compositionCaret_) : cx::StringView(Value().data(), caret_);
-            const f32 prefixWidth = bricksTextBackend().measure(prefix, theme.textStyle);
+            const f32 prefixWidth = textBackend().measure(prefix, theme.textStyle);
 
             offsetX = rtl ? displayWidth - prefixWidth : prefixWidth;
         }
@@ -659,17 +659,17 @@ namespace cx {
 
         // paint() insets the focus ring before drawing; the caret rectangle must
         // land on the same pixel it draws at.
-        const Theme& theme = bricksTheme();
+        const Theme& theme = this->theme();
         const cx::StringView shown = composing_ ? cx::StringView(composition_, compositionLength_) : Value();
         const cx::StringView display = shown.empty() ? Hint() : shown;
-        const f32 displayWidth = display.empty() ? 0.0f : bricksTextBackend().measure(display, theme.textStyle);
+        const f32 displayWidth = display.empty() ? 0.0f : textBackend().measure(display, theme.textStyle);
 
         return caretRectIn(windowBounds().inset(theme.focusRingWidth), display, displayWidth);
     }
 
     void String::paint(DrawList& out) const {
-        const Theme& theme = bricksTheme();
-        const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
+        const Theme& theme = this->theme();
+        const TextMetrics metrics = textBackend().metrics(theme.textStyle);
         const Rect box = bounds();
         const bool down = Disabled();
         const bool ring = focused() && !down;
@@ -696,7 +696,7 @@ namespace cx {
         // End and Center are the other two places. An empty field aligns its
         // hint the same way. The text is not reordered here; the backend returns
         // visual-order glyphs and this only places the run.
-        const f32 displayWidth = display.empty() ? 0.0f : bricksTextBackend().measure(display, theme.textStyle);
+        const f32 displayWidth = display.empty() ? 0.0f : textBackend().measure(display, theme.textStyle);
         const f32 originX = runOriginX(inner, display, displayWidth);
         const Point origin{originX, baselineY};
 
@@ -722,8 +722,8 @@ namespace cx {
             } else {
                 // Very long hint: the historical logical-prefix span.
                 const bool rtl = cx::textDirection(display) == cx::TextDirection::Rtl;
-                const f32 beginWidth = bricksTextBackend().measure(cx::StringView(Value().data(), begin), theme.textStyle);
-                const f32 endWidth = bricksTextBackend().measure(cx::StringView(Value().data(), end), theme.textStyle);
+                const f32 beginWidth = textBackend().measure(cx::StringView(Value().data(), begin), theme.textStyle);
+                const f32 endWidth = textBackend().measure(cx::StringView(Value().data(), end), theme.textStyle);
                 const f32 from = rtl ? originX + displayWidth - endWidth : originX + beginWidth;
                 const f32 to = rtl ? originX + displayWidth - beginWidth : originX + endWidth;
 

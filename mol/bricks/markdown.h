@@ -112,6 +112,7 @@ namespace markdown {
       stl::Vector<ListItem> items{};
       stl::Vector<TableRow> tableRows{};
       stl::Vector<TableCell> tableCells{};
+      cx::TextBackend* backend = nullptr;
       stl::Vector<tex::Prim> texPrims{};
       stl::Vector<TexBox> texBoxes{};
 
@@ -121,7 +122,8 @@ namespace markdown {
 
     // Parses `markdown` into `out`; the document's source buffer owns the text all
     // spans point into.
-    void parse(stl::StringView markdown, Document &out) noexcept;
+    void parse(stl::StringView markdown, Document &out,
+               cx::TextBackend* backend = nullptr) noexcept;
 
     struct Prim {
       enum class Kind : u8 { Text, Rect, Round };
@@ -173,7 +175,7 @@ namespace markdown {
     // Text prims use baseline origins like cx::DrawList; rect/round prims use
     // top-left corners.
     void layout(Document const &doc, f32 width, Colors const &colors,
-                Layout &out) noexcept;
+                Layout &out, cx::TextBackend* backend = nullptr) noexcept;
 } // namespace markdown
 
 // Markdown text laid out and painted as a brick: headings, styled inline spans,

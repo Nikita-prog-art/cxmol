@@ -6,6 +6,8 @@
 #include <std/sys/types.h>
 
 namespace cx {
+    class Clipboard;
+
     // The two built-in looks. The token names are identical (`Theme` fields);
     // only the values differ, so no CSS, no style map and no per-brick branch
     // is involved in switching. `setTheme()` installs a preset; the bricks read
@@ -20,13 +22,14 @@ namespace cx {
     // The M1 brick set has exactly one look: a flat dark page with a raised
     // surface, a blue accent and muted secondary text. Every design decision is
     // a typed value in this struct; there are no CSS-like string maps and no
-    // per-instance color strings. A component always asks
-    // `bricksTheme()`/`bricksTextBackend()`, never a per-instance style.
+    // per-instance color strings. A component resolves its token through its
+    // attached view (`theme()`/`textBackend()`), never a per-instance style.
     //
-    // The process-wide theme is a single value so tests and apps can restyle the
-    // whole set in one place; mutating it does not invalidate anything by
-    // itself, so a caller that changes it while a tree is visible invalidates
-    // that tree (or redraws on the next scheduled frame).
+    // A ViewRoot owns a BricksContext in its arena; changing it does not
+    // invalidate anything by itself, so a caller that changes it while a tree is
+    // visible invalidates that tree (or redraws on the next scheduled frame).
+    // The process-wide functions below are the compatibility default for
+    // unattached views and tests.
     struct Theme {
         Color pageBackground = rgb(18, 20, 26);
         Color surface = rgb(32, 36, 46);
@@ -77,9 +80,20 @@ namespace cx {
     Theme lightTheme();
     Theme darkTheme();
 
-    // The one process-wide theme. Never null, never reallocated. Starts as
-    // `darkTheme()` so a brick set created without any theme call keeps the M1
-    // look; app/todo installs the light preset by default.
+    // Per-root presentation context. A ViewRoot may own one (created in its
+    // arena on first use); views attached to it resolve theme, text backend
+    // and clipboard through the root. Unattached views and legacy callers fall
+    // back to the process-wide default context below.
+    struct BricksContext {
+        Theme theme = Theme{};
+        ThemeKind kind = ThemeKind::Dark;
+        TextBackend* textBackend = nullptr;
+        Clipboard* clipboard = nullptr;
+    };
+
+    // The process-wide default theme. Kept as a compatibility fallback for
+    // unattached views and tests; an app should configure its ViewRoot context
+    // instead so each arena owns its presentation state.
     Theme const& bricksTheme();
 
     // Replaces the process-wide theme with custom values. Values are plain

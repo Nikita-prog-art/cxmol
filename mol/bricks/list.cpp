@@ -72,7 +72,7 @@ namespace cx {
             return RowHeight();
         }
 
-        return bricksTextBackend().metrics(bricksTheme().textStyle).lineHeight;
+        return textBackend().metrics(theme().textStyle).lineHeight;
     }
 
     u32 List::createdRows() const noexcept {

@@ -6,8 +6,8 @@
 
 namespace cx {
     Page::Page() noexcept {
-        setPadding(bricksTheme().padding);
-        setGap(bricksTheme().gap);
+        setPadding(theme().padding);
+        setGap(theme().gap);
         setAlign(TextAlign::Start);
     }
 
@@ -18,7 +18,7 @@ namespace cx {
             return 0.0f;
         }
 
-        return bricksTextBackend().metrics(bricksTheme().textStyle).lineHeight;
+        return textBackend().metrics(theme().textStyle).lineHeight;
     }
 
     namespace {
@@ -46,7 +46,7 @@ namespace cx {
         f32 width = children.w;
 
         if (title > 0.0f) {
-            const f32 titleWidth = bricksTextBackend().measure(Title(), bricksTheme().textStyle);
+            const f32 titleWidth = textBackend().measure(Title(), theme().textStyle);
 
             if (titleWidth > width) {
                 width = titleWidth;
@@ -74,7 +74,7 @@ namespace cx {
     }
 
     void Page::paint(DrawList& out) const {
-        const Theme& theme = bricksTheme();
+        const Theme& theme = this->theme();
 
         out.rect(bounds(), theme.pageBackground);
 
@@ -82,10 +82,10 @@ namespace cx {
             return;
         }
 
-        const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
+        const TextMetrics metrics = textBackend().metrics(theme.textStyle);
         const Rect box = contentBounds();
         const StringView title = Title();
-        const f32 titleWidth = bricksTextBackend().measure(title, theme.textStyle);
+        const f32 titleWidth = textBackend().measure(title, theme.textStyle);
         const f32 originX = box.x + textAlignOffset(Align(), textDirection(title), box.w, titleWidth);
 
         out.text(Point{originX, box.y + metrics.ascent}, title, theme.text);

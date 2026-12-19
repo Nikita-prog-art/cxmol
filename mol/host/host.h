@@ -8,6 +8,7 @@
 #include <std/sys/types.h>
 
 namespace cx {
+    class Clipboard;
     namespace gl {
         class GlSurface;
     }
@@ -238,6 +239,10 @@ namespace cx {
         Size size{1024.0f, 768.0f};
         f32 dpiScale = 1.0f;
         bool gl = false;
+        // Optional app-owned clipboard; nullptr keeps the process-wide default
+        // for standalone hosts/tests. A host with a system clipboard installs
+        // its hooks on this seam and uninstalls from the same one.
+        Clipboard* clipboard = nullptr;
     };
 
     // Window/event/present surface shared by every backend. One instance is one

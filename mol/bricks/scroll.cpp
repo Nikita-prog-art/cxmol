@@ -128,12 +128,11 @@ namespace cx {
         // One axis of the indicator: length proportional to the visible share,
         // position proportional to the clamped offset. Returns early when that
         // axis does not scroll.
-        void paintIndicator(DrawList& out, Rect view, f32 contentExtent, f32 viewExtent, f32 offset, bool vertical) {
+        void paintIndicator(DrawList& out, const Theme& theme, Rect view, f32 contentExtent, f32 viewExtent, f32 offset, bool vertical) {
             if (!(contentExtent > viewExtent) || !(viewExtent > 0.0f)) {
                 return;
             }
 
-            const Theme& theme = bricksTheme();
             f32 length = viewExtent * (viewExtent / contentExtent);
 
             if (length < theme.indicatorMinLength) {
@@ -167,12 +166,14 @@ namespace cx {
         const Size content = contentSize();
         const Point offset = scrollOffset();
 
-        paintIndicator(out, view, content.h, view.h, offset.y, true);
-        paintIndicator(out, view, content.w, view.w, offset.x, false);
+        const Theme& current = theme();
+
+        paintIndicator(out, current, view, content.h, view.h, offset.y, true);
+        paintIndicator(out, current, view, content.w, view.w, offset.x, false);
     }
 
     void Scroll::paint(DrawList& out) const {
-        out.rect(bounds(), bricksTheme().surface);
+        out.rect(bounds(), theme().surface);
 
         // A disabled container cannot be scrolled, so it does not advertise a
         // scrollbar; the surface still paints and the children keep their place.

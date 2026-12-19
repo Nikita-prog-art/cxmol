@@ -74,8 +74,8 @@ cx::TextStyle styleOf(u8 flags, f32 size) {
   return style;
 }
 
-Metrics textMetrics(stl::StringView text, cx::TextStyle style) {
-  cx::TextBackend &backend = cx::bricksTextBackend();
+Metrics textMetrics(cx::TextBackend &backend, stl::StringView text,
+                    cx::TextStyle style) {
   const cx::TextMetrics metrics = backend.metrics(style);
 
   return Metrics{backend.measure(text, style), metrics.ascent, metrics.descent};
@@ -257,6 +257,7 @@ bool delimiterForName(stl::StringView name, stl::StringView &out) {
 
 struct Parser {
   stl::StringView src{};
+  cx::TextBackend* backend = nullptr;
   size_t pos = 0;
   bool ok = true;
   bool display = false;
@@ -1195,7 +1196,7 @@ Metrics lay(Parser const &parser, u32 index, f32 size, f32 x, f32 baseline,
   case NodeKind::Symbol:
   case NodeKind::Text: {
     const cx::TextStyle style = styleOf(node.flags, size);
-    const Metrics m = textMetrics(node.text, style);
+    const Metrics m = textMetrics(*parser.backend, node.text, style);
 
     emitText(out, x, baseline, node.text, style);
 
@@ -1239,7 +1240,7 @@ Metrics lay(Parser const &parser, u32 index, f32 size, f32 x, f32 baseline,
                             ? lay(parser, node.b, size * 0.65f, 0, 0, false, nullptr)
                             : Metrics{};
     const cx::TextStyle baseStyle = styleOf(fMath, size);
-    const Metrics baseGlyph = textMetrics(stl::StringView(u8"√"), baseStyle);
+    const Metrics baseGlyph = textMetrics(*parser.backend, stl::StringView(u8"√"), baseStyle);
     f32 h0 = baseGlyph.asc + baseGlyph.desc;
 
     if (h0 <= 0.0f) {
@@ -1250,7 +1251,7 @@ Metrics lay(Parser const &parser, u32 index, f32 size, f32 x, f32 baseline,
     const f32 targetH = -ruleTop + rad.desc + 2.0f;
     const f32 scale = targetH > h0 ? targetH / h0 : 1.0f;
     const cx::TextStyle bigStyle = styleOf(fMath, size * scale);
-    const Metrics glyph = textMetrics(stl::StringView(u8"√"), bigStyle);
+    const Metrics glyph = textMetrics(*parser.backend, stl::StringView(u8"√"), bigStyle);
     const f32 idxW = node.b != none ? idx.w + 1.5f : 0.0f;
     const f32 radBase = baseline + ruleTop + glyph.asc;
     const f32 w = idxW + glyph.w + rad.w + 1.0f;
@@ -1383,7 +1384,7 @@ Metrics lay(Parser const &parser, u32 index, f32 size, f32 x, f32 baseline,
   case NodeKind::Op: {
     const f32 drawnSize = opSize(node.flags, size, parser.display);
     const cx::TextStyle style = styleOf(fMath, drawnSize);
-    const Metrics m = textMetrics(node.text, style);
+    const Metrics m = textMetrics(*parser.backend, node.text, style);
 
     emitText(out, x, baseline, node.text, style);
 
@@ -1530,7 +1531,7 @@ Metrics lay(Parser const &parser, u32 index, f32 size, f32 x, f32 baseline,
     if (hasDelims) {
       const stl::StringView probe =
           leftDelim.empty() ? stl::StringView(u8"(") : leftDelim;
-      const Metrics baseGlyph = textMetrics(probe, styleOf(fMath, size));
+      const Metrics baseGlyph = textMetrics(*parser.backend, probe, styleOf(fMath, size));
       f32 h0 = baseGlyph.asc + baseGlyph.desc;
 
       if (h0 <= 0.0f) {
@@ -1544,13 +1545,13 @@ Metrics lay(Parser const &parser, u32 index, f32 size, f32 x, f32 baseline,
       delimStyle = styleOf(fMath, delimSize);
 
       if (!leftDelim.empty()) {
-        leftW = textMetrics(leftDelim, delimStyle).w;
+        leftW = textMetrics(*parser.backend, leftDelim, delimStyle).w;
       }
       if (!rightDelim.empty()) {
-        rightW = textMetrics(rightDelim, delimStyle).w;
+        rightW = textMetrics(*parser.backend, rightDelim, delimStyle).w;
       }
 
-      const cx::TextMetrics dm = cx::bricksTextBackend().metrics(delimStyle);
+      const cx::TextMetrics dm = parser.backend->metrics(delimStyle);
 
       delimBase = center + (dm.ascent - dm.descent) * 0.5f;
     }
@@ -1568,7 +1569,7 @@ Metrics lay(Parser const &parser, u32 index, f32 size, f32 x, f32 baseline,
     f32 desc = top + totalH;
 
     if (hasDelims) {
-      const cx::TextMetrics dm = cx::bricksTextBackend().metrics(delimStyle);
+      const cx::TextMetrics dm = parser.backend->metrics(delimStyle);
       const f32 delimAsc = -(delimBase - dm.ascent);
 
       if (delimAsc > asc) {
@@ -1674,7 +1675,7 @@ Metrics lay(Parser const &parser, u32 index, f32 size, f32 x, f32 baseline,
     const f32 target = body.asc + body.desc + 4.0f;
     const stl::StringView probe =
         hasLeft ? node.text : node.text2;
-    const Metrics baseGlyph = textMetrics(probe, styleOf(fMath, size));
+    const Metrics baseGlyph = textMetrics(*parser.backend, probe, styleOf(fMath, size));
     f32 h0 = baseGlyph.asc + baseGlyph.desc;
 
     if (h0 <= 0.0f) {
@@ -1683,9 +1684,9 @@ Metrics lay(Parser const &parser, u32 index, f32 size, f32 x, f32 baseline,
 
     const f32 scale = target > h0 ? target / h0 : 1.0f;
     const cx::TextStyle delimStyle = styleOf(fMath, size * scale);
-    const cx::TextMetrics dm = cx::bricksTextBackend().metrics(delimStyle);
-    const f32 leftW = hasLeft ? textMetrics(node.text, delimStyle).w : 0.0f;
-    const f32 rightW = hasRight ? textMetrics(node.text2, delimStyle).w : 0.0f;
+    const cx::TextMetrics dm = parser.backend->metrics(delimStyle);
+    const f32 leftW = hasLeft ? textMetrics(*parser.backend, node.text, delimStyle).w : 0.0f;
+    const f32 rightW = hasRight ? textMetrics(*parser.backend, node.text2, delimStyle).w : 0.0f;
     const f32 center = (body.desc - body.asc) * 0.5f;
     const f32 delimBase = center + (dm.ascent - dm.descent) * 0.5f;
     const f32 w = (hasLeft ? leftW + gap : 0.0f) + body.w +
@@ -1730,7 +1731,8 @@ Metrics lay(Parser const &parser, u32 index, f32 size, f32 x, f32 baseline,
 
 } // namespace
 
-Result layout(stl::StringView formula, f32 baseSize, bool display) noexcept {
+Result layout(stl::StringView formula, f32 baseSize, bool display,
+              TextBackend* backend) noexcept {
   Result result;
 
   if (formula.length() == 0) {
@@ -1741,6 +1743,7 @@ Result layout(stl::StringView formula, f32 baseSize, bool display) noexcept {
 
   parser.src = formula;
   parser.display = display;
+  parser.backend = backend != nullptr ? backend : &cx::bricksTextBackend();
 
   const u32 root = parser.parseExpression();
 

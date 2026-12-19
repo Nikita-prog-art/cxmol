@@ -19,6 +19,11 @@ namespace cx {
     // modules speak one layout language.
 
     class ViewRoot;
+    class TextBackend;
+    class Clipboard;
+    struct BricksContext;
+    struct Theme;
+    enum class ThemeKind : u8;
 
     // Cursor is defined by mol/host (host.h): a view requests a shape while it
     // is hovered, ViewRoot::cursor() reports the request of the hover chain and
@@ -70,6 +75,12 @@ namespace cx {
 
         // The root driving dirtiness for this node, or null when detached.
         ViewRoot* root() const noexcept;
+
+        // Presentation context: resolved through the attached root, or the
+        // process-wide default when this view is standalone/unattached.
+        Theme const& theme() const noexcept;
+        TextBackend& textBackend() const noexcept;
+        Clipboard& clipboard() const noexcept;
 
         // Appends an already constructed child. Children are arranged, painted
         // and hit-tested in insertion order, so the last child is on top. The
@@ -545,6 +556,18 @@ namespace cx {
         // Never freed while the tree lives, which is what makes the view safe.
         stl::StringView intern(stl::StringView text);
 
+        // Per-root presentation context, allocated in this root's arena on
+        // first use. Setting a theme or backend switches the whole tree to the
+        // owned context without touching process-wide state.
+        BricksContext& context() noexcept;
+        Theme const& theme() const noexcept;
+        TextBackend& textBackend() const noexcept;
+        Clipboard& clipboard() const noexcept;
+        void setBricksTheme(Theme const& theme);
+        void setTheme(ThemeKind kind) noexcept;
+        void setTextBackend(TextBackend* backend) noexcept;
+        void setClipboard(Clipboard* clipboard) noexcept;
+
         // True when a change is pending or the backing Frame has work: the host
         // loop paints when this is true.
         bool frameNeeded() const noexcept;
@@ -652,6 +675,7 @@ namespace cx {
 
         Frame frame_;
         stl::ObjPool::Ref pool_;
+        BricksContext* context_ = nullptr;
         View* root_ = nullptr;
         View* focusedView_ = nullptr;
         View* hoveredView_ = nullptr;

@@ -314,8 +314,8 @@ namespace cx {
             return;
         }
 
-        TextBackend& backend = bricksTextBackend();
-        const TextStyle style = bricksTheme().textStyle;
+        TextBackend& backend = textBackend();
+        const TextStyle style = theme().textStyle;
         const BlockLayout probe = layoutBlock(backend, value, style, textWidth, nullptr, 0);
         const size_t bytes = probe.count * sizeof(BlockLine);
 
@@ -331,11 +331,11 @@ namespace cx {
     }
 
     f32 TextArea::textInsetX() const noexcept {
-        return bricksTheme().insetX;
+        return theme().insetX;
     }
 
     f32 TextArea::textInsetY() const noexcept {
-        return bricksTheme().insetY;
+        return theme().insetY;
     }
 
     u32 TextArea::lineOfCaret() const {
@@ -376,7 +376,7 @@ namespace cx {
             return 0.0f;
         }
 
-        return bricksTextBackend().measure(value.suffix(value.length() - line.begin).prefix(offset - line.begin), bricksTheme().textStyle);
+        return textBackend().measure(value.suffix(value.length() - line.begin).prefix(offset - line.begin), theme().textStyle);
     }
 
     void TextArea::ensureCaretVisible(Rect textBox) const {
@@ -406,8 +406,8 @@ namespace cx {
     }
 
     Size TextArea::measureContent(Constraints constraints) const {
-        const Theme& theme = bricksTheme();
-        const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
+        const Theme& theme = this->theme();
+        const TextMetrics metrics = textBackend().metrics(theme.textStyle);
         const f32 ix = theme.insetX;
         const f32 iy = theme.insetY;
         const f32 preferred = 320.0f;
@@ -497,7 +497,7 @@ namespace cx {
 
         const BlockLine* lines = static_cast<const BlockLine*>(lines_.data());
         const cx::StringView value = Value();
-        const u32 offset = blockOffsetAtX(bricksTextBackend(), value, bricksTheme().textStyle, lines[target], desiredX_);
+        const u32 offset = blockOffsetAtX(textBackend(), value, theme().textStyle, lines[target], desiredX_);
 
         moveCaret(offset, extend);
     }
@@ -521,7 +521,7 @@ namespace cx {
     }
 
     Rect TextArea::textBoxRect() const {
-        const Theme& theme = bricksTheme();
+        const Theme& theme = this->theme();
         const bool ring = focused() && !Disabled() && !Flat();
         const f32 ringWidth = ring ? theme.focusRingWidth : 0.0f;
         const Rect box = windowBounds().inset(ringWidth);
@@ -559,10 +559,10 @@ namespace cx {
         const BlockLine* lines = static_cast<const BlockLine*>(lines_.data());
         const BlockLine& line = lines[static_cast<size_t>(lineIndex)];
         const f32 localX = windowPoint.x - textBox.x;
-        const Theme& theme = bricksTheme();
+        const Theme& theme = this->theme();
 
         if (!clusterUnderPoint || line.end <= line.begin) {
-            return blockOffsetAtX(bricksTextBackend(), Value(), theme.textStyle, line, localX);
+            return blockOffsetAtX(textBackend(), Value(), theme.textStyle, line, localX);
         }
 
         const cx::StringView value = Value();
@@ -578,8 +578,8 @@ namespace cx {
             }
 
             const f32 x1 = next == lineText.length()
-                               ? bricksTextBackend().measure(lineText, theme.textStyle)
-                               : bricksTextBackend().measure(lineText.prefix(next), theme.textStyle);
+                               ? textBackend().measure(lineText, theme.textStyle)
+                               : textBackend().measure(lineText.prefix(next), theme.textStyle);
 
             if (localX < x1 || next == lineText.length()) {
                 return line.begin + at;
@@ -703,8 +703,8 @@ namespace cx {
     }
 
     Rect TextArea::caretRectIn(Rect textBox) const {
-        const Theme& theme = bricksTheme();
-        const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
+        const Theme& theme = this->theme();
+        const TextMetrics metrics = textBackend().metrics(theme.textStyle);
         const u32 line = lineOfCaret();
         const f32 x = textBox.x + caretXInLine(line);
         const f32 y = textBox.y + static_cast<f32>(line) * layout_.lineHeight - scrollY_;
@@ -718,7 +718,7 @@ namespace cx {
             return Rect{};
         }
 
-        const Theme& theme = bricksTheme();
+        const Theme& theme = this->theme();
         const bool ring = focused() && !Disabled() && !Flat();
         const f32 ringWidth = ring ? theme.focusRingWidth : 0.0f;
         const Rect box = windowBounds().inset(ringWidth);
@@ -995,8 +995,8 @@ namespace cx {
     }
 
     void TextArea::paint(DrawList& out) const {
-        const Theme& theme = bricksTheme();
-        TextBackend& backend = bricksTextBackend();
+        const Theme& theme = this->theme();
+        TextBackend& backend = textBackend();
         const TextMetrics metrics = backend.metrics(theme.textStyle);
         const Rect box = bounds();
         const bool down = Disabled();
