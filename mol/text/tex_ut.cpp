@@ -209,6 +209,28 @@ STD_TEST_SUITE(ChatTex) {
     STD_INSIST(left->x < right->x);
   }
 
+  STD_TEST(BoxedDrawsFrameAroundItsArgument) {
+    const cx::tex::Result boxed =
+        cx::tex::layout(StringView(u8"\\boxed{7.96}"), 16.0f, true);
+
+    STD_INSIST(boxed.ok);
+
+    const cx::tex::Prim *text = findPrim(boxed, StringView(u8"7.96"));
+
+    STD_INSIST(text != nullptr);
+    STD_INSIST(countRects(boxed) == 4);
+    STD_INSIST(boxed.width > 0.0f);
+    STD_INSIST(boxed.ascent > 0.0f);
+    STD_INSIST(boxed.descent > 0.0f);
+
+    const cx::tex::Result full = cx::tex::layout(
+        StringView(u8"\\sqrt{\\frac{67+38e+167\\pi+\\ln(8)}{11}}\\approx\\boxed{7.960242825}"),
+        16.0f, true);
+
+    STD_INSIST(full.ok);
+    STD_INSIST(findPrim(full, StringView(u8"7.960242825")) != nullptr);
+  }
+
   STD_TEST(TextCommandStaysUprightBetweenTerms) {
     const cx::tex::Result result =
         cx::tex::layout(StringView(u8"a\\text{ and }b"), 16.0f, false);

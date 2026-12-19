@@ -35,6 +35,7 @@ enum class NodeKind : u8 {
   Matrix,
   Delimited,
   Text,
+  Boxed,
 };
 
 struct Node {
@@ -835,6 +836,15 @@ struct Parser {
       return addNode(node);
     }
 
+    if (name == stl::StringView("boxed")) {
+      Node node;
+
+      node.kind = NodeKind::Boxed;
+      node.a = parseArg();
+
+      return addNode(node);
+    }
+
     if (name == stl::StringView("quad")) {
       return space(1.0f);
     }
@@ -1626,6 +1636,27 @@ Metrics lay(Parser const &parser, u32 index, f32 size, f32 x, f32 baseline,
         emitText(out, originX + contentX + contentW + gap,
                  baseline + delimBase, rightDelim, delimStyle);
       }
+    }
+
+    return Metrics{w, asc, desc};
+  }
+  case NodeKind::Boxed: {
+    const Metrics body = lay(parser, node.a, size, 0, 0, false, nullptr);
+    const f32 padX = 0.18f * size;
+    const f32 padY = 0.12f * size;
+    const f32 w = body.w + 2.0f * padX;
+    const f32 asc = body.asc + padY;
+    const f32 desc = body.desc + padY;
+    const f32 h = asc + desc;
+
+    if (emit) {
+      const f32 top = baseline - asc;
+
+      lay(parser, node.a, size, x + padX, baseline, true, out);
+      emitRect(out, x, top, w, 1.0f);
+      emitRect(out, x, top + h - 1.0f, w, 1.0f);
+      emitRect(out, x, top, 1.0f, h);
+      emitRect(out, x + w - 1.0f, top, 1.0f, h);
     }
 
     return Metrics{w, asc, desc};
