@@ -11,10 +11,11 @@
 // it scrolls correctly inside a Scroll ancestor.
 //
 // Supported Markdown: ATX headings, bold/italic, inline code, fenced code
-// cards, bullet/ordered (nested) lists, blockquotes, horizontal rules, links
-// (styled and underlined; not clickable) and inline `$...$` / `\(...\)` or
-// display `$$...$$` / `\[...\]` TeX through mol/text/tex.h. Unsupported TeX
-// sources are kept as visible source text.
+// cards (with language-aware syntax highlighting and a generic fallback),
+// GFM pipe tables, bullet/ordered (nested) lists, blockquotes, horizontal
+// rules, links (styled and underlined; not clickable) and inline `$...$` /
+// `\(...\)` or display `$$...$$` / `\[...\]` TeX through mol/text/tex.h.
+// Unsupported TeX sources are kept as visible source text.
 
 #include <mol/bricks/theme.h>
 #include <mol/prop/prop.h>
@@ -53,6 +54,7 @@ namespace markdown {
       Quote,
       DisplayMath,
       Rule,
+      Table,
     };
 
     struct ListItem {
@@ -63,6 +65,21 @@ namespace markdown {
       stl::StringView marker{}; // ordered marker ("12.") into the source
     };
 
+    // GFM table alignment. Cells store their own alignment so a renderer does
+    // not have to consult the separator row again.
+    enum class TableAlign : u8 { Left, Center, Right };
+
+    struct TableCell {
+      u32 spanFirst = 0;
+      u32 spanCount = 0;
+      TableAlign align = TableAlign::Left;
+    };
+
+    struct TableRow {
+      u32 cellFirst = 0;
+      u32 cellCount = 0;
+    };
+
     struct Block {
       BlockKind kind = BlockKind::Paragraph;
       u8 level = 0; // heading 1..6
@@ -71,6 +88,10 @@ namespace markdown {
       u32 itemFirst = 0;
       u32 itemCount = 0;
       u32 math = 0xFFFFFFFFu; // DisplayMath TexBox index
+      u32 rowFirst = 0;       // Table rows into Document::tableRows
+      u32 rowCount = 0;
+      u32 columnCount = 0;
+      stl::StringView language{}; // Code fence info token (source-owned)
     };
 
     struct TexBox {
@@ -89,6 +110,8 @@ namespace markdown {
       stl::Vector<Block> blocks{};
       stl::Vector<Span> spans{};
       stl::Vector<ListItem> items{};
+      stl::Vector<TableRow> tableRows{};
+      stl::Vector<TableCell> tableCells{};
       stl::Vector<tex::Prim> texPrims{};
       stl::Vector<TexBox> texBoxes{};
 
@@ -120,12 +143,22 @@ namespace markdown {
       cx::Color link{};
       cx::Color codeBackground{};
       cx::Color codeText{};
+      cx::Color codeKeyword = cx::rgb(198, 120, 221);
+      cx::Color codeType = cx::rgb(229, 192, 123);
+      cx::Color codeFunction = cx::rgb(97, 175, 239);
+      cx::Color codeString = cx::rgb(152, 195, 121);
+      cx::Color codeNumber = cx::rgb(209, 154, 102);
+      cx::Color codeComment = cx::rgb(120, 126, 136);
+      cx::Color codeOperator = cx::rgb(180, 180, 180);
+      cx::Color codePunctuation = cx::rgb(170, 170, 170);
       cx::Color rule{};
       cx::Color heading{};
       cx::Color quoteBar{};
       cx::Color quoteText{};
       cx::Color inlineCodeBackground{};
       cx::Color inlineCodeText{};
+      cx::Color tableHeader = cx::rgba(255, 255, 255, 12);
+      cx::Color tableBorder = cx::rgba(255, 255, 255, 24);
     };
 
     struct Layout {

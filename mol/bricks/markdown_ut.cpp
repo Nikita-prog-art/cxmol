@@ -16,6 +16,16 @@ cx::markdown::Colors testColors() {
   c.link = cx::rgb(1, 2, 3);
   c.codeBackground = cx::rgb(40, 40, 40);
   c.codeText = cx::rgb(200, 200, 200);
+  c.codeKeyword = cx::rgb(198, 120, 221);
+  c.codeType = cx::rgb(229, 192, 123);
+  c.codeFunction = cx::rgb(97, 175, 239);
+  c.codeString = cx::rgb(152, 195, 121);
+  c.codeNumber = cx::rgb(209, 154, 102);
+  c.codeComment = cx::rgb(120, 126, 136);
+  c.codeOperator = cx::rgb(180, 180, 180);
+  c.codePunctuation = cx::rgb(170, 170, 170);
+  c.tableHeader = cx::rgb(36, 36, 38);
+  c.tableBorder = cx::rgb(70, 70, 70);
   c.rule = cx::rgb(70, 70, 70);
   c.heading = cx::rgb(255, 255, 255);
   c.quoteBar = cx::rgb(90, 90, 90);
@@ -181,19 +191,37 @@ STD_TEST_SUITE(ChatMarkdown) {
 
     STD_INSIST(doc.blocks.length() == 1);
     STD_INSIST(doc.blocks[0].kind == cx::markdown::BlockKind::Code);
+    STD_INSIST(doc.blocks[0].language == StringView(u8"cpp"));
 
     const cx::markdown::Colors colors = testColors();
     cx::markdown::Layout layout;
 
     cx::markdown::layout(doc, 480.0f, colors, layout);
 
-    const cx::markdown::Prim *line0 = findText(layout, StringView(u8"int a = 1;"));
-    const cx::markdown::Prim *line1 = findText(layout, StringView(u8"long b = 2;"));
+    const cx::markdown::Prim *line0 = findText(layout, StringView(u8"int"));
+    const cx::markdown::Prim *line1 = findText(layout, StringView(u8"long"));
+    const cx::markdown::Prim *first = findText(layout, StringView(u8"1"));
 
     STD_INSIST(line0 != nullptr && line1 != nullptr);
+    STD_INSIST(first != nullptr);
     STD_INSIST(line0->style.family == cx::FontFamily::Mono);
     STD_INSIST(line1->y > line0->y);
     STD_INSIST(countKind(layout, cx::markdown::Prim::Kind::Round) >= 1);
+
+    // The readable line text still comes back whole from selection runs.
+    bool firstLine = false;
+    bool secondLine = false;
+
+    for (size_t i = 0; i < layout.selectRuns.length(); ++i) {
+      if (layout.selectRuns[i].text == StringView(u8"int a = 1;")) {
+        firstLine = true;
+      }
+      if (layout.selectRuns[i].text == StringView(u8"long b = 2;")) {
+        secondLine = true;
+      }
+    }
+
+    STD_INSIST(firstLine && secondLine);
 
     bool card = false;
 
@@ -207,6 +235,166 @@ STD_TEST_SUITE(ChatMarkdown) {
     }
 
     STD_INSIST(card);
+  }
+
+  STD_TEST(KnownLanguageGetsKeywordTypeStringNumberCommentColors) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::markdown::Document doc;
+    cx::markdown::parse(
+        StringView(u8"```cpp\nint answer = 42; // note\nconst char* s = "
+                   u8"\"hi\";\n```"),
+        doc);
+
+    const cx::markdown::Colors colors = testColors();
+    cx::markdown::Layout layout;
+
+    cx::markdown::layout(doc, 520.0f, colors, layout);
+
+    const cx::markdown::Prim *type = findText(layout, StringView(u8"int"));
+    const cx::markdown::Prim *number = findText(layout, StringView(u8"42"));
+    const cx::markdown::Prim *constant =
+        findText(layout, StringView(u8"const"));
+    const cx::markdown::Prim *comment =
+        findText(layout, StringView(u8"// note"));
+    const cx::markdown::Prim *string =
+        findText(layout, StringView(u8"\"hi\""));
+
+    STD_INSIST(type != nullptr && sameColor(type->color, colors.codeType));
+    STD_INSIST(number != nullptr &&
+               sameColor(number->color, colors.codeNumber));
+    STD_INSIST(constant != nullptr &&
+               sameColor(constant->color, colors.codeKeyword));
+    STD_INSIST(comment != nullptr &&
+               sameColor(comment->color, colors.codeComment));
+    STD_INSIST(string != nullptr &&
+               sameColor(string->color, colors.codeString));
+  }
+
+  STD_TEST(UnknownLanguageFallsBackToGenericHighlighting) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::markdown::Document doc;
+    cx::markdown::parse(
+        StringView(u8"```weirdlang\nfoo = 42; // tail\n\"str\"\n```"), doc);
+
+    const cx::markdown::Colors colors = testColors();
+    cx::markdown::Layout layout;
+
+    cx::markdown::layout(doc, 420.0f, colors, layout);
+
+    const cx::markdown::Prim *number = findText(layout, StringView(u8"42"));
+    const cx::markdown::Prim *comment =
+        findText(layout, StringView(u8"// tail"));
+    const cx::markdown::Prim *string =
+        findText(layout, StringView(u8"\"str\""));
+    const cx::markdown::Prim *plain = findText(layout, StringView(u8"foo "));
+
+    STD_INSIST(number != nullptr &&
+               sameColor(number->color, colors.codeNumber));
+    STD_INSIST(comment != nullptr &&
+               sameColor(comment->color, colors.codeComment));
+    STD_INSIST(string != nullptr &&
+               sameColor(string->color, colors.codeString));
+    STD_INSIST(plain != nullptr && sameColor(plain->color, colors.codeText));
+  }
+
+  STD_TEST(PipeTablesParseCellsAlignmentsAndDemoStyleRules) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::markdown::Document doc;
+    cx::markdown::parse(
+        StringView(u8"| Name | Value |\n| :--- | ---: |\n| alpha | 1 |\n| "
+                   u8"beta | 22 |"),
+        doc);
+
+    STD_INSIST(doc.blocks.length() == 1);
+    STD_INSIST(doc.blocks[0].kind == cx::markdown::BlockKind::Table);
+    STD_INSIST(doc.blocks[0].columnCount == 2);
+    STD_INSIST(doc.blocks[0].rowCount == 3);
+    STD_INSIST(doc.tableRows.length() == 3);
+    STD_INSIST(doc.tableCells.length() == 6);
+    STD_INSIST(doc.tableCells[0].align ==
+               cx::markdown::TableAlign::Left);
+    STD_INSIST(doc.tableCells[1].align ==
+               cx::markdown::TableAlign::Right);
+
+    const cx::markdown::Colors colors = testColors();
+    cx::markdown::Layout layout;
+
+    cx::markdown::layout(doc, 420.0f, colors, layout);
+
+    const cx::markdown::Prim *name = findText(layout, StringView(u8"Name"));
+    const cx::markdown::Prim *value = findText(layout, StringView(u8"Value"));
+    const cx::markdown::Prim *alpha = findText(layout, StringView(u8"alpha"));
+    const cx::markdown::Prim *one = findText(layout, StringView(u8"1"));
+    const cx::markdown::Prim *beta = findText(layout, StringView(u8"beta"));
+    const cx::markdown::Prim *twentytwo = findText(layout, StringView(u8"22"));
+
+    STD_INSIST(name != nullptr && value != nullptr);
+    STD_INSIST(alpha != nullptr && one != nullptr);
+    STD_INSIST(beta != nullptr && twentytwo != nullptr);
+    STD_INSIST(alpha->x < one->x);
+    STD_INSIST(beta->y > alpha->y);
+    STD_INSIST(twentytwo->y > one->y);
+    // The demo table is borderless: only horizontal row rules, no vertical grid.
+    size_t rules = 0;
+    size_t verticals = 0;
+
+    for (size_t i = 0; i < layout.prims.length(); ++i) {
+      const cx::markdown::Prim &prim = layout.prims[i];
+
+      if (prim.kind == cx::markdown::Prim::Kind::Rect &&
+          sameColor(prim.color, colors.tableBorder)) {
+        if (prim.h == 1.0f) {
+          ++rules;
+        }
+        if (prim.w == 1.0f) {
+          ++verticals;
+        }
+      }
+    }
+
+    STD_INSIST(rules == 3);
+    STD_INSIST(verticals == 0);
+  }
+
+  STD_TEST(TableInterruptsAParagraphWithoutABlankLine) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::markdown::Document doc;
+    cx::markdown::parse(
+        StringView(u8"intro\n| a | b |\n|---|---|\n| 1 | 2 |"), doc);
+
+    STD_INSIST(doc.blocks.length() == 2);
+    STD_INSIST(doc.blocks[0].kind == cx::markdown::BlockKind::Paragraph);
+    STD_INSIST(doc.blocks[1].kind == cx::markdown::BlockKind::Table);
+
+    const cx::markdown::Colors colors = testColors();
+    cx::markdown::Layout layout;
+
+    cx::markdown::layout(doc, 320.0f, colors, layout);
+    STD_INSIST(findText(layout, StringView(u8"intro")) != nullptr);
+    STD_INSIST(findText(layout, StringView(u8"a")) != nullptr);
+    STD_INSIST(findText(layout, StringView(u8"2")) != nullptr);
+  }
+
+  STD_TEST(SelectingTableCopiesCellsAndRows) {
+    cx::setBricksTextBackend(nullptr);
+
+    cx::MarkdownView *view = new cx::MarkdownView();
+
+    view->setText(StringView(u8"| Name | Value |\n| :--- | ---: |\n| alpha "
+                             u8"| 1 |\n| beta | 22 |"));
+    view->arrange(cx::Rect{0.0f, 0.0f, 420.0f, 300.0f});
+    view->setSelection(0u, view->selectableLength());
+
+    stl::Buffer copied;
+
+    view->appendSelectedText(copied);
+    STD_INSIST(StringView(copied) ==
+               StringView(u8"Name Value\nalpha 1\nbeta 22"));
+    delete view;
   }
 
   STD_TEST(QuoteDrawsABarAndUsesQuoteColors) {
