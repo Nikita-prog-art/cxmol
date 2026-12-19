@@ -192,6 +192,8 @@ STD_TEST_SUITE(HostQt6Map) {
 
 #if CX_HOST_HAS_QT6
 namespace {
+    cx::ViewRoot& testRoot() { static cx::ViewRoot root; return root; }
+
     // A view that turns a primary-button press into damage: enough of a real
     // scene to prove that events polled from the adapter drive cxmol's input
     // path, not just the host queue.
@@ -577,6 +579,8 @@ STD_TEST_SUITE(HostQt6) {
         surface.resize(cx::Size{64.0f, 48.0f});
 
         cx::Scroll scroll;
+
+        scroll.useContext(testRoot().context());
         cx::ViewRoot viewRoot;
         viewRoot.setRoot(&scroll);
         scroll.setContentHeight(400.0f);

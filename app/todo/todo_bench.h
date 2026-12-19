@@ -136,10 +136,10 @@ inline void todoBenchPresentCpu(void* ctx, cx::DrawList const& list, cx::Canvas&
     cx::rasterize(list, canvas, static_cast<cx::TextBackend*>(ctx));
 }
 
-// Runs the benchmark. The caller installs the text backend first
-// (`cx::setBricksTextBackend`): a valid SdlTtfBackend in the app, the
-// deterministic stub in tests.
-inline TodoBenchResult runTodoBench(TodoBenchConfig const& config = {}, TodoBenchPresenter presenter = TodoBenchPresenter{&todoBenchPresentCpu, nullptr}) {
+// Runs the benchmark with the presentation choices (theme, text backend) owned
+// by the app run; null presentation keeps the root defaults (dark theme, stub
+// backend) for tests.
+inline TodoBenchResult runTodoBench(TodoBenchConfig const& config = {}, TodoBenchPresenter presenter = TodoBenchPresenter{&todoBenchPresentCpu, nullptr}, TodoPresentation const* presentation = nullptr) {
     TodoBenchResult result;
 
     result.budgetUs = config.budgetUs;
@@ -147,7 +147,7 @@ inline TodoBenchResult runTodoBench(TodoBenchConfig const& config = {}, TodoBenc
     result.canvasHeight = static_cast<u32>(config.canvas.h);
     result.steps = config.steps;
 
-    TodoHarness harness(config.canvas, config.rows);
+    TodoHarness harness(config.canvas, config.rows, presentation);
 
     // Deterministic, varied rows: "item 0" .. "item 9999", every third one
     // completed so the muted tone and the toggle label ("undo") are exercised.
@@ -177,7 +177,7 @@ inline TodoBenchResult runTodoBench(TodoBenchConfig const& config = {}, TodoBenc
     cx::List& list = *harness.app().Items();
     cx::DrawList& drawList = harness.lastFrame();
     cx::Canvas canvas = harness.canvas();
-    cx::TextBackend* backend = &cx::bricksTextBackend();
+    cx::TextBackend* backend = &root.textBackend();
 
     // The scroll position is over the middle of the list, which is the only
     // scrollable view in the tree.

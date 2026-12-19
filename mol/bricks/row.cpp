@@ -18,11 +18,15 @@ namespace cx {
         }
     }
 
-    Row::Row() noexcept {
-        setGap(theme().gap);
-    }
+    Row::Row() noexcept = default;
 
     Row::~Row() = default;
+
+    void Row::contextAttached() {
+        if (!gapExplicit_) {
+            setGap(theme().gap);
+        }
+    }
 
     Size Row::measureContent(Constraints constraints) const {
         return flex_.measure(*this, constraints, rowStyle(Gap()));

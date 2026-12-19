@@ -4,11 +4,6 @@
 
 namespace cx {
     namespace {
-        // Process-wide state created before any view paints, like the bricks'
-        // theme/backend globals: no function-local static guard on the paste
-        // path.
-        Clipboard activeClipboard;
-
         // Largest editing-cluster boundary at or before `limit`, so the stored
         // copy never ends inside a code point or between a base and its marks.
         u32 clusterFloor(stl::StringView text, u32 limit) noexcept {
@@ -117,9 +112,5 @@ namespace cx {
 
     u64 Clipboard::systemWrites() const noexcept {
         return systemWrites_;
-    }
-
-    Clipboard& clipboard() noexcept {
-        return activeClipboard;
     }
 }

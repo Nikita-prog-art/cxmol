@@ -8,6 +8,8 @@
 using namespace stl;
 
 namespace {
+    cx::ViewRoot& testRoot() { static cx::ViewRoot root; return root; }
+
 cx::markdown::Colors testColors() {
   cx::markdown::Colors c{};
 
@@ -79,8 +81,7 @@ size_t countBlock(const cx::markdown::Document &doc, cx::markdown::BlockKind kin
 
 STD_TEST_SUITE(ChatMarkdown) {
   STD_TEST(InlineStylesBecomeStyledPrims) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::markdown::Document doc;
     cx::markdown::parse(
         StringView(u8"plain **bold** *italic* `code` [link](https://example.com)"),
@@ -130,8 +131,7 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(HeadingsListsAndRulesHaveTheirBlocks) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::markdown::Document doc;
     cx::markdown::parse(
         StringView(u8"# Title\n\nSome text\n\n- one\n- two\n\n1. first\n2. "
@@ -183,8 +183,7 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(CodeBlockDrawsACardWithMonospaceLines) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::markdown::Document doc;
     cx::markdown::parse(
         StringView(u8"```cpp\nint a = 1;\nlong b = 2;\n```"), doc);
@@ -238,8 +237,7 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(KnownLanguageGetsKeywordTypeStringNumberCommentColors) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::markdown::Document doc;
     cx::markdown::parse(
         StringView(u8"```cpp\nint answer = 42; // note\nconst char* s = "
@@ -272,8 +270,7 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(UnknownLanguageFallsBackToGenericHighlighting) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::markdown::Document doc;
     cx::markdown::parse(
         StringView(u8"```weirdlang\nfoo = 42; // tail\n\"str\"\n```"), doc);
@@ -300,8 +297,7 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(PipeTablesParseCellsAlignmentsAndDemoStyleRules) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::markdown::Document doc;
     cx::markdown::parse(
         StringView(u8"| Name | Value |\n| :--- | ---: |\n| alpha | 1 |\n| "
@@ -360,8 +356,7 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(TableInterruptsAParagraphWithoutABlankLine) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::markdown::Document doc;
     cx::markdown::parse(
         StringView(u8"intro\n| a | b |\n|---|---|\n| 1 | 2 |"), doc);
@@ -380,9 +375,11 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(SelectingTableCopiesCellsAndRows) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::MarkdownView *view = new cx::MarkdownView();
+    
+    view->useContext(testRoot().context());
+    view->useContext(testRoot().context());
 
     view->setText(StringView(u8"| Name | Value |\n| :--- | ---: |\n| alpha "
                              u8"| 1 |\n| beta | 22 |"));
@@ -398,8 +395,7 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(QuoteDrawsABarAndUsesQuoteColors) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::markdown::Document doc;
     cx::markdown::parse(StringView(u8"> quoted **text**"), doc);
 
@@ -435,8 +431,7 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(DisplayMathRendersAndUnsupportedFallsBackToSource) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::markdown::Document doc;
     cx::markdown::parse(
         StringView(u8"$$\\frac{1}{2}$$\n\n$$\\nope{x}$$"), doc);
@@ -458,8 +453,7 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(InlineMathUsesSmallerScriptsAndFallsBack) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::markdown::Document doc;
     cx::markdown::parse(StringView(u8"value $x^2$ and $\\nope$"), doc);
 
@@ -479,8 +473,7 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(AlignedMathColumnsLineUpThroughMarkdown) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::markdown::Document doc;
     cx::markdown::parse(
         StringView(u8"$$\n\\begin{aligned} x &= y \\\\ aa &= b \\end{aligned}\n$$"),
@@ -515,8 +508,7 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(ViewOwnsItsTextAndPaintsAtItsBounds) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::Pool pool;
     cx::ViewRoot root;
     auto *view = root.make<cx::MarkdownView>();
@@ -569,9 +561,11 @@ STD_TEST_SUITE(ChatMarkdown) {
   }
 
   STD_TEST(SelectsVisibleTextWithRawTexFormulas) {
-    cx::setBricksTextBackend(nullptr);
-
+    
     cx::MarkdownView* view = new cx::MarkdownView();
+    
+    view->useContext(testRoot().context());
+    view->useContext(testRoot().context());
     view->setText(StringView(u8"# Title\n\n**bold** and `code`\n\n"
                              u8"Inline $E=mc^2$ formula.\n\n"
                              u8"$$\\frac{1}{2}$$\n\n"

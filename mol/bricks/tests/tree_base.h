@@ -1,6 +1,6 @@
 #pragma once
 
-#include <mol/bricks/bricks.h>
+#include <mol/bricks/page.h>
 #include <mol/mem/mem.h>
 #include <mol/prop/prop.h>
 
@@ -14,8 +14,8 @@
 // them: `rows?` on the list binds `this->RowsMem()`. The `submit?` peer is not
 // declared here: molc generates both the declaration and an empty definition of
 // `virtual void addRow()` on the generated class, which an app subclass
-// overrides. The generated header names the brick types through the owning
-// class, so this base includes the whole brick set before the generated header.
+// overrides. The generated header includes the brick headers used by its tree;
+// the hand-written base only includes the brick it derives from.
 class BricksTreeRoot: public cx::Page {
 public:
     CX_PROP_MEM(u32, Rows)

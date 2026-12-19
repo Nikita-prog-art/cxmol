@@ -4,7 +4,14 @@
 // directories. Frame counts come from the real cx::Frame inside ViewRoot::paint,
 // so "one interaction, one frame" is asserted on production counters.
 
-#include <mol/bricks/bricks.h>
+#include <mol/bricks/button.h>
+#include <mol/bricks/label.h>
+#include <mol/bricks/list.h>
+#include <mol/bricks/page.h>
+#include <mol/bricks/row.h>
+#include <mol/bricks/scroll.h>
+#include <mol/bricks/string.h>
+#include <mol/bricks/theme.h>
 
 #include <mol/frame/frame.h>
 #include <mol/host/clipboard.h>
@@ -54,7 +61,7 @@ namespace {
     };
 
     // A text backend with a 20 px advance, so a test can prove a brick measures
-    // and paints through bricksTextBackend() instead of the stub metrics.
+    // and paints through textBackend() instead of the stub metrics.
     class WideBackend final: public cx::TextBackend {
     public:
         bool match(StringView family) const noexcept override {
@@ -107,7 +114,7 @@ namespace {
 
             u8* end = static_cast<u8*>(stl::formatU64Base10(rowIndex(), digits_));
             text_ = StringView(digits_, static_cast<size_t>(end - digits_));
-            out.text(cx::Point{bounds().x + 2.0f, bounds().y + 12.0f}, text_, cx::bricksTheme().text);
+            out.text(cx::Point{bounds().x + 2.0f, bounds().y + 12.0f}, text_, cx::darkTheme().text);
         }
 
         u32 bound() const noexcept {
@@ -337,9 +344,8 @@ STD_TEST_SUITE(BricksPage) {
     STD_TEST(ReservesATitleLineAndPaintsItThroughTheActiveBackend) {
         WideBackend wide;
 
-        cx::setBricksTextBackend(&wide);
-
         Bench bench;
+        bench.root.setTextBackend(&wide);
         auto* page = bench.root.make<cx::Page>();
         auto* leaf = bench.root.make<SizedLeaf>(cx::Size{50.0f, 20.0f});
 
@@ -371,9 +377,8 @@ STD_TEST_SUITE(BricksPage) {
         }
         STD_INSIST(titleFound);
 
-        // Back to the process-wide stub for the rest of the suite.
-        cx::setBricksTextBackend(nullptr);
-        STD_INSIST(cx::bricksTextBackend().metrics(cx::TextStyle{16.0f}).advance == cx::stubTextMetrics.advance);
+        bench.root.setTextBackend(nullptr);
+        STD_INSIST(bench.root.textBackend().metrics(cx::TextStyle{16.0f}).advance == cx::stubTextMetrics.advance);
     }
 }
 
@@ -1131,9 +1136,6 @@ STD_TEST_SUITE(BricksList) {
 
 STD_TEST_SUITE(BricksContext) {
     STD_TEST(RootsOwnIndependentPresentationState) {
-        const cx::ThemeKind globalKind = cx::themeKind();
-        const cx::Theme globalTheme = cx::bricksTheme();
-
         cx::ViewRoot light;
         cx::ViewRoot dark;
         light.setTheme(cx::ThemeKind::Light);
@@ -1148,20 +1150,16 @@ STD_TEST_SUITE(BricksContext) {
         STD_INSIST(darkLabel->theme().pageBackground == cx::darkTheme().pageBackground);
         STD_INSIST(lightLabel->theme().pageBackground != darkLabel->theme().pageBackground);
 
-        // Configuring a root must not leak into the process-wide default.
-        STD_INSIST(cx::themeKind() == globalKind);
-        STD_INSIST(cx::bricksTheme().pageBackground == globalTheme.pageBackground);
-
         cx::StubTextBackend localBackend;
         dark.setTextBackend(&localBackend);
         STD_INSIST(&darkLabel->textBackend() == &localBackend);
-        STD_INSIST(&lightLabel->textBackend() == &cx::bricksTextBackend());
+        STD_INSIST(&lightLabel->textBackend() == &light.textBackend());
 
         cx::Clipboard localClipboard;
         light.setClipboard(&localClipboard);
         localClipboard.set(stl::StringView(u8"local"));
         STD_INSIST(&lightLabel->clipboard() == &localClipboard);
         STD_INSIST(lightLabel->clipboard().text() == stl::StringView(u8"local"));
-        STD_INSIST(&darkLabel->clipboard() == &cx::clipboard());
+        STD_INSIST(&darkLabel->clipboard() == &dark.clipboard());
     }
 }

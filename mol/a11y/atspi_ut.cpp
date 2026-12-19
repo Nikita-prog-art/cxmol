@@ -1,7 +1,13 @@
 #include <mol/a11y/a11y.h>
 #include <mol/a11y/atspi.h>
 
-#include <mol/bricks/bricks.h>
+#include <mol/bricks/button.h>
+#include <mol/bricks/label.h>
+#include <mol/bricks/list.h>
+#include <mol/bricks/page.h>
+#include <mol/bricks/row.h>
+#include <mol/bricks/scroll.h>
+#include <mol/bricks/string.h>
 #include <mol/view/view.h>
 
 #include <std/lib/buffer.h>
@@ -14,6 +20,8 @@
 using namespace stl;
 
 namespace {
+    cx::ViewRoot& testRoot() { static cx::ViewRoot root; return root; }
+
     bool contains(stl::Buffer const& dump, stl::StringView needle) {
         const u8* bytes = static_cast<const u8*>(dump.data());
         const size_t length = dump.length();
@@ -173,11 +181,17 @@ STD_TEST_SUITE(A11yAtspi) {
     // mirror, parent/child links and window-space bounds.
     STD_TEST(SnapshotMirrorsTheArrangedTree) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Row row;
+        row.useContext(testRoot().context());
         cx::Button button;
+        button.useContext(testRoot().context());
         cx::Label label;
+        label.useContext(testRoot().context());
         cx::String field;
+        field.useContext(testRoot().context());
         cx::List list;
+        list.useContext(testRoot().context());
 
         page.setTitle(u8"Todos");
         button.setLabel(u8"Add");
@@ -256,8 +270,11 @@ STD_TEST_SUITE(A11yAtspi) {
     // rectangle paintTree() would paint it at, not its stored content position.
     STD_TEST(SnapshotTranslatesAncestorScroll) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Scroll viewport;
+        viewport.useContext(testRoot().context());
         cx::Label label;
+        label.useContext(testRoot().context());
 
         label.setText(u8"scrolled");
 
@@ -296,6 +313,7 @@ STD_TEST_SUITE(A11yAtspi) {
     // says so, instead of pretending the missing rows do not exist.
     STD_TEST(SnapshotReportsTruncation) {
         cx::Page page;
+        page.useContext(testRoot().context());
 
         {
             static cx::Label labels[cx::a11ySnapshotMaxNodes + 8u];
@@ -321,12 +339,17 @@ STD_TEST_SUITE(A11yAtspi) {
 
         // An empty-ish tree is complete and its snapshot is stable across calls.
         cx::Button button;
+        button.useContext(testRoot().context());
         button.setLabel(u8"Add");
 
         cx::Button other;
+
+        other.useContext(testRoot().context());
         other.setLabel(u8"Add");
 
         cx::Page small;
+
+        small.useContext(testRoot().context());
         small.addChild(&button);
         small.addChild(&other);
         small.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
@@ -348,9 +371,12 @@ STD_TEST_SUITE(A11yAtspi) {
     // characters, not bytes.
     STD_TEST(SnapshotKeepsUtf8Names) {
         cx::Label label;
+        label.useContext(testRoot().context());
         label.setText(u8"\xD0\x9f\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82");
 
         cx::Page page;
+
+        page.useContext(testRoot().context());
         page.addChild(&label);
         page.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
 
@@ -367,9 +393,12 @@ STD_TEST_SUITE(A11yAtspi) {
     // start() fails cleanly and the provider reports nothing.
     STD_TEST(ProviderStartFailsWithoutAccessibilityBus) {
         static cx::Button button;
+        button.useContext(testRoot().context());
         button.setLabel(u8"Add");
 
         cx::Page page;
+
+        page.useContext(testRoot().context());
         page.addChild(&button);
         page.arrange(cx::Rect{0.0f, 0.0f, 100.0f, 100.0f});
 

@@ -77,7 +77,11 @@ namespace cx {
         ViewRoot* root() const noexcept;
 
         // Presentation context: resolved through the attached root, or the
-        // process-wide default when this view is standalone/unattached.
+        // explicit context installed with useContext() for a standalone view.
+        bool hasContext() const noexcept;
+        // Explicit context binding for standalone views and composites; a view
+        // made by/attached to a ViewRoot already gets the root's context.
+        void useContext(BricksContext& context) noexcept;
         Theme const& theme() const noexcept;
         TextBackend& textBackend() const noexcept;
         Clipboard& clipboard() const noexcept;
@@ -411,6 +415,11 @@ namespace cx {
 
         void attachRoot(ViewRoot* root);
         void detachRoot();
+        void attachContext(BricksContext* context);
+        // Called whenever a presentation context is attached; bricks whose
+        // default properties come from Theme tokens initialize them here, since
+        // constructors may run before the view is attached to a root.
+        virtual void contextAttached() {}
         bool isInParentChain(const View* node) const noexcept;
 
         // True when this node or any descendant is dirty. Used by the
@@ -431,6 +440,7 @@ namespace cx {
 
         View* parent_ = nullptr;
         ViewRoot* root_ = nullptr;
+        BricksContext* context_ = nullptr;
         stl::Vector<View*> children_;
         Rect bounds_{};
         Point scroll_{};
@@ -547,7 +557,9 @@ namespace cx {
         // allocation points in a tree's life, never inside a frame.
         template <typename T, typename... A>
         T* make(A&&... a) {
-            return pool_->make<T>(static_cast<A&&>(a)...);
+            T* view = pool_->make<T>(static_cast<A&&>(a)...);
+            view->attachContext(&context());
+            return view;
         }
 
         // Text a node points at must outlive the node's frame. A label holds a
@@ -556,14 +568,16 @@ namespace cx {
         // Never freed while the tree lives, which is what makes the view safe.
         stl::StringView intern(stl::StringView text);
 
-        // Per-root presentation context, allocated in this root's arena on
-        // first use. Setting a theme or backend switches the whole tree to the
-        // owned context without touching process-wide state.
+        // Per-root presentation context, allocated in this root's arena in the
+        // constructor. Views made by or attached to the root resolve theme, text
+        // backend and clipboard through it.
         BricksContext& context() noexcept;
+        BricksContext const& context() const noexcept;
         Theme const& theme() const noexcept;
         TextBackend& textBackend() const noexcept;
         Clipboard& clipboard() const noexcept;
-        void setBricksTheme(Theme const& theme);
+        ThemeKind themeKind() const noexcept;
+        void setTheme(Theme const& theme);
         void setTheme(ThemeKind kind) noexcept;
         void setTextBackend(TextBackend* backend) noexcept;
         void setClipboard(Clipboard* clipboard) noexcept;

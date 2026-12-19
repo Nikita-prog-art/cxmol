@@ -492,10 +492,9 @@ namespace cx {
 
         // SDL owns a system clipboard on this platform: Ctrl+C/X/V cross
         // applications instead of staying in-process.
-        Clipboard& sink = impl_->clipboardSeam != nullptr
-                              ? *impl_->clipboardSeam
-                              : clipboard();
-        sink.install(&clipboardRead, &clipboardWrite, impl_);
+        if (impl_->clipboardSeam != nullptr) {
+            impl_->clipboardSeam->install(&clipboardRead, &clipboardWrite, impl_);
+        }
 #endif
     }
 
@@ -504,10 +503,9 @@ namespace cx {
             return;
         }
 
-        Clipboard& sink = impl_->clipboardSeam != nullptr
-                              ? *impl_->clipboardSeam
-                              : clipboard();
-        sink.uninstall(impl_);
+        if (impl_->clipboardSeam != nullptr) {
+            impl_->clipboardSeam->uninstall(impl_);
+        }
 
 #if CX_HOST_HAS_SDL3
         for (SDL_Cursor*& cursor : impl_->cursors) {

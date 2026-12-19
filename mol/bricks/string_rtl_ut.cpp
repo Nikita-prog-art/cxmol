@@ -15,6 +15,8 @@
 using namespace stl;
 
 namespace {
+    cx::ViewRoot& testRoot() { static cx::ViewRoot root; return root; }
+
     // Hebrew "shalom" (U+05E9 U+05DC U+05D5 U+05DD): 8 bytes, 4 clusters.
     const cx::StringView hebrewShalom = u8"\u05E9\u05DC\u05D5\u05DD";
     // Arabic "salam" (U+0633 U+0644 U+0627 U+0645): 8 bytes.
@@ -112,6 +114,7 @@ namespace {
 STD_TEST_SUITE(BricksStringRtl) {
     STD_TEST(LtrCaretMovesByClusterNotByte) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(u8"caf\u00E9");  // c a f é(2 bytes)
         STD_INSIST(field.caret() == 5);
 
@@ -130,6 +133,7 @@ STD_TEST_SUITE(BricksStringRtl) {
 
     STD_TEST(RtlCaretMovesByClusterInVisualOrder) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(hebrewShalom);
         STD_INSIST(field.caret() == 8);
 
@@ -157,6 +161,7 @@ STD_TEST_SUITE(BricksStringRtl) {
 
     STD_TEST(RtlBackspaceDeletesWholeCluster) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(hebrewShalom);
 
         // caret 4 sits between lamed (bytes 2..3) and vav (4..5); Backspace
@@ -183,6 +188,7 @@ STD_TEST_SUITE(BricksStringRtl) {
 
     STD_TEST(RtlTypingInsertsAtTheCaret) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(hebrewShalom);
 
         // caret 6 is before the final mem: typing inserts there, not at the end.
@@ -205,6 +211,8 @@ STD_TEST_SUITE(BricksStringRtl) {
         const cx::StringView text(mixed, sizeof(mixed));
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         field.setValue(text);
         STD_INSIST(validUtf8(field.Value()));
         STD_INSIST(field.caret() == text.length());
@@ -225,6 +233,7 @@ STD_TEST_SUITE(BricksStringRtl) {
 
     STD_TEST(CompositionCommitActsLikePasteAtTheCaret) {
         cx::String field;
+        field.useContext(testRoot().context());
         field.setValue(u8"ab");
         STD_INSIST(field.onKeyDown(keyEvent(cx::Key::Left)));
         STD_INSIST(field.caret() == 1);
@@ -251,9 +260,11 @@ STD_TEST_SUITE(BricksStringRtl) {
     }
 
     STD_TEST(RtlValuePaintsRightAlignedWithTheCaretAtTheReadingEnd) {
-        cx::setBricksTextBackend(nullptr);
+        testRoot().setTextBackend(nullptr);
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         cx::ViewRoot root;
         cx::DrawList list;
 
@@ -262,7 +273,7 @@ STD_TEST_SUITE(BricksStringRtl) {
         field.setValue(hebrewShalom);
         STD_INSIST(field.focus());
 
-        const cx::Theme& theme = cx::bricksTheme();
+        const cx::Theme& theme = testRoot().theme();
         const cx::f32 innerX = theme.focusRingWidth;
         const cx::f32 innerWidth = 200.0f - 2.0f * theme.focusRingWidth;
         const cx::f32 valueWidth = 4.0f * cx::stubTextMetrics.advance;
@@ -295,9 +306,11 @@ STD_TEST_SUITE(BricksStringRtl) {
     }
 
     STD_TEST(LtrValueStillPaintsLeftAligned) {
-        cx::setBricksTextBackend(nullptr);
+        testRoot().setTextBackend(nullptr);
 
         cx::String field;
+
+        field.useContext(testRoot().context());
         cx::ViewRoot root;
         cx::DrawList list;
 
@@ -306,7 +319,7 @@ STD_TEST_SUITE(BricksStringRtl) {
         field.setValue(u8"abc");
         STD_INSIST(field.focus());
 
-        const cx::Theme& theme = cx::bricksTheme();
+        const cx::Theme& theme = testRoot().theme();
         const cx::f32 expectedOrigin = theme.focusRingWidth + theme.insetX;
 
         list.clear();

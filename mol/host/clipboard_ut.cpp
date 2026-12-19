@@ -46,10 +46,15 @@ namespace {
         return true;
     }
 
+    cx::Clipboard& testClipboard() {
+        static cx::Clipboard clipboard;
+        return clipboard;
+    }
+
     // Returns the seam to a known state: no backend, empty in-process copy.
     void resetClipboard() {
-        cx::clipboard().install(nullptr, nullptr, nullptr);
-        cx::clipboard().set(stl::StringView());
+        testClipboard().install(nullptr, nullptr, nullptr);
+        testClipboard().set(stl::StringView());
 
         systemText.reset();
         systemWriteCount = 0;
@@ -61,21 +66,21 @@ STD_TEST_SUITE(HostClipboard) {
     STD_TEST(InProcessCopyIsKeptWithoutABackend) {
         resetClipboard();
 
-        STD_INSIST(!cx::clipboard().hasBackend());
-        STD_INSIST(cx::clipboard().empty());
+        STD_INSIST(!testClipboard().hasBackend());
+        STD_INSIST(testClipboard().empty());
 
-        const u64 setsBase = cx::clipboard().sets();
-        const u64 readsBase = cx::clipboard().systemReads();
+        const u64 setsBase = testClipboard().sets();
+        const u64 readsBase = testClipboard().systemReads();
 
-        cx::clipboard().set(u8"hello");
-        STD_INSIST(cx::clipboard().text() == u8"hello");
-        STD_INSIST(!cx::clipboard().empty());
-        STD_INSIST(cx::clipboard().sets() == setsBase + 1);
+        testClipboard().set(u8"hello");
+        STD_INSIST(testClipboard().text() == u8"hello");
+        STD_INSIST(!testClipboard().empty());
+        STD_INSIST(testClipboard().sets() == setsBase + 1);
 
         // No backend: refresh is a documented no-op, not a failure of the seam.
-        STD_INSIST(!cx::clipboard().refresh());
-        STD_INSIST(cx::clipboard().text() == u8"hello");
-        STD_INSIST(cx::clipboard().systemReads() == readsBase);
+        STD_INSIST(!testClipboard().refresh());
+        STD_INSIST(testClipboard().text() == u8"hello");
+        STD_INSIST(testClipboard().systemReads() == readsBase);
     }
 
     STD_TEST(CopyTruncatesOnAClusterBoundary) {
@@ -92,10 +97,10 @@ STD_TEST_SUITE(HostClipboard) {
         text[capacity - 1] = static_cast<u8>(0xC3);
         text[capacity] = static_cast<u8>(0xA9);
 
-        cx::clipboard().set(stl::StringView(text, sizeof(text)));
+        testClipboard().set(stl::StringView(text, sizeof(text)));
 
-        STD_INSIST(cx::clipboard().text().length() == capacity - 1);
-        STD_INSIST(cx::clipboard().text().back() == u8'a');
+        STD_INSIST(testClipboard().text().length() == capacity - 1);
+        STD_INSIST(testClipboard().text().back() == u8'a');
 
         // ASCII beyond the capacity is simply cut to the capacity.
         u8 ascii[capacity + 16];
@@ -104,45 +109,45 @@ STD_TEST_SUITE(HostClipboard) {
             ascii[i] = u8'b';
         }
 
-        cx::clipboard().set(stl::StringView(ascii, sizeof(ascii)));
-        STD_INSIST(cx::clipboard().text().length() == capacity);
+        testClipboard().set(stl::StringView(ascii, sizeof(ascii)));
+        STD_INSIST(testClipboard().text().length() == capacity);
     }
 
     STD_TEST(SystemBackendWritesThroughAndRefreshes) {
         resetClipboard();
-        cx::clipboard().install(&readThrough, &writeThrough, &owner);
+        testClipboard().install(&readThrough, &writeThrough, &owner);
 
-        STD_INSIST(cx::clipboard().hasBackend());
+        STD_INSIST(testClipboard().hasBackend());
 
-        const u64 writesBase = cx::clipboard().systemWrites();
-        const u64 readsBase = cx::clipboard().systemReads();
+        const u64 writesBase = testClipboard().systemWrites();
+        const u64 readsBase = testClipboard().systemReads();
 
-        cx::clipboard().set(u8"caf\u00E9");
-        STD_INSIST(cx::clipboard().systemWrites() == writesBase + 1);
+        testClipboard().set(u8"caf\u00E9");
+        STD_INSIST(testClipboard().systemWrites() == writesBase + 1);
         STD_INSIST(systemWriteCount == 1);
         STD_INSIST(systemText.used() == 5);
 
         // The in-process copy is authoritative until a refresh pulls the system
         // copy in; then the system bytes win.
-        STD_INSIST(cx::clipboard().text() == u8"caf\u00E9");
-        STD_INSIST(!cx::clipboard().refresh()); // same bytes: nothing changed
+        STD_INSIST(testClipboard().text() == u8"caf\u00E9");
+        STD_INSIST(!testClipboard().refresh()); // same bytes: nothing changed
 
         systemText.reset();
         systemText.append(u8"from system", 11);
 
-        const u64 changedReadsBase = cx::clipboard().systemReads();
+        const u64 changedReadsBase = testClipboard().systemReads();
 
-        STD_INSIST(cx::clipboard().refresh());
-        STD_INSIST(cx::clipboard().systemReads() == changedReadsBase + 1);
-        STD_INSIST(cx::clipboard().text() == u8"from system");
+        STD_INSIST(testClipboard().refresh());
+        STD_INSIST(testClipboard().systemReads() == changedReadsBase + 1);
+        STD_INSIST(testClipboard().text() == u8"from system");
 
         // A failed (empty) system read leaves the in-process copy alone.
         systemText.reset();
-        STD_INSIST(!cx::clipboard().refresh());
-        STD_INSIST(cx::clipboard().text() == u8"from system");
+        STD_INSIST(!testClipboard().refresh());
+        STD_INSIST(testClipboard().text() == u8"from system");
 
-        cx::clipboard().uninstall(&owner);
-        STD_INSIST(!cx::clipboard().hasBackend());
+        testClipboard().uninstall(&owner);
+        STD_INSIST(!testClipboard().hasBackend());
     }
 
     STD_TEST(UninstallOnlyRemovesTheMatchingOwner) {
@@ -151,13 +156,13 @@ STD_TEST_SUITE(HostClipboard) {
         Owner first{1};
         Owner second{2};
 
-        cx::clipboard().install(&readThrough, &writeThrough, &first);
+        testClipboard().install(&readThrough, &writeThrough, &first);
         // A dying host must not remove its successor's backend.
-        cx::clipboard().uninstall(&second);
-        STD_INSIST(cx::clipboard().hasBackend());
+        testClipboard().uninstall(&second);
+        STD_INSIST(testClipboard().hasBackend());
 
-        cx::clipboard().uninstall(&first);
-        STD_INSIST(!cx::clipboard().hasBackend());
+        testClipboard().uninstall(&first);
+        STD_INSIST(!testClipboard().hasBackend());
 
         resetClipboard();
     }

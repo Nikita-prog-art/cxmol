@@ -19,8 +19,6 @@ namespace {
     }
 
     void makeArea() {
-        cx::setBricksTextBackend(nullptr);
-
         gSubmits = 0;
         gRoot = new cx::ViewRoot();
         gArea = gRoot->make<cx::TextArea>();
@@ -130,7 +128,7 @@ STD_TEST_SUITE(TextArea) {
         makeArea();
         // 32 px of text width inside the field's horizontal inset: four 8 px
         // characters per visual line.
-        gArea->arrange(cx::Rect{0.0f, 0.0f, 32.0f + 2.0f * cx::bricksTheme().insetX, 120.0f});
+        gArea->arrange(cx::Rect{0.0f, 0.0f, 32.0f + 2.0f * gRoot->theme().insetX, 120.0f});
         gArea->setValue(StringView(u8"abcdefgh"));
 
         press(cx::Key::Up);
@@ -149,7 +147,7 @@ STD_TEST_SUITE(TextArea) {
     STD_TEST(HomeAndEndFollowVisualLine) {
         makeArea();
         // 32 px of text width inside the field's horizontal inset.
-        gArea->arrange(cx::Rect{0.0f, 0.0f, 32.0f + 2.0f * cx::bricksTheme().insetX, 120.0f});
+        gArea->arrange(cx::Rect{0.0f, 0.0f, 32.0f + 2.0f * gRoot->theme().insetX, 120.0f});
         gArea->setValue(StringView(u8"abcdefgh"));
 
         press(cx::Key::Home);
@@ -181,7 +179,7 @@ STD_TEST_SUITE(TextArea) {
         makeArea();
         gArea->setValue(StringView(u8"start "));
 
-        cx::clipboard().set(StringView(u8"pasted"));
+        gRoot->clipboard().set(StringView(u8"pasted"));
         gArea->paste();
 
         STD_INSIST(StringView(gArea->Value()) == StringView(u8"start pasted"));
@@ -198,7 +196,7 @@ STD_TEST_SUITE(TextArea) {
         STD_INSIST(gArea->selectionEnd() == 7);
 
         press(cx::Key::C, cx::Mods::Ctrl);
-        STD_INSIST(StringView(cx::clipboard().text()) == StringView(u8"copy me"));
+        STD_INSIST(StringView(gRoot->clipboard().text()) == StringView(u8"copy me"));
         dropArea();
     }
 
@@ -210,7 +208,7 @@ STD_TEST_SUITE(TextArea) {
         const cx::Size size = gArea->measure(cx::Constraints{400.0f, 200.0f});
 
         // Three 16 px lines plus the theme's vertical inset on both sides.
-        STD_INSIST(size.h == 3.0f * 16.0f + 2.0f * cx::bricksTheme().insetY);
+        STD_INSIST(size.h == 3.0f * 16.0f + 2.0f * gRoot->theme().insetY);
         dropArea();
     }
 
@@ -302,7 +300,7 @@ STD_TEST_SUITE(TextArea) {
 
         // The stub backend advances 8 px per ASCII code point; the caret must
         // sit after all six trailing spaces, not immediately after "abc".
-        STD_INSIST(caret.x == box.x + cx::bricksTheme().insetX + 9.0f * 8.0f);
+        STD_INSIST(caret.x == box.x + gRoot->theme().insetX + 9.0f * 8.0f);
         dropArea();
     }
 
@@ -341,7 +339,7 @@ STD_TEST_SUITE(TextArea) {
         gArea->setValue(StringView(u8"hello world"));
         gArea->arrange(cx::Rect{0.0f, 0.0f, 400.0f, 120.0f});
 
-        const cx::Theme& theme = cx::bricksTheme();
+        const cx::Theme& theme = gRoot->theme();
         const cx::Rect box = gArea->windowBounds();
         const cx::f32 x0 = box.x + theme.insetX;
         const cx::f32 y0 = box.y + theme.insetY + 5.0f;
@@ -373,7 +371,7 @@ STD_TEST_SUITE(TextArea) {
         gArea->setValue(StringView(u8"alpha beta\ngamma delta"));
         gArea->arrange(cx::Rect{0.0f, 0.0f, 400.0f, 120.0f});
 
-        const cx::Theme& theme = cx::bricksTheme();
+        const cx::Theme& theme = gRoot->theme();
         const cx::Rect box = gArea->windowBounds();
         const cx::f32 x0 = box.x + theme.insetX;
         const cx::f32 y0 = box.y + theme.insetY + 5.0f;

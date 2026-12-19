@@ -239,9 +239,9 @@ namespace cx {
         Size size{1024.0f, 768.0f};
         f32 dpiScale = 1.0f;
         bool gl = false;
-        // Optional app-owned clipboard; nullptr keeps the process-wide default
-        // for standalone hosts/tests. A host with a system clipboard installs
-        // its hooks on this seam and uninstalls from the same one.
+        // Optional app-owned clipboard. A host with a system clipboard installs
+        // its hooks on this seam and uninstalls from the same one; nullptr
+        // leaves clipboard integration off (headless tests, embedded hosts).
         Clipboard* clipboard = nullptr;
     };
 

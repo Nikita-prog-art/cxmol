@@ -3,7 +3,9 @@
 #include <mol/a11y/atspi_cache.h>
 #include <mol/a11y/snapshot.h>
 
-#include <mol/bricks/bricks.h>
+#include <mol/bricks/button.h>
+#include <mol/bricks/label.h>
+#include <mol/bricks/page.h>
 #include <mol/view/view.h>
 
 #include <std/str/view.h>
@@ -15,6 +17,8 @@
 using namespace stl;
 
 namespace {
+    cx::ViewRoot& testRoot() { static cx::ViewRoot root; return root; }
+
     // Cache index of the item named `name`, or atspiCacheMaxItems when absent.
     u32 findItem(cx::AtspiCache const& cache, stl::StringView name) {
         for (u32 i = 0; i < cache.count; ++i) {
@@ -53,8 +57,11 @@ STD_TEST_SUITE(A11yAtspiCache) {
     // atspiInterfacesOf()/atspiStateOf().
     STD_TEST(CacheMirrorsTheApplicationRootAndTheSnapshot) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Button button;
+        button.useContext(testRoot().context());
         cx::Label label;
+        label.useContext(testRoot().context());
 
         page.setTitle(u8"Todos");
         button.setLabel(u8"Add");
@@ -125,7 +132,9 @@ STD_TEST_SUITE(A11yAtspiCache) {
     // snapshot with the data it was built from.
     STD_TEST(CacheOwnsItsNames) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Label label;
+        label.useContext(testRoot().context());
 
         label.setText(u8"keep me");
         page.addChild(&label);
@@ -163,7 +172,9 @@ STD_TEST_SUITE(A11yAtspiCache) {
     // per-property events carry those changes instead).
     STD_TEST(CacheDiffIgnoresContentChanges) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Button button;
+        button.useContext(testRoot().context());
 
         button.setLabel(u8"Add");
         page.addChild(&button);
@@ -197,8 +208,11 @@ STD_TEST_SUITE(A11yAtspiCache) {
     // it is one RemoveAccessible. No path loses its occupant, so no other pair.
     STD_TEST(CacheDiffReportsAppendAndRemove) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Label first;
+        first.useContext(testRoot().context());
         cx::Label second;
+        second.useContext(testRoot().context());
 
         first.setText(u8"one");
         second.setText(u8"two");
@@ -245,10 +259,15 @@ STD_TEST_SUITE(A11yAtspiCache) {
     // every shifted path, and the new path is an add only.
     STD_TEST(CacheDiffReportsShiftedPaths) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Label one;
+        one.useContext(testRoot().context());
         cx::Label two;
+        two.useContext(testRoot().context());
         cx::Label three;
+        three.useContext(testRoot().context());
         cx::Label insert;
+        insert.useContext(testRoot().context());
 
         one.setText(u8"one");
         two.setText(u8"two");
@@ -327,8 +346,10 @@ STD_TEST_SUITE(A11yAtspiCache) {
     // (two changes per path is the bound).
     STD_TEST(CacheFitsTheSnapshotCapacity) {
         static cx::Page page;
+        page.useContext(testRoot().context());
         static cx::Label labels[cx::a11ySnapshotMaxNodes];
         static cx::Page other;
+        other.useContext(testRoot().context());
         static cx::Label others[cx::a11ySnapshotMaxNodes];
 
         for (u32 i = 0; i < cx::a11ySnapshotMaxNodes; ++i) {
@@ -376,7 +397,9 @@ STD_TEST_SUITE(A11yAtspiCache) {
     // A UTF-8 name round-trips byte for byte through the cache arena.
     STD_TEST(CacheKeepsUtf8Names) {
         cx::Page page;
+        page.useContext(testRoot().context());
         cx::Label label;
+        label.useContext(testRoot().context());
 
         label.setText(u8"\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82");
         page.addChild(&label);

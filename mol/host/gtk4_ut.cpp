@@ -162,6 +162,8 @@ STD_TEST_SUITE(HostGtk4Map) {
 
 #if CX_HOST_HAS_GTK4
 namespace {
+    cx::ViewRoot& testRoot() { static cx::ViewRoot root; return root; }
+
     class ClickView final: public cx::View {
     public:
         void paint(cx::DrawList& out) const override {

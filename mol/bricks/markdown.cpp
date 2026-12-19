@@ -2226,8 +2226,9 @@ void layout(Document const &doc, f32 width, Colors const &colors,
     width = 1.0f;
   }
 
+  cx::StubTextBackend stubBackend;
   LayoutState state{doc, colors, out,
-                      backend != nullptr ? *backend : cx::bricksTextBackend()};
+                      backend != nullptr ? *backend : stubBackend};
   f32 y = 0.0f;
 
   for (size_t bi = 0; bi < doc.blocks.length(); ++bi) {
@@ -2424,7 +2425,7 @@ stl::StringView MarkdownView::Text() const noexcept {
 }
 
 void MarkdownView::propChanged() {
-    markdown::parse(Text(), doc_, &textBackend());
+    markdown::parse(Text(), doc_, hasContext() ? &textBackend() : nullptr);
     dirty_ = true;
     laidWidth_ = -1.0f;
     hasSelection_ = false;

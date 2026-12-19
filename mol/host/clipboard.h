@@ -5,10 +5,9 @@
 #include <std/sys/types.h>
 
 namespace cx {
-    // The process-wide clipboard seam: one fixed in-process copy every view can
-    // reach, because a View has no host pointer (the same shape as the theme and
-    // the text backend in mol/bricks). It always works — headless tests, an
-    // offline host — and never allocates on a pasting frame.
+    // A fixed-size in-process clipboard owned by a ViewRoot/app arena. It
+    // always works — headless tests, an offline host — and never allocates on a
+    // pasting frame. Views reach it through their presentation context.
     //
     // A host that owns a system clipboard installs a backend on construction and
     // uninstalls it on destruction: `set()` writes through to the system copy
@@ -68,6 +67,4 @@ namespace cx {
         u64 systemWrites_ = 0;
     };
 
-    // The one clipboard. Never null, never reallocated.
-    Clipboard& clipboard() noexcept;
 }

@@ -18,7 +18,9 @@
 
 #include <app/todo/todo_model.h>
 
-#include <mol/bricks/bricks.h>
+#include <mol/bricks/button.h>
+#include <mol/bricks/label.h>
+#include <mol/bricks/list.h>
 #include <mol/bricks/label.h>
 #include <mol/mem/mem.h>
 #include <mol/paint/draw_list.h>

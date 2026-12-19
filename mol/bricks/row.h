@@ -28,15 +28,29 @@ namespace cx {
             invalidate();
         }
 
-        CX_PROP(f32, Gap)
+        void setGap(f32 value) {
+            gapExplicit_ = true;
+            if (gap_ == value) {
+                return;
+            }
+            gap_ = value;
+            propChanged();
+        }
+
+        f32 Gap() const noexcept {
+            return gap_;
+        }
 
         char const* viewKind() const noexcept override;
 
     protected:
         Size measureContent(Constraints constraints) const override;
         void arrangeContent(Rect content) override;
+        void contextAttached() override;
 
     private:
+        f32 gap_ = 0.0f;
+        bool gapExplicit_ = false;
         FlexScratch flex_;
     };
 }
