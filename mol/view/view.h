@@ -516,7 +516,10 @@ namespace cx {
     class ViewRoot {
     public:
         // Creates the node pool and the frame; allocates nothing else.
-        ViewRoot();
+        // `pool` backs every view made through make(); nullptr creates a
+        // private arena owned by this root. Pass the app arena when the tree
+        // shares one unit of work with the rest of the app.
+        explicit ViewRoot(stl::ObjPool* pool = nullptr);
         ~ViewRoot();
 
         ViewRoot(const ViewRoot&) = delete;

@@ -144,6 +144,16 @@ STD_TEST_SUITE(MolProp) {
         STD_INSIST(host.removes == 1);
     }
 
+    STD_TEST(RuntimeActionsCarryMembersInline) {
+        for (u32 i = 0; i < 2048; ++i) {
+            Target target;
+            const cx::Action action = cx::actionOf(&target, &Target::bump);
+            action.run();
+            STD_INSIST(target.bumps == 1);
+            STD_INSIST(target.changes == 0);
+        }
+    }
+
     // The stateless form has no slot table: one binding per list row must scale
     // to thousands of live objects (a 4K virtualized list binds two actions per
     // row, which overflowed the old 64-slot table).

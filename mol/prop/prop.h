@@ -38,49 +38,30 @@ namespace cx {
     // (`count 7` -> `setCount(7)`).
 
     namespace prop_detail {
-        // One entry of a member-action table. Action carries only (fn, ctx), so
-        // the object and the member pointer live here and the Action's ctx
-        // points at the slot. Slots are static storage: actionOf never
-        // allocates and a slot is reused when the same object is bound to the
-        // same method again, which keeps re-binding a rebuilt subtree stable.
-        template <typename T, typename M>
-        struct MemberActionSlot {
-            T* object = nullptr;
-            M method{};
-        };
+        template <typename C, typename M>
+        void invokeMember(void* object, const void* method) {
+            (static_cast<C*>(object)->*(*static_cast<M const*>(method)))();
+        }
 
-        template <typename T, typename M>
-        struct MemberActionTable {
-            // Distinct (object, method) pairs a single (class, method type) can
-            // hold. Binding happens once per attach, not per frame, so a program
-            // stays far below this; exhausting it is a programming error.
-            static constexpr u32 capacity = 1024;
+        template <typename C, typename M>
+        Action bindMember(C* object, M method) noexcept {
+            static_assert(sizeof(M) <= sizeof(Action::memberStorage),
+                          "member pointer does not fit in cx::Action");
+            static_assert(alignof(M) <= Action::memberStorageAlign,
+                          "member pointer over-aligned for cx::Action");
 
-            inline static MemberActionSlot<T, M> slots[capacity]{};
-            inline static u32 used = 0;
+            Action action;
 
-            static void invoke(void* ctx) {
-                auto* slot = static_cast<MemberActionSlot<T, M>*>(ctx);
-                (slot->object->*slot->method)();
-            }
-        };
+            action.memberFn = &invokeMember<C, M>;
+            action.object = object;
 
-        template <typename T, typename M>
-        Action bindMember(T* object, M method) noexcept {
-            using Table = MemberActionTable<T, M>;
+            const u8* bytes = reinterpret_cast<const u8*>(&method);
 
-            for (u32 i = 0; i < Table::used; ++i) {
-                if (Table::slots[i].object == object && Table::slots[i].method == method) {
-                    return Action{&Table::invoke, &Table::slots[i]};
-                }
+            for (size_t i = 0; i < sizeof(M); ++i) {
+                action.memberStorage[i] = bytes[i];
             }
 
-            STD_INSIST(Table::used < Table::capacity);
-            auto& slot = Table::slots[Table::used++];
-            slot.object = object;
-            slot.method = method;
-
-            return Action{&Table::invoke, &slot};
+            return action;
         }
     }
 
@@ -97,14 +78,14 @@ namespace cx {
     Action actionOf(T* object, R (C::*method)()) noexcept {
         STD_INSIST(object != nullptr);
 
-        return prop_detail::bindMember(static_cast<C*>(object), method);
+        return prop_detail::bindMember<C>(static_cast<C*>(object), method);
     }
 
     template <typename T, typename C, typename R>
     Action actionOf(T* object, R (C::*method)() const) noexcept {
         STD_INSIST(object != nullptr);
 
-        return prop_detail::bindMember(static_cast<C*>(object), method);
+        return prop_detail::bindMember<C>(static_cast<C*>(object), method);
     }
 
     namespace prop_detail {
@@ -124,10 +105,9 @@ namespace cx {
         };
 
         // A stateless dispatcher: the member pointer is a template argument, so
-        // one Action per object needs no slot table at all. This is what the
-        // code generator and hot paths (virtualized rows) use; the runtime
-        // actionOf above stays for hand-written code that cannot spell the
-        // member pointer at the call site.
+        // one Action per object carries no member-pointer storage. This is what
+        // the code generator and hot paths (virtualized rows) use; the runtime
+        // actionOf above stores the member pointer inline in the Action.
         template <auto Method>
         void memberThunk(void* ctx) {
             using C = typename MemberClass<decltype(Method)>::type;
