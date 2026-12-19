@@ -652,9 +652,9 @@ namespace cx {
     return pool_.mutPtr()->intern(text);
 }
 
-ViewRoot::ViewRoot()
+ViewRoot::ViewRoot(stl::ObjPool* pool)
         : frame_()
-        , pool_(ObjPool::fromMemory()) {
+        , pool_(pool != nullptr ? ObjPool::Ref(pool) : ObjPool::fromMemory()) {
     }
 
     ViewRoot::~ViewRoot() {

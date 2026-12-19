@@ -10,9 +10,18 @@ namespace cx {
     // never allocates.
     struct Action {
         using Fn = void (*)(void* ctx);
+        // A runtime-bound member action carries its object and member pointer
+        // inline. This replaces the old process-wide slot table: no static
+        // state, no capacity limit, and the Action stays trivially copyable.
+        using MemberFn = void (*)(void* object, const void* method);
+
+        static constexpr u32 memberStorageAlign = 16;
 
         Fn fn = nullptr;
         void* ctx = nullptr;
+        MemberFn memberFn = nullptr;
+        void* object = nullptr;
+        alignas(memberStorageAlign) u8 memberStorage[16]{};
 
         constexpr Action() noexcept = default;
 
@@ -23,11 +32,11 @@ namespace cx {
         }
 
         constexpr bool empty() const noexcept {
-            return fn == nullptr;
+            return fn == nullptr && memberFn == nullptr;
         }
 
         constexpr explicit operator bool() const noexcept {
-            return fn != nullptr;
+            return !empty();
         }
 
         // Runs the body once. Calling a default-constructed Action is a
