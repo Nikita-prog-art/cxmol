@@ -1,5 +1,8 @@
 #include <mol/view/view.h>
 
+#include <mol/bricks/theme.h>
+#include <mol/host/clipboard.h>
+
 #include <std/dbg/insist.h>
 #include <std/str/fmt.h>
 
@@ -111,6 +114,18 @@ namespace cx {
 
     ViewRoot* View::root() const noexcept {
         return root_;
+    }
+
+    Theme const& View::theme() const noexcept {
+        return root_ != nullptr ? root_->theme() : bricksTheme();
+    }
+
+    TextBackend& View::textBackend() const noexcept {
+        return root_ != nullptr ? root_->textBackend() : bricksTextBackend();
+    }
+
+    Clipboard& View::clipboard() const noexcept {
+        return root_ != nullptr ? root_->clipboard() : cx::clipboard();
     }
 
     View* View::addChild(View* child) {
@@ -650,6 +665,55 @@ namespace cx {
     }
 
     return pool_.mutPtr()->intern(text);
+}
+
+BricksContext& ViewRoot::context() noexcept {
+    if (context_ == nullptr) {
+        context_ = pool_->make<BricksContext>();
+        context_->theme = bricksTheme();
+        context_->kind = themeKind();
+    }
+
+    return *context_;
+}
+
+Theme const& ViewRoot::theme() const noexcept {
+    return context_ != nullptr ? context_->theme : bricksTheme();
+}
+
+TextBackend& ViewRoot::textBackend() const noexcept {
+    if (context_ != nullptr && context_->textBackend != nullptr) {
+        return *context_->textBackend;
+    }
+
+    return bricksTextBackend();
+}
+
+Clipboard& ViewRoot::clipboard() const noexcept {
+    if (context_ != nullptr && context_->clipboard != nullptr) {
+        return *context_->clipboard;
+    }
+
+    return cx::clipboard();
+}
+
+void ViewRoot::setBricksTheme(Theme const& theme) {
+    context().theme = theme;
+}
+
+void ViewRoot::setTheme(ThemeKind kind) noexcept {
+    BricksContext& current = context();
+
+    current.kind = kind;
+    current.theme = kind == ThemeKind::Light ? lightTheme() : darkTheme();
+}
+
+void ViewRoot::setTextBackend(TextBackend* backend) noexcept {
+    context().textBackend = backend;
+}
+
+void ViewRoot::setClipboard(Clipboard* clipboard) noexcept {
+    context().clipboard = clipboard;
 }
 
 ViewRoot::ViewRoot(stl::ObjPool* pool)

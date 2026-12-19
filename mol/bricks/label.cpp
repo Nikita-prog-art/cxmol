@@ -11,9 +11,9 @@ namespace cx {
     Label::~Label() = default;
 
     Size Label::measureContent(Constraints constraints) const {
-        const Theme& theme = bricksTheme();
-        const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
-        const f32 width = bricksTextBackend().measure(Text(), theme.textStyle);
+        const Theme& theme = this->theme();
+        const TextMetrics metrics = textBackend().metrics(theme.textStyle);
+        const f32 width = textBackend().measure(Text(), theme.textStyle);
 
         return clampSize(Size{width, metrics.lineHeight}, constraints);
     }
@@ -25,8 +25,8 @@ namespace cx {
             return;
         }
 
-        const Theme& theme = bricksTheme();
-        const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
+        const Theme& theme = this->theme();
+        const TextMetrics metrics = textBackend().metrics(theme.textStyle);
         const Rect box = bounds();
 
         // Vertically centred on the line box, like a button's label; the
@@ -35,7 +35,7 @@ namespace cx {
 
         // Start/End follow the paragraph direction; an RTL value therefore
         // starts at the right edge with the default Align.
-        const f32 valueWidth = bricksTextBackend().measure(value, theme.textStyle);
+        const f32 valueWidth = textBackend().measure(value, theme.textStyle);
         const f32 originX = box.x + textAlignOffset(Align(), textDirection(value), box.w, valueWidth);
 
         // Clip to the label box so an overlong value cannot paint over a

@@ -78,6 +78,7 @@ namespace cx {
         // an API lifetime question.
         char driver[32] = {};
 #endif
+        Clipboard* clipboardSeam = nullptr;
     };
 
 #if CX_HOST_HAS_SDL3
@@ -425,6 +426,7 @@ namespace cx {
         impl_ = pool_->make<Impl>();
         impl_->size = config.size;
         impl_->dpi = config.dpiScale > 0.0f ? config.dpiScale : 1.0f;
+        impl_->clipboardSeam = config.clipboard;
 
 #if CX_HOST_HAS_SDL3
         if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -490,7 +492,10 @@ namespace cx {
 
         // SDL owns a system clipboard on this platform: Ctrl+C/X/V cross
         // applications instead of staying in-process.
-        clipboard().install(&clipboardRead, &clipboardWrite, impl_);
+        Clipboard& sink = impl_->clipboardSeam != nullptr
+                              ? *impl_->clipboardSeam
+                              : clipboard();
+        sink.install(&clipboardRead, &clipboardWrite, impl_);
 #endif
     }
 
@@ -499,7 +504,10 @@ namespace cx {
             return;
         }
 
-        clipboard().uninstall(impl_);
+        Clipboard& sink = impl_->clipboardSeam != nullptr
+                              ? *impl_->clipboardSeam
+                              : clipboard();
+        sink.uninstall(impl_);
 
 #if CX_HOST_HAS_SDL3
         for (SDL_Cursor*& cursor : impl_->cursors) {

@@ -7,6 +7,7 @@
 #include <mol/bricks/bricks.h>
 
 #include <mol/frame/frame.h>
+#include <mol/host/clipboard.h>
 #include <mol/host/host.h>
 #include <mol/layout/layout.h>
 #include <mol/mem/mem.h>
@@ -1125,5 +1126,42 @@ STD_TEST_SUITE(BricksList) {
         bench.paint();
         STD_INSIST(bench.handle(wheelEvent(cx::Point{100.0f, 80.0f}, 0.0f, -1.0f)));
         STD_INSIST(list->scrollOffset().y == cx::wheelScrollStep);
+    }
+}
+
+STD_TEST_SUITE(BricksContext) {
+    STD_TEST(RootsOwnIndependentPresentationState) {
+        const cx::ThemeKind globalKind = cx::themeKind();
+        const cx::Theme globalTheme = cx::bricksTheme();
+
+        cx::ViewRoot light;
+        cx::ViewRoot dark;
+        light.setTheme(cx::ThemeKind::Light);
+        dark.setTheme(cx::ThemeKind::Dark);
+
+        auto* lightLabel = light.make<cx::Label>();
+        auto* darkLabel = dark.make<cx::Label>();
+        light.setRoot(lightLabel);
+        dark.setRoot(darkLabel);
+
+        STD_INSIST(lightLabel->theme().pageBackground == cx::lightTheme().pageBackground);
+        STD_INSIST(darkLabel->theme().pageBackground == cx::darkTheme().pageBackground);
+        STD_INSIST(lightLabel->theme().pageBackground != darkLabel->theme().pageBackground);
+
+        // Configuring a root must not leak into the process-wide default.
+        STD_INSIST(cx::themeKind() == globalKind);
+        STD_INSIST(cx::bricksTheme().pageBackground == globalTheme.pageBackground);
+
+        cx::StubTextBackend localBackend;
+        dark.setTextBackend(&localBackend);
+        STD_INSIST(&darkLabel->textBackend() == &localBackend);
+        STD_INSIST(&lightLabel->textBackend() == &cx::bricksTextBackend());
+
+        cx::Clipboard localClipboard;
+        light.setClipboard(&localClipboard);
+        localClipboard.set(stl::StringView(u8"local"));
+        STD_INSIST(&lightLabel->clipboard() == &localClipboard);
+        STD_INSIST(lightLabel->clipboard().text() == stl::StringView(u8"local"));
+        STD_INSIST(&darkLabel->clipboard() == &cx::clipboard());
     }
 }

@@ -455,6 +455,7 @@ namespace cx {
     struct Win32Host::Impl {
         // Window state.
         HWND hwnd = nullptr;
+        Clipboard* clipboardSeam = nullptr;
         // Cursor the view tree asked for, the shape last pushed to the window,
         // and how many SetCursor calls the two paths made.
         Cursor requestedCursor = Cursor::Arrow;
@@ -1480,6 +1481,7 @@ namespace cx {
         impl_->logical = requested;
         impl_->pixels = requested;
         impl_->dpi = 96;
+        impl_->clipboardSeam = config.clipboard;
 
         enableDpiAwareness();
 
@@ -1523,7 +1525,10 @@ namespace cx {
         impl_->frameNeeded = true;
         // A real system clipboard is available now: Ctrl+C/X/V cross
         // applications instead of staying in-process.
-        clipboard().install(&clipboardRead, &clipboardWrite, hwnd);
+        Clipboard& sink = impl_->clipboardSeam != nullptr
+                              ? *impl_->clipboardSeam
+                              : clipboard();
+        sink.install(&clipboardRead, &clipboardWrite, hwnd);
     }
 
     Win32Host::~Win32Host() {
@@ -1531,7 +1536,10 @@ namespace cx {
             return;
         }
 
-        clipboard().uninstall(impl_->hwnd);
+        Clipboard& sink = impl_->clipboardSeam != nullptr
+                              ? *impl_->clipboardSeam
+                              : clipboard();
+        sink.uninstall(impl_->hwnd);
 
         if (impl_->uia != nullptr) {
             win32UiaDestroy(impl_->uia);

@@ -60,16 +60,16 @@ namespace cx {
     }
 
     Size Button::measureContent(Constraints constraints) const {
-        const Theme& theme = bricksTheme();
-        const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
-        const f32 label = bricksTextBackend().measure(Label(), theme.textStyle);
+        const Theme& theme = this->theme();
+        const TextMetrics metrics = textBackend().metrics(theme.textStyle);
+        const f32 label = textBackend().measure(Label(), theme.textStyle);
 
         return clampSize(Size{label + 2.0f * theme.insetX, metrics.lineHeight + 2.0f * theme.insetY}, constraints);
     }
 
     void Button::paint(DrawList& out) const {
-        const Theme& theme = bricksTheme();
-        const TextMetrics metrics = bricksTextBackend().metrics(theme.textStyle);
+        const Theme& theme = this->theme();
+        const TextMetrics metrics = textBackend().metrics(theme.textStyle);
         const Rect box = bounds();
         const bool down = Disabled();
         const bool hot = !down && hoveredNow();
@@ -91,7 +91,7 @@ namespace cx {
 
         const Color labelColor = down ? theme.muted : theme.text;
         const StringView value = Label();
-        const f32 labelWidth = bricksTextBackend().measure(value, theme.textStyle);
+        const f32 labelWidth = textBackend().measure(value, theme.textStyle);
         const Rect inner = box.inset(ringWidth);
         const f32 originX = inner.x + textAlignOffset(Align(), textDirection(value), inner.w, labelWidth);
         const Point origin{originX, inner.y + (inner.h - metrics.lineHeight) * 0.5f + metrics.ascent};

@@ -20,8 +20,8 @@ namespace cx {
         // selectable runs are rebuilt for the new wrapping, and offsets still
         // point at the same text. Text edits invalidate the selection in
         // propChanged(), so the selection is only dropped there.
-        TextBackend& backend = bricksTextBackend();
-        const TextStyle style = bricksTheme().textStyle;
+        TextBackend& backend = textBackend();
+        const TextStyle style = theme().textStyle;
 
         // Two passes: the first counts the lines, the second writes them. The
         // buffer keeps its capacity between layouts, so a settled paragraph
@@ -113,7 +113,7 @@ namespace cx {
         const Rect box = windowBounds();
         const Point local{windowPoint.x - (box.x + padding()), windowPoint.y - (box.y + padding())};
 
-        return selectionHit(bricksTextBackend(), runs_.data(), runs_.length(), local);
+        return selectionHit(textBackend(), runs_.data(), runs_.length(), local);
     }
 
     void Paragraph::wordRangeAt(Point windowPoint, u32& start, u32& end) const {
@@ -122,7 +122,7 @@ namespace cx {
         const Rect box = windowBounds();
         const Point local{windowPoint.x - (box.x + padding()), windowPoint.y - (box.y + padding())};
 
-        selectionWordAt(bricksTextBackend(), runs_.data(), runs_.length(), local, start, end);
+        selectionWordAt(textBackend(), runs_.data(), runs_.length(), local, start, end);
     }
 
     void Paragraph::paragraphRangeAt(Point windowPoint, u32& start, u32& end) const {
@@ -196,8 +196,8 @@ namespace cx {
             return;
         }
 
-        const Theme& theme = bricksTheme();
-        TextBackend& backend = bricksTextBackend();
+        const Theme& theme = this->theme();
+        TextBackend& backend = textBackend();
         const TextMetrics metrics = backend.metrics(theme.textStyle);
         const Rect box = contentBounds();
 

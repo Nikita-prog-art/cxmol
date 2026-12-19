@@ -41,6 +41,9 @@ struct Result {
 // Typesets `formula` at `baseSize` pixels. `display` selects display style
 // (sums and lim-like limits stack under/over their operator) and zeroes inline
 // compression; text prims carry baseline origins, rect prims top-left corners.
-Result layout(stl::StringView formula, f32 baseSize, bool display) noexcept;
+// `backend` selects the face used for glyph metrics; nullptr keeps the
+// process-wide default for standalone callers.
+Result layout(stl::StringView formula, f32 baseSize, bool display,
+              TextBackend* backend = nullptr) noexcept;
 } // namespace tex
 } // namespace cx

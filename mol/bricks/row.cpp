@@ -19,7 +19,7 @@ namespace cx {
     }
 
     Row::Row() noexcept {
-        setGap(bricksTheme().gap);
+        setGap(theme().gap);
     }
 
     Row::~Row() = default;

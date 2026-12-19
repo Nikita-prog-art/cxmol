@@ -89,7 +89,7 @@ void addSpaceSpan(Document &doc) {
 bool addMathSpan(Document &doc, stl::StringView raw, stl::StringView tex,
                  f32 mathSize, bool bold, bool italic, bool link,
                  stl::StringView url) {
-  tex::Result result = tex::layout(tex, mathSize, false);
+  tex::Result result = tex::layout(tex, mathSize, false, doc.backend);
 
   if (!result.ok) {
     return false;
@@ -520,7 +520,7 @@ f32 headingSize(u8 level) noexcept {
 
 void addDisplayMathBlock(Document &doc, stl::StringView raw,
                          stl::StringView tex) {
-  tex::Result result = tex::layout(tex, 18.0f, true);
+  tex::Result result = tex::layout(tex, 18.0f, true, doc.backend);
 
   if (!result.ok) {
     // Unsupported formula: keep the source as a paragraph so the reader sees
@@ -780,8 +780,10 @@ Span const *Document::span(u32 index) const noexcept {
   return index < spans.length() ? &spans[index] : nullptr;
 }
 
-void parse(stl::StringView markdown, Document &out) noexcept {
+void parse(stl::StringView markdown, Document &out,
+           cx::TextBackend* backend) noexcept {
   out.clear();
+    out.backend = backend;
   if (!markdown.empty()) {
     out.source.append(markdown.data(), markdown.length());
   }
@@ -1305,6 +1307,7 @@ struct LayoutState {
   Document const &doc;
   Colors const &colors;
   Layout &out;
+  cx::TextBackend &backend;
 };
 
 cx::TextStyle makeStyle(f32 size, bool bold, bool italic, bool mono) {
@@ -1403,7 +1406,7 @@ InlineResult layoutInline(LayoutState &state, u32 spanFirst, u32 spanCount,
                           TableAlign align = TableAlign::Left) {
   InlineResult result;
   Document const &doc = state.doc;
-  cx::TextBackend &backend = cx::bricksTextBackend();
+  cx::TextBackend &backend = state.backend;
   const f32 limit = width > 1.0f ? width : 1.0f;
   stl::Vector<Piece> pieces{};
 
@@ -1826,7 +1829,7 @@ cx::Color syntaxColor(SyntaxKind kind, Colors const &colors) noexcept {
 
 f32 layoutCode(LayoutState &state, Block const &block, f32 y, f32 width) {
   const Span &span = state.doc.spans[block.spanFirst];
-  cx::TextBackend &backend = cx::bricksTextBackend();
+  cx::TextBackend &backend = state.backend;
   const cx::TextStyle style = makeStyle(14.0f, false, false, true);
   const cx::TextMetrics metrics = backend.metrics(style);
   const f32 padX = 14.0f;
@@ -2019,7 +2022,7 @@ f32 layoutTable(LayoutState &state, Block const &block, f32 y, f32 width) {
   }
 
   const Document &doc = state.doc;
-  cx::TextBackend &backend = cx::bricksTextBackend();
+  cx::TextBackend &backend = state.backend;
   const u32 columns = block.columnCount;
   const f32 padX = 16.0f;
   const f32 padY = 10.0f;
@@ -2133,7 +2136,7 @@ f32 layoutTable(LayoutState &state, Block const &block, f32 y, f32 width) {
 
       scratch.prims.clear();
       scratch.selectRuns.clear();
-      LayoutState measureState{doc, state.colors, scratch};
+      LayoutState measureState{doc, state.colors, scratch, state.backend};
       const InlineResult measured = layoutInline(
           measureState, cell.spanFirst, cell.spanCount, 0.0f, 0.0f,
           colContent[c] > 1.0f ? colContent[c] : 1.0f, 15.0f, header, false,
@@ -2215,7 +2218,7 @@ void emitTexBlock(LayoutState &state, Block const &block, f32 y, f32 width) {
 } // namespace
 
 void layout(Document const &doc, f32 width, Colors const &colors,
-            Layout &out) noexcept {
+            Layout &out, cx::TextBackend* backend) noexcept {
   out.prims.clear();
   out.selectRuns.clear();
   out.height = 0.0f;
@@ -2223,7 +2226,8 @@ void layout(Document const &doc, f32 width, Colors const &colors,
     width = 1.0f;
   }
 
-  LayoutState state{doc, colors, out};
+  LayoutState state{doc, colors, out,
+                      backend != nullptr ? *backend : cx::bricksTextBackend()};
   f32 y = 0.0f;
 
   for (size_t bi = 0; bi < doc.blocks.length(); ++bi) {
@@ -2285,7 +2289,7 @@ void layout(Document const &doc, f32 width, Colors const &colors,
         const cx::TextStyle markerStyle =
             makeStyle(16.0f, false, false, false);
         const cx::TextMetrics metrics =
-            cx::bricksTextBackend().metrics(markerStyle);
+            state.backend.metrics(markerStyle);
         const stl::StringView markerText =
             item.number == 0 ? stl::StringView(u8"•") : item.marker;
         const f32 markerX = item.number == 0 ? indent + 4.0f : indent;
@@ -2420,7 +2424,7 @@ stl::StringView MarkdownView::Text() const noexcept {
 }
 
 void MarkdownView::propChanged() {
-    markdown::parse(Text(), doc_);
+    markdown::parse(Text(), doc_, &textBackend());
     dirty_ = true;
     laidWidth_ = -1.0f;
     hasSelection_ = false;
@@ -2440,7 +2444,7 @@ void MarkdownView::ensureLayout(f32 width) const {
         selectionEnd_ = 0;
     }
 
-    markdown::layout(doc_, width, markdown::colorsFromTheme(bricksTheme()), layout_);
+    markdown::layout(doc_, width, markdown::colorsFromTheme(theme()), layout_, &textBackend());
     laidWidth_ = width;
     dirty_ = false;
 }
@@ -2463,7 +2467,7 @@ u32 MarkdownView::textOffsetAt(Point windowPoint) const {
     const Rect box = windowBounds();
     const Point local{windowPoint.x - (box.x + padding()), windowPoint.y - (box.y + padding())};
 
-    return selectionHit(bricksTextBackend(), layout_.selectRuns.data(), layout_.selectRuns.length(), local);
+    return selectionHit(textBackend(), layout_.selectRuns.data(), layout_.selectRuns.length(), local);
 }
 
 void MarkdownView::wordRangeAt(Point windowPoint, u32& start, u32& end) const {
@@ -2472,7 +2476,7 @@ void MarkdownView::wordRangeAt(Point windowPoint, u32& start, u32& end) const {
     const Rect box = windowBounds();
     const Point local{windowPoint.x - (box.x + padding()), windowPoint.y - (box.y + padding())};
 
-    selectionWordAt(bricksTextBackend(), layout_.selectRuns.data(), layout_.selectRuns.length(), local, start, end);
+    selectionWordAt(textBackend(), layout_.selectRuns.data(), layout_.selectRuns.length(), local, start, end);
 }
 
 void MarkdownView::paragraphRangeAt(Point windowPoint, u32& start, u32& end) const {
@@ -2574,7 +2578,7 @@ void MarkdownView::paint(DrawList& out) const {
     }
 
     if (hasSelection_) {
-        selectionPaint(out, bricksTextBackend(), layout_.selectRuns.data(), layout_.selectRuns.length(), selectionStart_, selectionEnd_, Point{box.x, box.y}, bricksTheme().selection);
+        selectionPaint(out, textBackend(), layout_.selectRuns.data(), layout_.selectRuns.length(), selectionStart_, selectionEnd_, Point{box.x, box.y}, theme().selection);
     }
 
     for (size_t i = 0; i < layout_.prims.length(); ++i) {
