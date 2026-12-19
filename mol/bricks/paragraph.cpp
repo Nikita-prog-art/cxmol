@@ -16,14 +16,10 @@ namespace cx {
             return;
         }
 
-        const bool changed = layoutValid_ && (laidWidth_ != wrapWidth || laidLength_ != text.length());
-
-        if (changed) {
-            hasSelection_ = false;
-            selectionStart_ = 0;
-            selectionEnd_ = 0;
-        }
-
+        // A width-only relayout preserves the logical byte selection: the
+        // selectable runs are rebuilt for the new wrapping, and offsets still
+        // point at the same text. Text edits invalidate the selection in
+        // propChanged(), so the selection is only dropped there.
         TextBackend& backend = bricksTextBackend();
         const TextStyle style = bricksTheme().textStyle;
 

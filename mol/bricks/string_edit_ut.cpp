@@ -381,6 +381,25 @@ STD_TEST_SUITE(BricksStringEdit) {
         STD_INSIST(field.Value() == u8"abb");
     }
 
+    STD_TEST(SuperChordsAreNotTyped) {
+        cx::String field;
+        field.setValue(u8"ab");
+
+        cx::Event event{};
+
+        event.type = cx::EventType::KeyDown;
+        event.key = cx::Key::Space;
+        event.mods = cx::Mods::Super;
+        event.text = u8" ";
+        STD_INSIST(!field.onKeyDown(event));
+        STD_INSIST(field.Value() == u8"ab");
+
+        event.key = cx::Key::LeftBracket;
+        event.text = u8"[";
+        STD_INSIST(!field.onKeyDown(event));
+        STD_INSIST(field.Value() == u8"ab");
+    }
+
     STD_TEST(HomeAndEndMoveToTheLogicalEdges) {
         static const cx::StringView hebrewShalom = u8"\u05E9\u05DC\u05D5\u05DD";
 

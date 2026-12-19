@@ -76,6 +76,13 @@ namespace cx {
                 return Key::AltLeft;
             case VK_RMENU:
                 return Key::AltRight;
+            // The Windows key and the context-menu key are not text. Their VK
+            // values overlap ASCII ('[' is VK_LWIN, '\\' is VK_RWIN), so they
+            // must not reach the printable fallback.
+            case VK_LWIN:
+            case VK_RWIN:
+            case VK_APPS:
+                return Key::Unknown;
             // Printable punctuation of a US layout (the OEM keys). The shifted
             // symbol of each comes from cx::keyAscii(), so a Win32 key event
             // types ';' and ':' from the same VK.
@@ -102,7 +109,14 @@ namespace cx {
             case VK_OEM_7:
                 return Key::Apostrophe;
             default:
-                return keyFromAscii(vk);
+                // Only the letter and digit VK ranges are ASCII. Other virtual
+                // keys (numpad, browser/media keys, sleep, ...) also overlap
+                // printable ASCII codes and must not type symbols.
+                if ((vk >= u32(u8'A') && vk <= u32(u8'Z')) ||
+                    (vk >= u32(u8'0') && vk <= u32(u8'9'))) {
+                    return keyFromAscii(vk);
+                }
+                return Key::Unknown;
         }
     }
 
@@ -1207,6 +1221,12 @@ namespace cx {
                 return 0;
             }
             case WM_CHAR: {
+                // Win/Super chords are desktop shortcuts (Win+Space switches
+                // keyboard layouts); never feed their character to a field.
+                if (hasMod(modsNow(), Mods::Super)) {
+                    return 0;
+                }
+
                 const u32 codepoint = static_cast<u32>(static_cast<u16>(wParam));
 
                 // Control characters are editing keys (Enter, Tab, Backspace) and

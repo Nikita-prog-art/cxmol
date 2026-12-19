@@ -357,14 +357,24 @@ namespace cx {
 
         const BlockLine* lines = static_cast<const BlockLine*>(lines_.data());
         const BlockLine& line = lines[lineIndex];
+        const cx::StringView value = Value();
         u32 offset = caret_ < line.begin ? line.begin : caret_;
-        offset = offset > line.end ? line.end : offset;
+
+        if (offset > line.end) {
+            if (lineIndex + 1 == count) {
+                // Line breaking keeps trailing spaces out of the visible line
+                // span, but the caret after them still has to move right.
+                const u32 length = static_cast<u32>(value.length());
+
+                offset = offset > length ? length : offset;
+            } else {
+                offset = line.end;
+            }
+        }
 
         if (offset <= line.begin) {
             return 0.0f;
         }
-
-        const cx::StringView value = Value();
 
         return bricksTextBackend().measure(value.suffix(value.length() - line.begin).prefix(offset - line.begin), bricksTheme().textStyle);
     }
@@ -865,6 +875,12 @@ namespace cx {
 
     bool TextArea::onKeyDown(Event const& event) {
         if (Disabled()) {
+            return false;
+        }
+
+        // Win/Super chords belong to the desktop (Win+Space switches layouts,
+        // Win+letter opens system shortcuts); they must never type or edit.
+        if (hasMod(event.mods, Mods::Super)) {
             return false;
         }
 

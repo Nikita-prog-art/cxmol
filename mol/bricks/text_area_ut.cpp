@@ -267,6 +267,45 @@ STD_TEST_SUITE(TextArea) {
         dropArea();
     }
 
+    STD_TEST(SuperChordsAreNotTyped) {
+        makeArea();
+        gArea->setValue(StringView(u8"abc"));
+
+        cx::Event event{};
+        event.type = cx::EventType::KeyDown;
+        event.key = cx::Key::Space;
+        event.mods = cx::Mods::Super;
+        event.text = StringView(u8" ");
+        STD_INSIST(!gArea->onKeyDown(event));
+
+        event.key = cx::Key::LeftBracket;
+        event.text = StringView(u8"[");
+        STD_INSIST(!gArea->onKeyDown(event));
+
+        STD_INSIST(StringView(gArea->Value()) == StringView(u8"abc"));
+        dropArea();
+    }
+
+    STD_TEST(CaretFollowsTrailingSpaces) {
+        makeArea();
+        gArea->setFlat(true);
+        gArea->setValue(StringView(u8"abc      "));
+        gArea->focus();
+        gArea->arrange(cx::Rect{0.0f, 0.0f, 400.0f, 120.0f});
+
+        cx::DrawList list;
+        gRoot->invalidate();
+        STD_INSIST(gRoot->paint(list));
+
+        const cx::Rect box = gArea->windowBounds();
+        const cx::Rect caret = gArea->caretRect();
+
+        // The stub backend advances 8 px per ASCII code point; the caret must
+        // sit after all six trailing spaces, not immediately after "abc".
+        STD_INSIST(caret.x == box.x + cx::bricksTheme().insetX + 9.0f * 8.0f);
+        dropArea();
+    }
+
     STD_TEST(FlatFieldStillPaintsTheCaret) {
         makeArea();
         gArea->setFlat(true);
