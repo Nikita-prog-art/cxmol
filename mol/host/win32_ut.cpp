@@ -135,6 +135,13 @@ STD_TEST_SUITE(HostWin32) {
         // A punctuation virtual key still types both of its symbols.
         STD_INSIST(keyAscii(Key::Semicolon, Mods::Shift) == u8':');
         STD_INSIST(keyAscii(Key::Equal, Mods::None) == u8'=');
+        // Win/Super and the context-menu key are not printable: VK_LWIN (0x5B)
+        // and VK_APPS (0x5D) overlap '[' and ']', so the fallback must only
+        // accept the letter/digit VK ranges.
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_LWIN) == Key::Unknown);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_RWIN) == Key::Unknown);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_APPS) == Key::Unknown);
+        STD_INSIST(Win32Host::keyFromVirtualKey(VK_NUMPAD0) == Key::Unknown);
     }
 
     // The requested shape really reaches the window: setCursor applies it once

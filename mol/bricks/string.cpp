@@ -380,6 +380,11 @@ namespace cx {
             return false;
         }
 
+        // Win/Super chords belong to the desktop, never to the field.
+        if (hasMod(event.mods, Mods::Super)) {
+            return false;
+        }
+
         switch (event.key) {
             case Key::Escape:
                 blur();

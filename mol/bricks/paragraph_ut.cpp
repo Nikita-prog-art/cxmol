@@ -145,6 +145,33 @@ STD_TEST_SUITE(Paragraph) {
         dropParagraph();
     }
 
+    STD_TEST(SelectionSurvivesWidthOnlyRelayout) {
+        makeParagraph();
+        gParagraph->setText(StringView(u8"aaaa bbbb cccc"));
+        arrange(40.0f, 100.0f);
+
+        const u32 length = gParagraph->selectableLength();
+
+        gParagraph->setSelection(0u, length);
+        STD_INSIST(gParagraph->hasSelection());
+
+        // Measuring at another width (as a parent does to choose a bubble size)
+        // and arranging back must not drop the logical selection.
+        STD_INSIST(gParagraph->measure(cx::Constraints{120.0f, 100.0f}).h == 16.0f);
+        arrange(40.0f, 100.0f);
+        STD_INSIST(gParagraph->hasSelection());
+
+        stl::Buffer copied;
+
+        gParagraph->appendSelectedText(copied);
+        STD_INSIST(StringView(copied) == StringView(u8"aaaa bbbb cccc"));
+
+        // A real text edit still drops the selection.
+        gParagraph->setText(StringView(u8"changed"));
+        STD_INSIST(!gParagraph->hasSelection());
+        dropParagraph();
+    }
+
     STD_TEST(ForcedSplitOfALongWordCopiesWithoutSpaces) {
         makeParagraph();
         gParagraph->setText(StringView(u8"abcdefghij"));
