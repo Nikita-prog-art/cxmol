@@ -1,4 +1,5 @@
 #include <mol/bricks/markdown.h>
+#include <mol/bricks/markdown_syntax.h>
 
 #include <mol/paint/draw_list.h>
 
@@ -570,6 +571,198 @@ struct PendingItem {
   size_t end = 0;
 };
 
+bool hasUnescapedPipe(stl::StringView line) noexcept {
+  size_t i = 0;
+
+  while (i < line.length()) {
+    const u8 c = line[i];
+
+    if (c == u8'\\' && i + 1 < line.length()) {
+      i += 2;
+      continue;
+    }
+    if (c == u8'`') {
+      size_t run = 0;
+
+      while (i + run < line.length() && line[i + run] == u8'`') {
+        ++run;
+      }
+      ++i;
+      while (i < line.length()) {
+        if (line[i] == u8'`') {
+          size_t close = 0;
+
+          while (i + close < line.length() && line[i + close] == u8'`') {
+            ++close;
+          }
+          if (close == run) {
+            i += close;
+            break;
+          }
+          i += close;
+          continue;
+        }
+        ++i;
+      }
+      continue;
+    }
+    if (c == u8'|') {
+      return true;
+    }
+    ++i;
+  }
+
+  return false;
+}
+
+void splitTableCells(stl::StringView line, stl::Vector<stl::StringView> &cells) {
+  size_t a = 0;
+  size_t b = line.length();
+
+  while (a < b && (line[a] == u8' ' || line[a] == u8'\t')) {
+    ++a;
+  }
+  while (b > a && (line[b - 1] == u8' ' || line[b - 1] == u8'\t')) {
+    --b;
+  }
+
+  const bool leading = a < b && line[a] == u8'|';
+  bool trailing = false;
+
+  if (a < b && line[b - 1] == u8'|') {
+    size_t slashes = 0;
+    size_t k = b - 1;
+
+    while (k > a && line[k - 1] == u8'\\') {
+      ++slashes;
+      --k;
+    }
+    trailing = slashes % 2 == 0;
+  }
+
+  if (leading) {
+    ++a;
+  }
+  if (trailing && b > a) {
+    --b;
+  }
+  if (a > b) {
+    a = b;
+  }
+
+  size_t start = a;
+  size_t i = a;
+  bool inCode = false;
+  size_t tickLen = 0;
+
+  while (i < b) {
+    const u8 c = line[i];
+
+    if (c == u8'\\' && i + 1 < b) {
+      i += 2;
+      continue;
+    }
+    if (c == u8'`') {
+      size_t run = 0;
+
+      while (i + run < b && line[i + run] == u8'`') {
+        ++run;
+      }
+      if (!inCode) {
+        inCode = true;
+        tickLen = run;
+      } else if (run >= tickLen) {
+        inCode = false;
+        tickLen = 0;
+      }
+      i += run;
+      continue;
+    }
+    if (c == u8'|' && !inCode) {
+      cells.pushBack(trimView(
+          stl::StringView(line.data() + start, i - start)));
+      start = i + 1;
+    }
+    ++i;
+  }
+
+  cells.pushBack(trimView(stl::StringView(line.data() + start, b - start)));
+}
+
+bool parseTableSeparator(stl::StringView line,
+                         stl::Vector<TableAlign> &aligns) {
+  stl::Vector<stl::StringView> cells;
+
+  splitTableCells(line, cells);
+
+  if (cells.empty()) {
+    return false;
+  }
+
+  for (size_t i = 0; i < cells.length(); ++i) {
+    const stl::StringView cell = cells[i];
+    size_t a = 0;
+    size_t b = cell.length();
+    bool left = false;
+    bool right = false;
+
+    if (a < b && cell[a] == u8':') {
+      left = true;
+      ++a;
+    }
+    if (b > a && cell[b - 1] == u8':') {
+      right = true;
+      --b;
+    }
+    if (b <= a) {
+      return false;
+    }
+
+    for (size_t k = a; k < b; ++k) {
+      if (cell[k] != u8'-') {
+        return false;
+      }
+    }
+
+    aligns.pushBack(left && right   ? TableAlign::Center
+                    : right          ? TableAlign::Right
+                                     : TableAlign::Left);
+  }
+
+  return true;
+}
+
+void appendTableRow(Document &doc, Block &block, stl::StringView line,
+                    stl::Vector<TableAlign> const &aligns, bool header) {
+  stl::Vector<stl::StringView> cells;
+
+  splitTableCells(line, cells);
+
+  const u32 columns = block.columnCount;
+  const u32 first = static_cast<u32>(doc.tableCells.length());
+
+  for (u32 c = 0; c < columns; ++c) {
+    TableCell cell;
+
+    cell.align = c < aligns.length() ? aligns[c] : TableAlign::Left;
+    cell.spanFirst = static_cast<u32>(doc.spans.length());
+
+    const stl::StringView text =
+        c < cells.length() ? cells[c] : stl::StringView{};
+
+    parseInline(doc, text, header, false, false, stl::StringView{}, 16.0f);
+    cell.spanCount = static_cast<u32>(doc.spans.length()) - cell.spanFirst;
+    doc.tableCells.pushBack(cell);
+  }
+
+  TableRow row;
+
+  row.cellFirst = first;
+  row.cellCount = columns;
+  doc.tableRows.pushBack(row);
+  ++block.rowCount;
+}
+
 } // namespace
 
 void Document::clear() noexcept {
@@ -577,6 +770,8 @@ void Document::clear() noexcept {
   blocks.clear();
   spans.clear();
   items.clear();
+  tableRows.clear();
+  tableCells.clear();
   texPrims.clear();
   texBoxes.clear();
 }
@@ -649,6 +844,17 @@ void parse(stl::StringView markdown, Document &out) noexcept {
         ++fenceLen;
       }
 
+      const stl::StringView info =
+          trimView(stl::StringView(content.data() + fenceLen,
+                                   content.length() - fenceLen));
+      size_t langEnd = 0;
+
+      while (langEnd < info.length() && info[langEnd] != u8' ' &&
+             info[langEnd] != u8'\t' && info[langEnd] != u8'{' &&
+             info[langEnd] != u8',') {
+        ++langEnd;
+      }
+      const stl::StringView language(info.data(), langEnd);
       const size_t codeStart = next;
       size_t codeEnd = len;
       size_t scan = next;
@@ -688,6 +894,7 @@ void parse(stl::StringView markdown, Document &out) noexcept {
         block.kind = BlockKind::Code;
         block.spanFirst = first;
         block.spanCount = 1;
+        block.language = language;
         out.blocks.pushBack(block);
       } else {
         Block block;
@@ -695,6 +902,7 @@ void parse(stl::StringView markdown, Document &out) noexcept {
         block.kind = BlockKind::Code;
         block.spanFirst = static_cast<u32>(out.spans.length());
         block.spanCount = 1;
+        block.language = language;
         addTextSpan(out, stl::StringView(u8""), false, false, false,
                     stl::StringView{});
         out.blocks.pushBack(block);
@@ -702,6 +910,48 @@ void parse(stl::StringView markdown, Document &out) noexcept {
 
       pos = scan;
       continue;
+    }
+
+    // GFM pipe table: a header row followed by a delimiter row.
+    if (hasUnescapedPipe(content) && next < len) {
+      const size_t sepEnd = lineEndAt(next);
+      const stl::StringView sepLine = lineView(next, sepEnd);
+      stl::Vector<stl::StringView> headerCells;
+      stl::Vector<TableAlign> aligns;
+
+      splitTableCells(content, headerCells);
+
+      if (hasUnescapedPipe(sepLine) && !headerCells.empty() &&
+          parseTableSeparator(sepLine, aligns) &&
+          aligns.length() == headerCells.length()) {
+        Block block;
+
+        block.kind = BlockKind::Table;
+        block.rowFirst = static_cast<u32>(out.tableRows.length());
+        block.columnCount = static_cast<u32>(headerCells.length());
+        block.rowCount = 0;
+
+        appendTableRow(out, block, content, aligns, true);
+
+        size_t scan = afterLine(sepEnd);
+
+        while (scan < len) {
+          const size_t e = lineEndAt(scan);
+          const stl::StringView rowLine = trimView(lineView(scan, e));
+
+          if (rowLine.empty() || !hasUnescapedPipe(rowLine) ||
+              (startsBlock(rowLine) && rowLine[0] != u8'|')) {
+            break;
+          }
+
+          appendTableRow(out, block, rowLine, aligns, false);
+          scan = afterLine(e);
+        }
+
+        out.blocks.pushBack(block);
+        pos = scan;
+        continue;
+      }
     }
 
     // Heading.
@@ -1000,6 +1250,23 @@ void parse(stl::StringView markdown, Document &out) noexcept {
         if (startsBlock(lc)) {
           break;
         }
+        if (hasUnescapedPipe(lc)) {
+          const size_t peekStart = afterLine(e);
+
+          if (peekStart < len) {
+            const size_t peekEnd = lineEndAt(peekStart);
+            const stl::StringView peek = lineView(peekStart, peekEnd);
+            stl::Vector<stl::StringView> headerCells;
+            stl::Vector<TableAlign> aligns;
+
+            splitTableCells(lc, headerCells);
+            if (hasUnescapedPipe(peek) && !headerCells.empty() &&
+                parseTableSeparator(peek, aligns) &&
+                aligns.length() == headerCells.length()) {
+              break;
+            }
+          }
+        }
 
         paraEnd = e;
         scan = afterLine(e);
@@ -1132,7 +1399,8 @@ InlineResult layoutInline(LayoutState &state, u32 spanFirst, u32 spanCount,
                           cx::Color baseColor,
                           stl::StringView prefixText = stl::StringView{},
                           f32 prefixX = 0.0f,
-                          cx::TextStyle prefixStyle = cx::TextStyle{}) {
+                          cx::TextStyle prefixStyle = cx::TextStyle{},
+                          TableAlign align = TableAlign::Left) {
   InlineResult result;
   Document const &doc = state.doc;
   cx::TextBackend &backend = cx::bricksTextBackend();
@@ -1355,6 +1623,36 @@ InlineResult layoutInline(LayoutState &state, u32 spanFirst, u32 spanCount,
   }
   flushLine(false);
 
+  if (align != TableAlign::Left) {
+    for (size_t li = 0; li < lines.length(); ++li) {
+      const LineInfo &line = lines[li];
+
+      if (line.count == 0) {
+        continue;
+      }
+
+      const LineItem &firstItem = lineItems[line.first];
+      f32 lineWidth = 0.0f;
+
+      for (u32 k = 0; k < line.count; ++k) {
+        const LineItem &item = lineItems[line.first + k];
+        const Piece &piece = pieces[item.piece];
+
+        lineWidth = item.x - firstItem.x + piece.width;
+      }
+
+      f32 offset = align == TableAlign::Center ? (limit - lineWidth) * 0.5f
+                                               : limit - lineWidth;
+
+      if (offset < 0.0f) {
+        offset = 0.0f;
+      }
+      for (u32 k = 0; k < line.count; ++k) {
+        lineItems.mut(line.first + k).x += offset;
+      }
+    }
+  }
+
   // Emit: inline-code backgrounds first (one pill per code span slice), then
   // the glyphs, link underlines and math primitives.
   for (size_t li = 0; li < lines.length(); ++li) {
@@ -1487,6 +1785,45 @@ InlineResult layoutInline(LayoutState &state, u32 spanFirst, u32 spanCount,
   return result;
 }
 
+cx::Color syntaxColor(SyntaxKind kind, Colors const &colors) noexcept {
+  cx::Color color = colors.codeText;
+
+  switch (kind) {
+  case SyntaxKind::Keyword:
+    color = colors.codeKeyword;
+    break;
+  case SyntaxKind::Type:
+    color = colors.codeType;
+    break;
+  case SyntaxKind::Function:
+    color = colors.codeFunction;
+    break;
+  case SyntaxKind::String:
+    color = colors.codeString;
+    break;
+  case SyntaxKind::Number:
+    color = colors.codeNumber;
+    break;
+  case SyntaxKind::Comment:
+    color = colors.codeComment;
+    break;
+  case SyntaxKind::Operator:
+    color = colors.codeOperator;
+    break;
+  case SyntaxKind::Punctuation:
+    color = colors.codePunctuation;
+    break;
+  case SyntaxKind::Plain:
+    return colors.codeText;
+  }
+
+  if (color.r == 0 && color.g == 0 && color.b == 0 && color.a == 0) {
+    return colors.codeText;
+  }
+
+  return color;
+}
+
 f32 layoutCode(LayoutState &state, Block const &block, f32 y, f32 width) {
   const Span &span = state.doc.spans[block.spanFirst];
   cx::TextBackend &backend = cx::bricksTextBackend();
@@ -1508,9 +1845,12 @@ f32 layoutCode(LayoutState &state, Block const &block, f32 y, f32 width) {
   };
 
   stl::Vector<LineRange> ranges{};
+  stl::Vector<SyntaxToken> tokens{};
   const stl::StringView text = span.text;
   const size_t len = text.length();
   size_t pos = 0;
+
+  tokenizeCode(text, block.language, tokens);
 
   while (pos <= len) {
     size_t e = pos;
@@ -1567,6 +1907,58 @@ f32 layoutCode(LayoutState &state, Block const &block, f32 y, f32 width) {
             state.colors.codeBackground);
 
   const f32 baseline0 = y + padY + metrics.ascent;
+  const auto emitHighlighted = [&](f32 originX, f32 baseline,
+                                   size_t rangeStart, size_t rangeEnd) {
+    size_t cursor = rangeStart;
+    size_t ti = 0;
+
+    while (ti < tokens.length() && tokens[ti].end <= rangeStart) {
+      ++ti;
+    }
+
+    while (cursor < rangeEnd) {
+      if (ti < tokens.length() && tokens[ti].end > cursor) {
+        if (tokens[ti].start > cursor) {
+          const size_t plainEnd =
+              tokens[ti].start < rangeEnd ? tokens[ti].start : rangeEnd;
+
+          if (plainEnd > cursor) {
+            const stl::StringView plain(text.data() + cursor,
+                                        plainEnd - cursor);
+
+            emitText(state.out, originX, baseline, plain, style,
+                     state.colors.codeText);
+            originX += backend.measure(plain, style);
+            cursor = plainEnd;
+          }
+          continue;
+        }
+
+        const size_t tokenEnd =
+            tokens[ti].end < rangeEnd ? tokens[ti].end : rangeEnd;
+
+        if (tokenEnd > cursor) {
+          const stl::StringView chunk(text.data() + cursor,
+                                      tokenEnd - cursor);
+
+          emitText(state.out, originX, baseline, chunk, style,
+                   syntaxColor(tokens[ti].kind, state.colors));
+          originX += backend.measure(chunk, style);
+          cursor = tokenEnd;
+        }
+        if (cursor >= tokens[ti].end) {
+          ++ti;
+        }
+        continue;
+      }
+
+      const stl::StringView plain(text.data() + cursor, rangeEnd - cursor);
+
+      emitText(state.out, originX, baseline, plain, style,
+               state.colors.codeText);
+      break;
+    }
+  };
 
   for (size_t i = 0; i < ranges.length(); ++i) {
     const LineRange &range = ranges[i];
@@ -1577,8 +1969,7 @@ f32 layoutCode(LayoutState &state, Block const &block, f32 y, f32 width) {
     const f32 baseline = baseline0 + static_cast<f32>(i) * lineHeight;
 
     if (range.end > range.start) {
-      emitText(state.out, padX, baseline, lineText, style,
-               state.colors.codeText);
+      emitHighlighted(padX, baseline, range.start, range.end);
     }
 
     SelectionRun run;
@@ -1597,6 +1988,204 @@ f32 layoutCode(LayoutState &state, Block const &block, f32 y, f32 width) {
   }
 
   return bgH;
+}
+
+f32 cellNaturalWidth(Document const &doc, TableCell const &cell,
+                     cx::TextBackend &backend, bool header) {
+  f32 width = 0.0f;
+
+  for (u32 i = 0; i < cell.spanCount; ++i) {
+    const Span &span = doc.spans[cell.spanFirst + i];
+
+    if (span.kind == SpanKind::Math) {
+      width += doc.texBoxes[span.math].width;
+      continue;
+    }
+
+    const bool mono = span.kind == SpanKind::Code;
+    const cx::TextStyle style =
+        makeStyle(mono ? 15.0f * 0.92f : 15.0f, header || span.bold,
+                  span.italic, mono);
+
+    width += backend.measure(span.text, style);
+  }
+
+  return width;
+}
+
+f32 layoutTable(LayoutState &state, Block const &block, f32 y, f32 width) {
+  if (block.columnCount == 0 || block.rowCount == 0) {
+    return 0.0f;
+  }
+
+  const Document &doc = state.doc;
+  cx::TextBackend &backend = cx::bricksTextBackend();
+  const u32 columns = block.columnCount;
+  const f32 padX = 16.0f;
+  const f32 padY = 10.0f;
+  const f32 border = 1.0f;
+  const cx::TextStyle baseStyle = makeStyle(15.0f, false, false, false);
+  const cx::TextMetrics baseMetrics = backend.metrics(baseStyle);
+  const f32 lineHeight =
+      baseMetrics.lineHeight > baseMetrics.ascent + baseMetrics.descent
+          ? baseMetrics.lineHeight
+          : baseMetrics.ascent + baseMetrics.descent;
+
+  stl::Vector<f32> pads{};
+  stl::Vector<f32> natural{};
+  f32 padsTotal = 0.0f;
+
+  for (u32 c = 0; c < columns; ++c) {
+    const f32 left = c == 0 ? 0.0f : padX;
+    const f32 right = c + 1 == columns ? 0.0f : padX;
+    const f32 padsWidth = left + right;
+
+    pads.pushBack(padsWidth);
+    padsTotal += padsWidth;
+    natural.pushBack(80.0f);
+  }
+
+  for (u32 r = 0; r < block.rowCount; ++r) {
+    const TableRow &row = doc.tableRows[block.rowFirst + r];
+    const bool header = r == 0;
+
+    for (u32 c = 0; c < row.cellCount && c < columns; ++c) {
+      const TableCell &cell = doc.tableCells[row.cellFirst + c];
+      const f32 needed = cellNaturalWidth(doc, cell, backend, header);
+
+      if (needed > natural[c]) {
+        natural.mut(c) = needed;
+      }
+    }
+  }
+
+  f32 naturalTotal = 0.0f;
+
+  for (u32 c = 0; c < columns; ++c) {
+    naturalTotal += natural[c];
+  }
+
+  f32 contentAvailable = width - padsTotal;
+
+  if (contentAvailable < 1.0f) {
+    contentAvailable = 1.0f;
+  }
+
+  stl::Vector<f32> colContent{};
+
+  for (u32 c = 0; c < columns; ++c) {
+    colContent.pushBack(0.0f);
+  }
+
+  f32 tableWidth = naturalTotal + padsTotal;
+
+  if (naturalTotal <= contentAvailable) {
+    for (u32 c = 0; c < columns; ++c) {
+      colContent.mut(c) = natural[c];
+    }
+  } else {
+    f32 minCol = contentAvailable / static_cast<f32>(columns);
+
+    if (minCol > 24.0f) {
+      minCol = 24.0f;
+    }
+
+    const f32 base = minCol * static_cast<f32>(columns);
+    const f32 extraAvail =
+        contentAvailable > base ? contentAvailable - base : 0.0f;
+    f32 weightSum = 0.0f;
+
+    for (u32 c = 0; c < columns; ++c) {
+      if (natural[c] > minCol) {
+        weightSum += natural[c] - minCol;
+      }
+    }
+
+    for (u32 c = 0; c < columns; ++c) {
+      const f32 weight = natural[c] > minCol ? natural[c] - minCol : 0.0f;
+      const f32 share =
+          weightSum > 0.0f ? extraAvail * weight / weightSum
+                           : extraAvail / static_cast<f32>(columns);
+
+      colContent.mut(c) = minCol + share;
+    }
+    tableWidth = contentAvailable + padsTotal;
+  }
+
+  if (tableWidth > width) {
+    tableWidth = width;
+  }
+
+  Layout scratch{};
+  f32 rowY = y;
+
+  for (u32 r = 0; r < block.rowCount; ++r) {
+    const TableRow &row = doc.tableRows[block.rowFirst + r];
+    const bool header = r == 0;
+    f32 rowHeight = lineHeight;
+
+    for (u32 c = 0; c < row.cellCount && c < columns; ++c) {
+      const TableCell &cell = doc.tableCells[row.cellFirst + c];
+
+      if (cell.spanCount == 0) {
+        continue;
+      }
+
+      scratch.prims.clear();
+      scratch.selectRuns.clear();
+      LayoutState measureState{doc, state.colors, scratch};
+      const InlineResult measured = layoutInline(
+          measureState, cell.spanFirst, cell.spanCount, 0.0f, 0.0f,
+          colContent[c] > 1.0f ? colContent[c] : 1.0f, 15.0f, header, false,
+          state.colors.text, stl::StringView{}, 0.0f, cx::TextStyle{},
+          cell.align);
+
+      if (measured.height > rowHeight) {
+        rowHeight = measured.height;
+      }
+    }
+
+    rowHeight += 2.0f * padY;
+
+    f32 cellX = 0.0f;
+    const size_t rowRunStart = state.out.selectRuns.length();
+
+    for (u32 c = 0; c < columns; ++c) {
+      const f32 left = c == 0 ? 0.0f : padX;
+      const f32 right = c + 1 == columns ? 0.0f : padX;
+
+      if (c < row.cellCount) {
+        const TableCell &cell = doc.tableCells[row.cellFirst + c];
+
+        if (cell.spanCount > 0) {
+          const size_t before = state.out.selectRuns.length();
+
+          layoutInline(state, cell.spanFirst, cell.spanCount, cellX + left,
+                       rowY + padY, colContent[c], 15.0f, header, false,
+                       state.colors.text, stl::StringView{}, 0.0f,
+                       cx::TextStyle{}, cell.align);
+
+          if (state.out.selectRuns.length() > before) {
+            state.out.selectRuns.mutBack().breakAfter =
+                c + 1 < columns ? SelectionBreak::Space
+                                : SelectionBreak::Newline;
+          }
+        }
+      }
+
+      cellX += left + colContent[c] + right;
+    }
+
+    if (state.out.selectRuns.length() > rowRunStart) {
+      state.out.selectRuns.mutBack().breakAfter = SelectionBreak::Newline;
+    }
+
+    rowY += rowHeight;
+    emitRect(state.out, 0.0f, rowY - border, tableWidth, border,
+             state.colors.tableBorder);
+  }
+
+  return rowY - y;
 }
 
 void emitTexBlock(LayoutState &state, Block const &block, f32 y, f32 width) {
@@ -1672,6 +2261,12 @@ void layout(Document const &doc, f32 width, Colors const &colors,
     }
     case BlockKind::Code: {
       const f32 h = layoutCode(state, block, y, width);
+
+      y += h + 12.0f;
+      break;
+    }
+    case BlockKind::Table: {
+      const f32 h = layoutTable(state, block, y, width);
 
       y += h + 12.0f;
       break;
@@ -1780,12 +2375,22 @@ Colors colorsFromTheme(Theme const& theme) noexcept {
     colors.link = theme.link;
     colors.codeBackground = theme.surface;
     colors.codeText = blend(theme.text, theme.surface, 0.16f);
+    colors.codeKeyword = rgb(198, 120, 221);
+    colors.codeType = rgb(229, 192, 123);
+    colors.codeFunction = rgb(97, 175, 239);
+    colors.codeString = rgb(152, 195, 121);
+    colors.codeNumber = rgb(209, 154, 102);
+    colors.codeComment = blend(theme.text, theme.surface, 0.52f);
+    colors.codeOperator = blend(theme.text, theme.surface, 0.24f);
+    colors.codePunctuation = blend(theme.text, theme.surface, 0.34f);
     colors.rule = theme.divider;
     colors.heading = theme.text;
     colors.quoteBar = theme.divider;
     colors.quoteText = blend(theme.text, theme.muted, 0.5f);
     colors.inlineCodeBackground = blend(theme.surface, theme.text, 0.05f);
     colors.inlineCodeText = blend(theme.text, theme.surface, 0.16f);
+    colors.tableHeader = blend(theme.surface, theme.text, 0.06f);
+    colors.tableBorder = theme.divider;
 
     return colors;
 }
