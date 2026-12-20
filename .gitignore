@@ -14,3 +14,10 @@
 /todo
 # Windows-only external UIA client (app/uia_client, dev/uia.sh)
 /uia_client
+
+# Font binaries are local build inputs; only license texts are tracked.
+*.ttf
+*.otf
+*.ttc
+*.woff
+*.woff2
