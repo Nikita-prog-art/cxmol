@@ -23,12 +23,15 @@ namespace cx {
     // for that family and falls back to any covering face for the code points
     // the family does not have (a math font rarely carries the whole UI set).
     // Icon is for a dedicated symbol face (Codicons or another icon font) whose
-    // glyphs are picked by code point, not by script.
+    // glyphs are picked by code point, not by script. FileIcon is the same idea
+    // for the file-type icon face, kept separate so both faces stay active in
+    // one chain.
     enum class FontFamily : u8 {
         Default = 0,
         Mono = 1,
         Math = 2,
         Icon = 3,
+        FileIcon = 4,
     };
 
     // A typed text style. The size is the nominal em; the weight, slant and
