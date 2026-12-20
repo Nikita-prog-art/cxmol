@@ -1,17 +1,10 @@
 #pragma once
 
+#include <mol/text/text.h>
+
 #include <std/sys/types.h>
 
 namespace cx {
-    // Bytes of a font that libmol carries: non-owning, static storage with the
-    // lifetime of the process. This is the vocabulary shared by the generated
-    // blob and the backends that load it (SDL_ttf today, DirectWrite the same way
-    // it already reads the TTF into memory).
-    struct FontBlob {
-        const u8* data;
-        size_t size;
-    };
-
     // The committed DejaVuSans.ttf, byte for byte, embedded at build time.
     //
     // The array itself is generated into `.build/gen/DejaVuSans_ttf.cpp` by

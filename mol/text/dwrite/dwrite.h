@@ -64,6 +64,12 @@ namespace cx {
         // objects; the default form makes a pool of its own so a test can keep a
         // backend on the stack.
         DirectWriteTextBackend(stl::ObjPool* pool, stl::StringView fontPath = defaultFontPath(), f32 fontSize = defaultFontSize) noexcept;
+
+        // A caller-owned static font blob, for a face the app embeds itself
+        // (an icon or bundled text font). DirectWrite reads it through the same
+        // in-memory font loader the path constructors use for their file bytes.
+        DirectWriteTextBackend(FontBlob blob, f32 fontSize = defaultFontSize) noexcept;
+        DirectWriteTextBackend(stl::ObjPool* pool, FontBlob blob, f32 fontSize = defaultFontSize) noexcept;
         ~DirectWriteTextBackend() noexcept override;
 
         DirectWriteTextBackend(const DirectWriteTextBackend&) = delete;
@@ -120,7 +126,8 @@ namespace cx {
         struct OwnPool {};
 
         DirectWriteTextBackend(OwnPool, stl::StringView fontPath, f32 fontSize) noexcept;
-        void init(stl::StringView fontPath, f32 fontSize) noexcept;
+        DirectWriteTextBackend(OwnPool, FontBlob blob, f32 fontSize) noexcept;
+        void init(stl::StringView fontPath, FontBlob blob, f32 fontSize) noexcept;
 
         stl::ObjPool::Ref ownedPool_;
         stl::ObjPool* pool_ = nullptr;

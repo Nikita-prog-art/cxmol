@@ -10,13 +10,25 @@ namespace stl {
 }
 
 namespace cx {
+    // Bytes of a font the application carries: non-owning static storage with
+    // the lifetime of the process. Backends copy or reference these bytes for
+    // the lifetime of the backend; a font that lives in an arena must outlive
+    // that arena, which is why the embedded blobs are static arrays.
+    struct FontBlob {
+        const u8* data;
+        size_t size;
+    };
+
     // Which face family a style asks for. A chain prefers a face registered
     // for that family and falls back to any covering face for the code points
     // the family does not have (a math font rarely carries the whole UI set).
+    // Icon is for a dedicated symbol face (Codicons or another icon font) whose
+    // glyphs are picked by code point, not by script.
     enum class FontFamily : u8 {
         Default = 0,
         Mono = 1,
         Math = 2,
+        Icon = 3,
     };
 
     // A typed text style. The size is the nominal em; the weight, slant and

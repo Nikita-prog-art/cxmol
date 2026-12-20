@@ -144,6 +144,13 @@ namespace cx {
         explicit SdlTtfBackend(stl::StringView fontPath = overrideFontPath(), f32 pixelSize = defaultPixelSize, i32 dpi = defaultDpi) noexcept;
         // `pool` owns the backend's state; the default form makes a pool of its own.
         SdlTtfBackend(stl::ObjPool* pool, stl::StringView fontPath = overrideFontPath(), f32 pixelSize = defaultPixelSize, i32 dpi = defaultDpi) noexcept;
+
+        // A caller-owned static font blob, for faces the app embeds itself
+        // (an icon font, a bundled text face). The blob must stay alive for the
+        // backend's lifetime; the path constructors above are unchanged and
+        // still select the embedded DejaVu or a file.
+        SdlTtfBackend(FontBlob blob, f32 pixelSize = defaultPixelSize, i32 dpi = defaultDpi) noexcept;
+        SdlTtfBackend(stl::ObjPool* pool, FontBlob blob, f32 pixelSize = defaultPixelSize, i32 dpi = defaultDpi) noexcept;
         ~SdlTtfBackend() noexcept override;
 
         SdlTtfBackend(const SdlTtfBackend&) = delete;
@@ -207,7 +214,8 @@ namespace cx {
         struct OwnPool {};
 
         SdlTtfBackend(OwnPool, stl::StringView fontPath, f32 pixelSize, i32 dpi) noexcept;
-        void init(stl::StringView fontPath, f32 pixelSize, i32 dpi) noexcept;
+        SdlTtfBackend(OwnPool, FontBlob blob, f32 pixelSize, i32 dpi) noexcept;
+        void init(stl::StringView fontPath, FontBlob blob, f32 pixelSize, i32 dpi) noexcept;
 
         stl::ObjPool::Ref ownedPool_;
         stl::ObjPool* pool_ = nullptr;

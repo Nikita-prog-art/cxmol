@@ -894,9 +894,11 @@ namespace cx {
             return kerning;
         }
 
-        bool init(stl::StringView fontPath, f32 pixelSize, i32 resolution) noexcept {
-            // An empty path selects the embedded blob: the bytes live in static
-            // storage for the whole process, which is exactly the lifetime
+        bool init(stl::StringView fontPath, FontBlob blob, f32 pixelSize, i32 resolution) noexcept {
+            // An empty path selects the supplied blob: for the default
+            // constructors it is the embedded DejaVu bytes, and for the blob
+            // constructor it is the app's face. Both live in static storage for
+            // the whole process, which is exactly the lifetime
             // FT_New_Memory_Face and SDL_IOFromConstMem require. A non-empty path
             // is the CX_FONT_PATH / explicit-constructor experiment.
             const bool fromFile = !fontPath.empty();
@@ -909,8 +911,6 @@ namespace cx {
 
             const i32 requested = size26FromPixels(pixelSize);
             baseSize26 = requested > 0 ? requested : 16 * 64;
-
-            const FontBlob blob = embeddedDejaVuSans();
 
             if (FT_Init_FreeType(&library) != 0) {
                 library = nullptr;
@@ -1111,17 +1111,35 @@ namespace cx {
         : ownedPool_(stl::ObjPool::fromMemory())
         , pool_(ownedPool_.mutPtr())
         , impl_(nullptr) {
-        init(fontPath, pixelSize, dpi);
+        init(fontPath, embeddedDejaVuSans(), pixelSize, dpi);
     }
 
     SdlTtfBackend::SdlTtfBackend(stl::ObjPool* pool, stl::StringView fontPath, f32 pixelSize, i32 dpi) noexcept
         : ownedPool_(pool)
         , pool_(pool)
         , impl_(nullptr) {
-        init(fontPath, pixelSize, dpi);
+        init(fontPath, embeddedDejaVuSans(), pixelSize, dpi);
     }
 
-    void SdlTtfBackend::init(stl::StringView fontPath, f32 pixelSize, i32 dpi) noexcept {
+    SdlTtfBackend::SdlTtfBackend(FontBlob blob, f32 pixelSize, i32 dpi) noexcept
+        : SdlTtfBackend(OwnPool{}, blob, pixelSize, dpi) {
+    }
+
+    SdlTtfBackend::SdlTtfBackend(OwnPool, FontBlob blob, f32 pixelSize, i32 dpi) noexcept
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr())
+        , impl_(nullptr) {
+        init(stl::StringView(), blob, pixelSize, dpi);
+    }
+
+    SdlTtfBackend::SdlTtfBackend(stl::ObjPool* pool, FontBlob blob, f32 pixelSize, i32 dpi) noexcept
+        : ownedPool_(pool)
+        , pool_(pool)
+        , impl_(nullptr) {
+        init(stl::StringView(), blob, pixelSize, dpi);
+    }
+
+    void SdlTtfBackend::init(stl::StringView fontPath, FontBlob blob, f32 pixelSize, i32 dpi) noexcept {
         if (!available()) {
             return;
         }
@@ -1129,7 +1147,7 @@ namespace cx {
         impl_ = new (pool_->allocate(sizeof(Impl))) Impl();
 
         // A failed init keeps the Impl: valid() is false and every query is inert.
-        if (!impl_->init(fontPath, pixelSize, dpi)) {
+        if (!impl_->init(fontPath, blob, pixelSize, dpi)) {
             impl_ = nullptr;
         }
     }
@@ -1521,6 +1539,14 @@ namespace cx {
     }
 
     SdlTtfBackend::SdlTtfBackend(stl::StringView, f32, i32) noexcept
+        : impl_(nullptr) {
+    }
+
+    SdlTtfBackend::SdlTtfBackend(FontBlob, f32, i32) noexcept
+        : impl_(nullptr) {
+    }
+
+    SdlTtfBackend::SdlTtfBackend(stl::ObjPool*, FontBlob, f32, i32) noexcept
         : impl_(nullptr) {
     }
 

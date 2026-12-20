@@ -1033,24 +1033,34 @@ namespace cx {
             return ok;
         }
 
-        bool init(stl::StringView fontPath, f32 fontSize) noexcept {
+        bool init(stl::StringView fontPath, FontBlob blob, f32 fontSize) noexcept {
             baseSize = resolveSize(fontSize);
             stampSize = baseSize;
 
-            if (!copyPath(fontPath, path, sizeof(path))) {
-                fail("font path too long", E_INVALIDARG);
-                return false;
-            }
+            if (!fontPath.empty()) {
+                if (!copyPath(fontPath, path, sizeof(path))) {
+                    fail("font path too long", E_INVALIDARG);
+                    return false;
+                }
 
-            WCHAR widePath[maxPathBytes] = {};
+                WCHAR widePath[maxPathBytes] = {};
 
-            if (MultiByteToWideChar(CP_UTF8, 0, path, -1, widePath, maxPathBytes) <= 0) {
-                fail("MultiByteToWideChar", HRESULT_FROM_WIN32(GetLastError()));
-                return false;
-            }
+                if (MultiByteToWideChar(CP_UTF8, 0, path, -1, widePath, maxPathBytes) <= 0) {
+                    fail("MultiByteToWideChar", HRESULT_FROM_WIN32(GetLastError()));
+                    return false;
+                }
 
-            if (!readFontFile(widePath)) {
-                return false;
+                if (!readFontFile(widePath)) {
+                    return false;
+                }
+            } else {
+                if (blob.data == nullptr || blob.size == 0u || blob.size > 0xFFFFFFFFu) {
+                    fail("font blob", E_INVALIDARG);
+                    return false;
+                }
+
+                fontBytes = const_cast<u8*>(blob.data);
+                fontBytesSize = static_cast<UINT64>(blob.size);
             }
 
             const HRESULT created = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&factory));
@@ -1345,7 +1355,7 @@ namespace cx {
         : ownedPool_(stl::ObjPool::fromMemory())
         , pool_(ownedPool_.mutPtr())
         , impl_(nullptr) {
-        init(fontPath, fontSize);
+        init(fontPath, FontBlob{nullptr, 0u}, fontSize);
     }
 
     DirectWriteTextBackend::DirectWriteTextBackend(stl::ObjPool* pool, stl::StringView fontPath, f32 fontSize) noexcept
@@ -1354,10 +1364,28 @@ namespace cx {
         : ownedPool_(pool)
         , pool_(pool)
         , impl_(nullptr) {
-        init(fontPath, fontSize);
+        init(fontPath, FontBlob{nullptr, 0u}, fontSize);
     }
 
-    void DirectWriteTextBackend::init(stl::StringView fontPath, f32 fontSize) noexcept {
+    DirectWriteTextBackend::DirectWriteTextBackend(FontBlob blob, f32 fontSize) noexcept
+        : DirectWriteTextBackend(OwnPool{}, blob, fontSize) {
+    }
+
+    DirectWriteTextBackend::DirectWriteTextBackend(OwnPool, FontBlob blob, f32 fontSize) noexcept
+        : ownedPool_(stl::ObjPool::fromMemory())
+        , pool_(ownedPool_.mutPtr())
+        , impl_(nullptr) {
+        init(stl::StringView(), blob, fontSize);
+    }
+
+    DirectWriteTextBackend::DirectWriteTextBackend(stl::ObjPool* pool, FontBlob blob, f32 fontSize) noexcept
+        : ownedPool_(pool)
+        , pool_(pool)
+        , impl_(nullptr) {
+        init(stl::StringView(), blob, fontSize);
+    }
+
+    void DirectWriteTextBackend::init(stl::StringView fontPath, FontBlob blob, f32 fontSize) noexcept {
         if (!available()) {
             return;
         }
@@ -1366,7 +1394,7 @@ namespace cx {
         // why valid() is false; ready stays false and every query is inert.
         impl_ = pool_->make<Impl>();
         impl_->pool = pool_;
-        impl_->init(fontPath, fontSize);
+        impl_->init(fontPath, blob, fontSize);
     }
 
     DirectWriteTextBackend::~DirectWriteTextBackend() noexcept {
