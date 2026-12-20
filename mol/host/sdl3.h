@@ -109,6 +109,21 @@ namespace cx {
         Cursor appliedCursor() const noexcept;
         u64 cursorApplyCount() const noexcept;
 
+        // Custom window chrome (HostConfig::chrome == WindowChrome::Custom).
+        // SDL3 creates the window borderless and installs a hit-test callback:
+        // the caption drags, margins resize, and published interactive
+        // rectangles stay client areas. If the video driver refuses hit
+        // testing, init() restores native decorations and customChrome() stays
+        // false so the app can use its native-title-bar fallback. Window
+        // actions go through SDL's minimize/maximize/restore APIs; close pushes
+        // a Quit event, matching the normal window-close path.
+        bool customChrome() const noexcept override;
+        void setChromeRegions(ChromeRegions const& regions) noexcept override;
+        void minimizeWindow() noexcept override;
+        void toggleMaximizeWindow() noexcept override;
+        void closeWindow() noexcept override;
+        bool windowMaximized() const noexcept override;
+
     private:
         struct Impl;
         struct OwnPool {};

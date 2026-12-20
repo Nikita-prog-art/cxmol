@@ -36,7 +36,8 @@ namespace cx {
 
     HeadlessHost::HeadlessHost(HostConfig const& config)
         : size_(config.size)
-        , dpiScale_(config.dpiScale > 0.0f ? config.dpiScale : 1.0f) {
+        , dpiScale_(config.dpiScale > 0.0f ? config.dpiScale : 1.0f)
+        , customChrome_(config.chrome == WindowChrome::Custom) {
         // The title is deliberately not stored: a headless host has no window
         // to put it on. It is accepted so a scenario can use one HostConfig for
         // both backends.
@@ -337,6 +338,40 @@ namespace cx {
 
     u64 HeadlessHost::cursorSetCount() const noexcept {
         return cursorSets_;
+    }
+
+    bool HeadlessHost::customChrome() const noexcept {
+        return customChrome_;
+    }
+
+    void HeadlessHost::setChromeRegions(ChromeRegions const& regions) noexcept {
+        chromeRegions_ = regions;
+
+        if (chromeRegions_.interactiveCount > 16u) {
+            chromeRegions_.interactiveCount = 16u;
+        }
+    }
+
+    void HeadlessHost::minimizeWindow() noexcept {
+    }
+
+    void HeadlessHost::toggleMaximizeWindow() noexcept {
+        maximized_ = !maximized_;
+    }
+
+    void HeadlessHost::closeWindow() noexcept {
+        Event event;
+
+        event.type = EventType::Quit;
+        inject(event);
+    }
+
+    bool HeadlessHost::windowMaximized() const noexcept {
+        return maximized_;
+    }
+
+    ChromeRegions const& HeadlessHost::chromeRegions() const noexcept {
+        return chromeRegions_;
     }
 
     void HeadlessHost::present(Canvas const& canvas, Damage const& damage) {

@@ -106,6 +106,62 @@ STD_TEST_SUITE(HostWin32) {
         }
     }
 
+    // Custom chrome removes the native caption (WM_NCCALCSIZE) but keeps
+    // native resize/snap hit-testing: margins resize, the published caption
+    // drags, and carved-out menu/button rectangles stay client areas. The
+    // window still reports the requested client size because the outer size
+    // is no longer inflated by a title bar.
+    STD_TEST(CustomChromeHitTestsRegions) {
+        HostConfig config{u8"win32 custom", Size{320.0f, 240.0f}, 1.0f};
+        config.chrome = WindowChrome::Custom;
+        Win32Host host(config);
+
+        STD_INSIST(host.available());
+        STD_INSIST(host.customChrome());
+        STD_INSIST(host.size().w == 320.0f);
+        STD_INSIST(host.size().h == 240.0f);
+
+        ChromeRegions regions;
+        regions.caption = Rect{0.0f, 0.0f, 320.0f, 32.0f};
+        regions.addInteractive(Rect{8.0f, 4.0f, 60.0f, 24.0f});
+        host.setChromeRegions(regions);
+
+        HWND hwnd = nativeWindow(host);
+        const f32 scale = host.dpiScale();
+
+        auto hitAt = [&](f32 x, f32 y) -> LRESULT {
+            POINT point{(LONG)(x * scale + 0.5f), (LONG)(y * scale + 0.5f)};
+
+            ClientToScreen(hwnd, &point);
+
+            return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y));
+        };
+
+        STD_INSIST(hitAt(20.0f, 16.0f) == HTCLIENT);
+        STD_INSIST(hitAt(200.0f, 16.0f) == HTCAPTION);
+        STD_INSIST(hitAt(200.0f, 100.0f) == HTCLIENT);
+        STD_INSIST(hitAt(2.0f, 100.0f) == HTLEFT);
+        STD_INSIST(hitAt(318.0f, 238.0f) == HTBOTTOMRIGHT);
+
+        // Maximizing fills the work area exactly: with the caption gone the
+        // system must not keep the usual frame overhang or hide the taskbar.
+        MINMAXINFO maxInfo{};
+        SendMessageW(hwnd, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&maxInfo));
+
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO monitorInfo{};
+        monitorInfo.cbSize = sizeof(monitorInfo);
+
+        STD_INSIST(GetMonitorInfoW(monitor, &monitorInfo));
+        STD_INSIST(maxInfo.ptMaxPosition.x == monitorInfo.rcWork.left - monitorInfo.rcMonitor.left);
+        STD_INSIST(maxInfo.ptMaxPosition.y == monitorInfo.rcWork.top - monitorInfo.rcMonitor.top);
+        STD_INSIST(maxInfo.ptMaxSize.x == monitorInfo.rcWork.right - monitorInfo.rcWork.left);
+        STD_INSIST(maxInfo.ptMaxSize.y == monitorInfo.rcWork.bottom - monitorInfo.rcWork.top);
+
+        Win32Host native(HostConfig{u8"win32 native", Size{160.0f, 120.0f}, 1.0f});
+        STD_INSIST(!native.customChrome());
+    }
+
     // Every printable key of a US layout maps to a logical key, punctuation
     // included: the OEM virtual keys are not ASCII, so they have their own
     // cases, and the shared keyAscii() turns them into ';' / ':'.

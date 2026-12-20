@@ -99,6 +99,19 @@ namespace cx {
         // when the canvas is not the client's pixel size (the stretch path).
         void present(Canvas const& canvas, Damage const& damage) override;
 
+        // Custom window chrome (HostConfig::chrome == WindowChrome::Custom):
+        // the window still has WS_OVERLAPPEDWINDOW for native resize/snap and
+        // taskbar behaviour, but WM_NCCALCSIZE removes the system caption and
+        // border from the client area. Hit testing uses the published regions:
+        // margins resize, the caption drags (and double-clicks to maximize), and
+        // interactive rectangles reach the app as ordinary client input.
+        bool customChrome() const noexcept override;
+        void setChromeRegions(ChromeRegions const& regions) noexcept override;
+        void minimizeWindow() noexcept override;
+        void toggleMaximizeWindow() noexcept override;
+        void closeWindow() noexcept override;
+        bool windowMaximized() const noexcept override;
+
         // Shows the window normally (SW_SHOWNORMAL) for the interactive path.
         // The host itself never shows the window on construction, so apps own
         // visibility; a destroyed/absent window makes this a no-op.

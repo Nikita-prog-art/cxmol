@@ -42,6 +42,14 @@ namespace cx {
         Cursor cursor() const noexcept;
         u64 cursorSetCount() const noexcept;
 
+        bool customChrome() const noexcept override;
+        void setChromeRegions(ChromeRegions const& regions) noexcept override;
+        void minimizeWindow() noexcept override;
+        void toggleMaximizeWindow() noexcept override;
+        void closeWindow() noexcept override;
+        bool windowMaximized() const noexcept override;
+        ChromeRegions const& chromeRegions() const noexcept;
+
         // Pushes one event verbatim. Mouse events also update mousePos().
         void inject(Event const& event);
 
@@ -109,6 +117,9 @@ namespace cx {
         size_t head_ = 0;
         Cursor cursor_ = Cursor::Arrow;
         u64 cursorSets_ = 0;
+        bool customChrome_ = false;
+        bool maximized_ = false;
+        ChromeRegions chromeRegions_{};
         u64 presents_ = 0;
         u64 presentedRects_ = 0;
         u64 presentedPixels_ = 0;

@@ -234,6 +234,46 @@ namespace cx {
     // driver accepts a plain window, a real Wayland/X11 display does not, which
     // is why an interactive GL window must be requested at construction time.
     // Hosts without a GL window ignore it.
+    // Native decorations (the OS title bar and border) or app-drawn chrome.
+    // A host that cannot honour Custom falls back to Native and reports
+    // customChrome() == false, so the app can draw an in-client menu bar under
+    // the native title bar instead of dead window buttons.
+    enum class WindowChrome : u8 {
+        Native = 0,
+        Custom,
+    };
+
+    // Client-coordinate hit-test regions for Custom chrome. `caption` is the
+    // draggable title-bar rectangle; rectangles in `interactive` are carved out
+    // of it for menus and window buttons, so the host reports them as client
+    // areas and the app receives their clicks. Fixed capacity: setting this is
+    // called on layout changes, never from the paint hot path, and allocates
+    // nothing.
+    struct ChromeRegions {
+        Rect caption{};
+        Rect interactive[16]{};
+        u32 interactiveCount = 0;
+
+        void addInteractive(Rect rect) noexcept {
+            if (interactiveCount < 16u) {
+                interactive[interactiveCount++] = rect;
+            }
+        }
+
+        bool interactiveAt(Point point) const noexcept {
+            for (u32 i = 0; i < interactiveCount && i < 16u; ++i) {
+                if (interactive[i].contains(point)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool captionAt(Point point) const noexcept {
+            return caption.contains(point) && !interactiveAt(point);
+        }
+    };
+
     struct HostConfig {
         stl::StringView title = u8"cxmol";
         Size size{1024.0f, 768.0f};
@@ -243,6 +283,9 @@ namespace cx {
         // its hooks on this seam and uninstalls from the same one; nullptr
         // leaves clipboard integration off (headless tests, embedded hosts).
         Clipboard* clipboard = nullptr;
+        // App-drawn title bar (Windows/Linux custom chrome) when the backend
+        // supports it; see WindowChrome.
+        WindowChrome chrome = WindowChrome::Native;
     };
 
     // Window/event/present surface shared by every backend. One instance is one
@@ -340,6 +383,31 @@ namespace cx {
         // allocation, no frame. The default implementation does nothing, which
         // keeps a host without a pointer (embedding, a test double) working.
         virtual void setCursor(Cursor cursor);
+
+        // Custom window chrome. A backend that supports HostConfig::chrome ==
+        // Custom reports true here once its frameless window is live. The app
+        // then owns the title bar, menu bar and window buttons; it publishes
+        // the caption/interactive regions below and calls the window actions.
+        virtual bool customChrome() const noexcept {
+            return false;
+        }
+
+        virtual void setChromeRegions(ChromeRegions const& regions) noexcept {
+            (void)regions;
+        }
+
+        virtual void minimizeWindow() noexcept {
+        }
+
+        virtual void toggleMaximizeWindow() noexcept {
+        }
+
+        virtual void closeWindow() noexcept {
+        }
+
+        virtual bool windowMaximized() const noexcept {
+            return false;
+        }
 
     protected:
         Host() noexcept = default;

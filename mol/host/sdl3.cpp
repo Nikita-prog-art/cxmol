@@ -78,11 +78,73 @@ namespace cx {
         // an API lifetime question.
         char driver[32] = {};
 #endif
+        bool customChrome = false;
+        ChromeRegions chromeRegions{};
         Clipboard* clipboardSeam = nullptr;
     };
 
 #if CX_HOST_HAS_SDL3
     namespace {
+        SDL_HitTestResult sdlCustomHitTestPoint(Size windowSize, bool maximized, ChromeRegions const& regions, Point point) noexcept {
+            constexpr f32 border = 5.0f;
+
+            if (!maximized && windowSize.w > border * 2.0f && windowSize.h > border * 2.0f) {
+                const bool left = point.x < border;
+                const bool right = point.x >= windowSize.w - border;
+                const bool top = point.y < border;
+                const bool bottom = point.y >= windowSize.h - border;
+
+                if (top && left) {
+                    return SDL_HITTEST_RESIZE_TOPLEFT;
+                }
+                if (top && right) {
+                    return SDL_HITTEST_RESIZE_TOPRIGHT;
+                }
+                if (bottom && left) {
+                    return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+                }
+                if (bottom && right) {
+                    return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+                }
+                if (left) {
+                    return SDL_HITTEST_RESIZE_LEFT;
+                }
+                if (right) {
+                    return SDL_HITTEST_RESIZE_RIGHT;
+                }
+                if (top) {
+                    return SDL_HITTEST_RESIZE_TOP;
+                }
+                if (bottom) {
+                    return SDL_HITTEST_RESIZE_BOTTOM;
+                }
+            }
+
+            if (regions.captionAt(point)) {
+                return SDL_HITTEST_DRAGGABLE;
+            }
+
+            return SDL_HITTEST_NORMAL;
+        }
+
+        SDL_HitTestResult SDLCALL sdlCustomHitTest(SDL_Window* window, SDL_Point const* area, void* data) {
+            auto* regions = static_cast<ChromeRegions*>(data);
+
+            if (regions == nullptr || area == nullptr) {
+                return SDL_HITTEST_NORMAL;
+            }
+
+            int width = 0;
+            int height = 0;
+
+            SDL_GetWindowSize(window, &width, &height);
+
+            const bool maximized = (SDL_GetWindowFlags(window) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN)) != 0;
+
+            return sdlCustomHitTestPoint(Size{static_cast<f32>(width), static_cast<f32>(height)}, maximized, *regions, Point{static_cast<f32>(area->x), static_cast<f32>(area->y)});
+        }
+
+        // Mapping state for IME events: the bytes Event::text points at must
         // Mapping state for IME events: the bytes Event::text points at must
         // outlive the SDL event struct, and start/update alternation is a host
         // level fact, not a per-event one.
@@ -277,6 +339,27 @@ namespace cx {
                     dst.type = EventType::Resize;
                     dst.size = size;
                     return true;
+                case SDL_EVENT_WINDOW_MAXIMIZED:
+                case SDL_EVENT_WINDOW_RESTORED:
+                case SDL_EVENT_WINDOW_MINIMIZED: {
+                    SDL_Window* window = SDL_GetWindowFromID(src.window.windowID);
+
+                    if (window != nullptr) {
+                        int width = 0;
+                        int height = 0;
+
+                        SDL_GetWindowSize(window, &width, &height);
+
+                        if (width > 0 && height > 0) {
+                            size = Size{static_cast<f32>(width), static_cast<f32>(height)};
+                        }
+                    }
+
+                    dst = Event{};
+                    dst.type = EventType::Resize;
+                    dst.size = size;
+                    return true;
+                }
                 case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
                     dpi = SDL_GetWindowDisplayScale(SDL_GetWindowFromID(src.window.windowID));
                     return false;
@@ -396,6 +479,63 @@ namespace cx {
         return impl_ ? impl_->cursorApplies : 0;
     }
 
+    bool SDL3Host::customChrome() const noexcept {
+#if CX_HOST_HAS_SDL3
+        return impl_ != nullptr && impl_->customChrome && impl_->window != nullptr;
+#else
+        return false;
+#endif
+    }
+
+    void SDL3Host::setChromeRegions(ChromeRegions const& regions) noexcept {
+        if (impl_ != nullptr) {
+            impl_->chromeRegions = regions;
+
+            if (impl_->chromeRegions.interactiveCount > 16u) {
+                impl_->chromeRegions.interactiveCount = 16u;
+            }
+        }
+    }
+
+    void SDL3Host::minimizeWindow() noexcept {
+#if CX_HOST_HAS_SDL3
+        if (impl_ != nullptr && impl_->window != nullptr) {
+            SDL_MinimizeWindow(impl_->window);
+        }
+#endif
+    }
+
+    void SDL3Host::toggleMaximizeWindow() noexcept {
+#if CX_HOST_HAS_SDL3
+        if (impl_ != nullptr && impl_->window != nullptr) {
+            if ((SDL_GetWindowFlags(impl_->window) & SDL_WINDOW_MAXIMIZED) != 0) {
+                SDL_RestoreWindow(impl_->window);
+            } else {
+                SDL_MaximizeWindow(impl_->window);
+            }
+        }
+#endif
+    }
+
+    void SDL3Host::closeWindow() noexcept {
+#if CX_HOST_HAS_SDL3
+        if (impl_ != nullptr && impl_->window != nullptr) {
+            SDL_Event event{};
+
+            event.type = SDL_EVENT_QUIT;
+            SDL_PushEvent(&event);
+        }
+#endif
+    }
+
+    bool SDL3Host::windowMaximized() const noexcept {
+#if CX_HOST_HAS_SDL3
+        return impl_ != nullptr && impl_->window != nullptr && (SDL_GetWindowFlags(impl_->window) & SDL_WINDOW_MAXIMIZED) != 0;
+#else
+        return false;
+#endif
+    }
+
     Key SDL3Host::keyFromCode(u32 code) noexcept {
         // Printable SDL3 keycodes are ASCII code points, so the shared table
         // covers letters, digits, space and punctuation in every build; the
@@ -459,7 +599,11 @@ namespace cx {
         // is a construction-time property of the SDL window, so HostConfig
         // carries it.
         SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+        const bool wantCustomChrome = config.chrome == WindowChrome::Custom;
 
+        if (wantCustomChrome) {
+            flags |= SDL_WINDOW_BORDERLESS;
+        }
         if (config.gl) {
             flags |= SDL_WINDOW_OPENGL;
         }
@@ -476,6 +620,18 @@ namespace cx {
             SDL_DestroyWindow(impl_->window);
             impl_->window = nullptr;
             return;
+        }
+
+        if (wantCustomChrome) {
+            if (SDL_SetWindowHitTest(impl_->window, &sdlCustomHitTest, &impl_->chromeRegions)) {
+                impl_->customChrome = true;
+            } else {
+                // No hit testing on this video driver: keep native decorations
+                // rather than shipping a borderless window that cannot move or
+                // resize. The app sees customChrome() == false and draws its
+                // in-client menu bar fallback.
+                SDL_SetWindowBordered(impl_->window, true);
+            }
         }
 
         int windowWidth = 0;

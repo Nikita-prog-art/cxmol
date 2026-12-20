@@ -476,6 +476,41 @@ STD_TEST_SUITE(HostHeadless) {
         STD_INSIST(host.presentedPixel(1, 1) == cx::rgba(0, 0, 0, 0));
     }
 
+    // Custom chrome is modelled in-memory: the host records the published
+    // regions, toggles the maximized state for the app's restore icon, and
+    // delivers Quit from the close action exactly like a native close.
+    STD_TEST(CustomChromeRegionsAndWindowActions) {
+        HostConfig config{u8"chrome", cx::Size{320.0f, 200.0f}, 1.0f};
+        config.chrome = WindowChrome::Custom;
+        HeadlessHost host(config);
+
+        STD_INSIST(host.customChrome());
+
+        ChromeRegions regions;
+        regions.caption = Rect{0.0f, 0.0f, 320.0f, 32.0f};
+        regions.addInteractive(Rect{8.0f, 4.0f, 60.0f, 24.0f});
+        host.setChromeRegions(regions);
+
+        STD_INSIST(host.chromeRegions().interactiveCount == 1u);
+        STD_INSIST(host.chromeRegions().captionAt(Point{200.0f, 16.0f}));
+        STD_INSIST(!host.chromeRegions().captionAt(Point{20.0f, 16.0f}));
+        STD_INSIST(!host.chromeRegions().captionAt(Point{200.0f, 80.0f}));
+
+        STD_INSIST(!host.windowMaximized());
+        host.toggleMaximizeWindow();
+        STD_INSIST(host.windowMaximized());
+        host.toggleMaximizeWindow();
+        STD_INSIST(!host.windowMaximized());
+
+        host.closeWindow();
+        Event event;
+        STD_INSIST(host.poll(event));
+        STD_INSIST(event.type == EventType::Quit);
+
+        HeadlessHost native(HostConfig{u8"native", cx::Size{320.0f, 200.0f}, 1.0f});
+        STD_INSIST(!native.customChrome());
+    }
+
     // M5a guard for the interactive GL path: a host without a GL surface
     // reports "no GL" through the Host interface (the base defaults), so an app
     // that asked for --gl keeps the CPU present path instead of failing. The

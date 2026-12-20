@@ -121,6 +121,29 @@ namespace cx {
     }
 
     namespace {
+        // Picks a dark DWM border/shadow for a frameless custom-chrome window.
+        // Loaded dynamically so the DWM attribute stays optional and older
+        // Windows versions simply keep their default frame decoration.
+        void applyCustomFrameAttributes(HWND hwnd) noexcept {
+            HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+
+            if (dwm == nullptr) {
+                return;
+            }
+
+            using SetAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+            auto setAttribute = reinterpret_cast<SetAttributeFn>(reinterpret_cast<void*>(GetProcAddress(dwm, "DwmSetWindowAttribute")));
+
+            if (setAttribute != nullptr) {
+                BOOL dark = TRUE;
+                setAttribute(hwnd, 20u, &dark, sizeof(dark));
+                DWORD corners = 2u; // DWMWCP_ROUND on Windows 11; older builds ignore it.
+                setAttribute(hwnd, 33u, &corners, sizeof(corners));
+            }
+
+            FreeLibrary(dwm);
+        }
+
         // Clipboard backend over CF_UNICODETEXT: the seam holds UTF-8, the OS
         // copy is UTF-16, so Hebrew/Arabic values round-trip through another
         // application. `user` is the host's HWND. A failure (no clipboard owner
@@ -468,6 +491,8 @@ namespace cx {
         bool frameNeeded = true;
         bool quit = false;
         bool destroyed = false;
+        bool customChrome = false;
+        ChromeRegions chromeRegions{};
 
         // One translated event per dispatched message; poll() hands it out and
         // resumes PeekMessage, so no event queue has to grow here.
@@ -613,7 +638,7 @@ namespace cx {
         int clientHeight = logicalToPixels(size.h, dpi);
         RECT rect{0, 0, clientWidth, clientHeight};
 
-        if (!adjustWindowRect(rect, style, exStyle, dpi)) {
+        if (!customChrome && !adjustWindowRect(rect, style, exStyle, dpi)) {
             return false;
         }
 
@@ -996,6 +1021,86 @@ namespace cx {
         constexpr UINT pointerHWheel = 0x024F;
 
         switch (msg) {
+            case WM_NCCALCSIZE:
+                if (customChrome) {
+                    // Remove the entire non-client area: the app draws its own
+                    // title bar, while WS_OVERLAPPEDWINDOW keeps native resize
+                    // and Aero Snap available through WM_NCHITTEST. This also
+                    // answers the wParam == FALSE form sent during creation,
+                    // where DefWindowProc would otherwise reserve the caption.
+                    return 0;
+                }
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+            case WM_GETMINMAXINFO:
+                if (customChrome) {
+                    auto info = reinterpret_cast<MINMAXINFO*>(lParam);
+                    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    MONITORINFO monitorInfo{};
+
+                    monitorInfo.cbSize = sizeof(monitorInfo);
+
+                    if (GetMonitorInfoW(monitor, &monitorInfo)) {
+                        // With no native caption, maximizing must fill the work
+                        // area exactly instead of leaving the frame overhang.
+                        info->ptMaxPosition.x = monitorInfo.rcWork.left - monitorInfo.rcMonitor.left;
+                        info->ptMaxPosition.y = monitorInfo.rcWork.top - monitorInfo.rcMonitor.top;
+                        info->ptMaxSize.x = monitorInfo.rcWork.right - monitorInfo.rcWork.left;
+                        info->ptMaxSize.y = monitorInfo.rcWork.bottom - monitorInfo.rcWork.top;
+                    }
+
+                    return 0;
+                }
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+            case WM_NCHITTEST:
+                if (customChrome) {
+                    POINT screen{(i32)(short)LOWORD(lParam), (i32)(short)HIWORD(lParam)};
+                    POINT client = screen;
+
+                    ScreenToClient(hwnd, &client);
+
+                    const Point point{static_cast<f32>(client.x) / scale(), static_cast<f32>(client.y) / scale()};
+                    const Size windowSize = logicalFromPixels();
+                    constexpr f32 border = 5.0f;
+
+                    if (!IsZoomed(hwnd) && windowSize.w > border * 2.0f && windowSize.h > border * 2.0f) {
+                        const bool left = point.x < border;
+                        const bool right = point.x >= windowSize.w - border;
+                        const bool top = point.y < border;
+                        const bool bottom = point.y >= windowSize.h - border;
+
+                        if (top && left) {
+                            return HTTOPLEFT;
+                        }
+                        if (top && right) {
+                            return HTTOPRIGHT;
+                        }
+                        if (bottom && left) {
+                            return HTBOTTOMLEFT;
+                        }
+                        if (bottom && right) {
+                            return HTBOTTOMRIGHT;
+                        }
+                        if (left) {
+                            return HTLEFT;
+                        }
+                        if (right) {
+                            return HTRIGHT;
+                        }
+                        if (top) {
+                            return HTTOP;
+                        }
+                        if (bottom) {
+                            return HTBOTTOM;
+                        }
+                    }
+
+                    if (chromeRegions.captionAt(point)) {
+                        return HTCAPTION;
+                    }
+
+                    return HTCLIENT;
+                }
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
             case WM_SIZE: {
                 if (wParam == SIZE_MINIMIZED) {
                     return 0;
@@ -1068,10 +1173,33 @@ namespace cx {
                 // Windows asks the window which cursor to show; answer for the
                 // client area with the shape the view tree requested and
                 // re-apply it, because it resets the cursor on every mouse
-                // move. Non-client areas keep the class cursor.
+                // move. Custom-chrome resize margins get the matching system
+                // cursor; other non-client areas keep the class cursor.
                 if (LOWORD(lParam) == HTCLIENT) {
                     applyCursor();
                     return TRUE;
+                }
+                if (customChrome) {
+                    switch (LOWORD(lParam)) {
+                        case HTLEFT:
+                        case HTRIGHT:
+                            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32644)));
+                            return TRUE;
+                        case HTTOP:
+                        case HTBOTTOM:
+                            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32645)));
+                            return TRUE;
+                        case HTTOPLEFT:
+                        case HTBOTTOMRIGHT:
+                            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32642)));
+                            return TRUE;
+                        case HTTOPRIGHT:
+                        case HTBOTTOMLEFT:
+                            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32643)));
+                            return TRUE;
+                        default:
+                            break;
+                    }
                 }
 
                 return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -1482,6 +1610,7 @@ namespace cx {
         impl_->pixels = requested;
         impl_->dpi = 96;
         impl_->clipboardSeam = config.clipboard;
+        impl_->customChrome = config.chrome == WindowChrome::Custom;
 
         enableDpiAwareness();
 
@@ -1500,7 +1629,9 @@ namespace cx {
         DWORD style = WS_OVERLAPPEDWINDOW;
         RECT rect{0, 0, clientWidth, clientHeight};
 
-        if (!adjustWindowRect(rect, style, 0, impl_->dpi)) {
+        // Custom chrome makes the client rectangle equal the whole window in
+        // WM_NCCALCSIZE, so the outer size stays the requested client size.
+        if (!impl_->customChrome && !adjustWindowRect(rect, style, 0, impl_->dpi)) {
             return;
         }
 
@@ -1515,6 +1646,11 @@ namespace cx {
         }
 
         impl_->hwnd = hwnd;
+
+        if (impl_->customChrome) {
+            applyCustomFrameAttributes(hwnd);
+        }
+
         impl_->windowDc = GetDC(hwnd);
         impl_->dpi = windowDpi(hwnd, impl_->windowDc);
         // CreateWindow only knows the requested window rectangle; once the
@@ -1610,6 +1746,44 @@ namespace cx {
 
     Size Win32Host::pixelSize() const noexcept {
         return impl_ ? impl_->pixels : Size{};
+    }
+
+    bool Win32Host::customChrome() const noexcept {
+        return impl_ != nullptr && impl_->customChrome && impl_->hwnd != nullptr;
+    }
+
+    void Win32Host::setChromeRegions(ChromeRegions const& regions) noexcept {
+        if (impl_ == nullptr) {
+            return;
+        }
+
+        impl_->chromeRegions = regions;
+
+        if (impl_->chromeRegions.interactiveCount > 16u) {
+            impl_->chromeRegions.interactiveCount = 16u;
+        }
+    }
+
+    void Win32Host::minimizeWindow() noexcept {
+        if (impl_ != nullptr && impl_->hwnd != nullptr) {
+            ShowWindow(impl_->hwnd, SW_MINIMIZE);
+        }
+    }
+
+    void Win32Host::toggleMaximizeWindow() noexcept {
+        if (impl_ != nullptr && impl_->hwnd != nullptr) {
+            ShowWindow(impl_->hwnd, IsZoomed(impl_->hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+        }
+    }
+
+    void Win32Host::closeWindow() noexcept {
+        if (impl_ != nullptr && impl_->hwnd != nullptr) {
+            PostMessageW(impl_->hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+
+    bool Win32Host::windowMaximized() const noexcept {
+        return impl_ != nullptr && impl_->hwnd != nullptr && IsZoomed(impl_->hwnd) != 0;
     }
 
     void Win32Host::show() noexcept {
