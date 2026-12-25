@@ -161,8 +161,10 @@ namespace cx {
         // In-memory font file. Windows has no "DejaVu Sans" family, and a font
         // file reference is resolved by the DirectWrite loader, which cannot
         // read every path this process can (a \\wsl.localhost path opened with
-        // CreateFileW fails Analyze with DWRITE_E_FILENOTFOUND). Reading the TTF
-        // here and serving it as a stream is deterministic and path-agnostic.
+        // CreateFileW fails Analyze with DWRITE_E_FILENOTFOUND). Serving the TTF
+        // as a stream is deterministic and path-agnostic; the bytes are mapped
+        // read-only instead of copied into the arena, so the large emoji and
+        // symbol files stay file-backed and are not private committed memory.
         // ------------------------------------------------------------------
         struct MemoryFontStream final: public IDWriteFontFileStream {
             MemoryFontStream(const u8* data, UINT64 size) noexcept
@@ -546,7 +548,11 @@ namespace cx {
 
         WCHAR familyName[128] = {};
         char path[maxPathBytes] = {};
-        u8* fontBytes = nullptr;
+        // Either a read-only file mapping (mapping != nullptr, unmapped after
+        // DirectWrite lets go of the face) or, as a fallback for filesystems
+        // that cannot map, pool-owned bytes (mapping == nullptr).
+        HANDLE mapping = nullptr;
+        const u8* fontBytes = nullptr;
         UINT64 fontBytesSize = 0;
 
         Scratch scratch;
@@ -599,8 +605,17 @@ namespace cx {
             if (factory != nullptr) {
                 factory->Release();
             }
-            // Scratch, the texture and the font bytes are arena memory: the pool
-            // frees them after this destructor released the DirectWrite objects.
+            // DirectWrite has released the face/loader references above; only
+            // now is it safe to drop the read-only mapping of the font file.
+            if (mapping != nullptr) {
+                if (fontBytes != nullptr) {
+                    UnmapViewOfFile(fontBytes);
+                }
+                CloseHandle(mapping);
+                mapping = nullptr;
+            }
+            // Scratch and the texture are arena memory: the pool frees them
+            // after this destructor released the DirectWrite objects.
             scratch.release();
             texture = nullptr;
             fontBytes = nullptr;
@@ -1011,20 +1026,45 @@ namespace cx {
             } else if (static_cast<size_t>(size.QuadPart) > 0xFFFFFFFFu) {
                 fail("GetFileSizeEx", HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE));
             } else {
-                fontBytes = static_cast<u8*>(pool->allocate(static_cast<size_t>(size.QuadPart)));
+                const UINT64 bytes = static_cast<UINT64>(size.QuadPart);
+                HANDLE section = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
 
-                if (fontBytes == nullptr) {
-                    fail("font allocation", E_OUTOFMEMORY);
-                } else {
-                    DWORD read = 0;
+                if (section != nullptr) {
+                    void* view = MapViewOfFile(section, FILE_MAP_READ, 0, 0, 0);
 
-                    if (!ReadFile(file, fontBytes, static_cast<DWORD>(size.QuadPart), &read, nullptr)) {
-                        fail("ReadFile", HRESULT_FROM_WIN32(GetLastError()));
-                    } else if (read != static_cast<DWORD>(size.QuadPart)) {
-                        fail("ReadFile", HRESULT_FROM_WIN32(ERROR_READ_FAULT));
-                    } else {
-                        fontBytesSize = static_cast<UINT64>(read);
+                    if (view != nullptr) {
+                        mapping = section;
+                        fontBytes = static_cast<const u8*>(view);
+                        fontBytesSize = bytes;
                         ok = true;
+                    } else {
+                        fail("MapViewOfFile", HRESULT_FROM_WIN32(GetLastError()));
+                        CloseHandle(section);
+                    }
+                } else {
+                    fail("CreateFileMappingW", HRESULT_FROM_WIN32(GetLastError()));
+                }
+
+                if (!ok) {
+                    // Some network/virtual filesystems reject mappings. Fall
+                    // back to the arena copy so such font paths still work;
+                    // mapping above releases the section on a failed view.
+                    u8* copy = static_cast<u8*>(pool->allocate(static_cast<size_t>(bytes)));
+
+                    if (copy == nullptr) {
+                        fail("font allocation", E_OUTOFMEMORY);
+                    } else {
+                        DWORD read = 0;
+
+                        if (!ReadFile(file, copy, static_cast<DWORD>(bytes), &read, nullptr)) {
+                            fail("ReadFile", HRESULT_FROM_WIN32(GetLastError()));
+                        } else if (read != static_cast<DWORD>(bytes)) {
+                            fail("ReadFile", HRESULT_FROM_WIN32(ERROR_READ_FAULT));
+                        } else {
+                            fontBytes = copy;
+                            fontBytesSize = bytes;
+                            ok = true;
+                        }
                     }
                 }
             }
