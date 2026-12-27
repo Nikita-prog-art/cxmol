@@ -24,6 +24,13 @@ namespace cx {
     // One presenter owns one reusable physical frame and one scaled-DrawList
     // scratch; keep it on the stack (or in an arena) for the lifetime of a
     // window. The presented canvas is valid until the next present().
+    // Optional hook called after rasterization and before Host::present().
+    // The list is the effective display list whose geometry matches the
+    // canvas pixels (density-scaled when the presenter is scaling). The
+    // rasterizer leaves Image commands opaque, so an application can resolve
+    // them (or paint other pixel-level overlays) here.
+    using ImagePainter = void (*)(void* context, Canvas& canvas, DrawList const& list);
+
     class CpuPresenter {
     public:
         CpuPresenter() = default;
@@ -35,7 +42,10 @@ namespace cx {
         // does not mutate either. The target is pixelSize(); if that is empty or
         // still equals size() while dpiScale() > 1, logical * dpiScale is used
         // (this also covers embedded adapters that do not override pixelSize).
-        void present(Host& host, DrawList const& list, TextBackend& backend);
+        // If `imagePainter` is non-null it runs on the physical canvas/list just
+        // before the frame is handed to the host.
+        void present(Host& host, DrawList const& list, TextBackend& backend,
+                     ImagePainter imagePainter = nullptr, void* imageContext = nullptr);
 
         // Canvas last passed to Host::present(); empty before the first present
         // and after a presenter resize to zero. Borrowed: valid until the next

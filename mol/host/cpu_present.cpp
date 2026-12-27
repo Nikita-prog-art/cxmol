@@ -138,7 +138,8 @@ namespace cx {
         canvas_ = Canvas{width, height, stride, static_cast<u8*>(pixels_.mutData())};
     }
 
-    void CpuPresenter::present(Host& host, DrawList const& list, TextBackend& backend) {
+    void CpuPresenter::present(Host& host, DrawList const& list, TextBackend& backend,
+                               ImagePainter imagePainter, void* imageContext) {
         const Size logical = host.size();
         Size pixels = host.pixelSize();
         const f32 scale = effectiveScale(logical, pixels, host.dpiScale());
@@ -158,12 +159,18 @@ namespace cx {
         if (!(scale > 1.0f)) {
             resizeCanvas(logical);
             rasterize(list, canvas_, &backend);
+            if (imagePainter != nullptr) {
+                imagePainter(imageContext, canvas_, list);
+            }
             host.present(canvas_);
             return;
         }
 
         if (!(pixels.w > 0.0f) || !(pixels.h > 0.0f)) {
             resizeCanvas(Size{0.0f, 0.0f});
+            if (imagePainter != nullptr) {
+                imagePainter(imageContext, canvas_, list);
+            }
             host.present(canvas_);
             return;
         }
@@ -172,6 +179,9 @@ namespace cx {
         ScaledTextBackend scaled{&backend, scale};
         resizeCanvas(pixels);
         rasterize(scratch_, canvas_, &scaled);
+        if (imagePainter != nullptr) {
+            imagePainter(imageContext, canvas_, scratch_);
+        }
         host.present(canvas_);
     }
 }
