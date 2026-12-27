@@ -112,6 +112,7 @@ retries a loaded run.
 | `mol/paint` | frozen `geom.h`/`canvas.h`, `DrawList` and its deterministic dump |
 | `mol/raster` | CPU RGBA8 rasterizer: AA rects/rounds, clip, text through a `TextBackend`, opaque-rect fast paths |
 | `mol/text` | `TextBackend` interface, deterministic stub, UAX#14 line breaking, UAX#9 bidi levels/L2 reorder/L4 mirroring (`bidiLevels`, `lineVisualOrder`, `mirroredCodepoint`), `TextAlign` |
+| `mol/terminal` | headless VT screen emulator (`TerminalEmulator`): UTF-8 input, cursor/erase/edit commands, SGR/indexed/true colors, main/alternate screens, 1000-line scrollback, OSC title, bracketed paste and cursor-position responses; no I/O or process, so it embeds in any app and is directly unit-tested |
 | `mol/text/sdl_ttf` | SDL3_ttf/FreeType backend, antialiased A8 glyph atlas, exact line-breaking advances, committed DejaVuSans embedded at build time |
 | `mol/text/dwrite` | Windows DirectWrite backend: analyzer shaping, line metrics, grayscale-AA A8 masks, committed TTF through a custom `IDWriteFontFileLoader` |
 | `mol/host` | `Host` interface, scriptable `HeadlessHost`, `SDL3Host`, `Win32Host` (DPI, message pump, idle `MsgWait`, windowed WGL `GlSurface`, UIA provider, GDI `captureClientArea`, `readGlPixels`), WGL offscreen surface |
