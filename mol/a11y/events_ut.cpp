@@ -7,6 +7,7 @@
 #include <mol/bricks/string.h>
 #include <mol/view/view.h>
 
+#include <std/mem/obj_pool.h>
 #include <std/str/view.h>
 #include <std/tst/ut.h>
 
@@ -94,6 +95,7 @@ namespace {
     // mutation, so the diff matches them by identity exactly like a real frame
     // would.
     struct RandomTree {
+        stl::ObjPool::Ref pool = stl::ObjPool::fromMemory();
         cx::Page page;
         cx::ViewRoot root;
         cx::Label labels[8];
@@ -123,16 +125,16 @@ namespace {
 
         if (kind == 0u) {
             cx::Label& label = tree.labels[tree.usedLabels++];
-            label.setText(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes))));
+            label.setText(tree.pool.mutPtr()->intern(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes)))));
             view = &label;
         } else if (kind == 1u) {
             cx::String& field = tree.fields[tree.usedFields++];
-            field.setHint(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes))));
-            field.setValue(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes))));
+            field.setHint(tree.pool.mutPtr()->intern(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes)))));
+            field.setValue(tree.pool.mutPtr()->intern(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes)))));
             view = &field;
         } else {
             cx::Button& button = tree.buttons[tree.usedButtons++];
-            button.setLabel(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes))));
+            button.setLabel(tree.pool.mutPtr()->intern(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes)))));
             button.setDisabled(rng.below(4) == 0u);
             view = &button;
         }
@@ -157,11 +159,11 @@ namespace {
 
         if (slot < 2u) {
             cx::Label& label = tree.spareLabels[slot];
-            label.setText(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes))));
+            label.setText(tree.pool.mutPtr()->intern(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes)))));
             view = &label;
         } else {
             cx::Button& button = tree.spareButtons[slot - 2u];
-            button.setLabel(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes))));
+            button.setLabel(tree.pool.mutPtr()->intern(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes)))));
             view = &button;
             kind = 2u;
         }
@@ -181,14 +183,14 @@ namespace {
             ChildRef& child = tree.children[i];
 
             if (child.kind == 0u) {
-                static_cast<cx::Label*>(child.view)->setText(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes))));
+                static_cast<cx::Label*>(child.view)->setText(tree.pool.mutPtr()->intern(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes)))));
             } else if (child.kind == 1u) {
                 cx::String* field = static_cast<cx::String*>(child.view);
 
                 if (rng.below(3) == 0u) {
-                    field->setHint(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes))));
+                    field->setHint(tree.pool.mutPtr()->intern(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes)))));
                 } else {
-                    field->setValue(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes))));
+                    field->setValue(tree.pool.mutPtr()->intern(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes)))));
                 }
             } else {
                 cx::Button* button = static_cast<cx::Button*>(child.view);
@@ -196,7 +198,7 @@ namespace {
                 if (rng.below(3) == 0u) {
                     button->setDisabled(!button->Disabled());
                 } else {
-                    button->setLabel(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes))));
+                    button->setLabel(tree.pool.mutPtr()->intern(randomWord(rng, bytes, static_cast<u32>(sizeof(bytes)))));
                 }
             }
         }
@@ -1067,7 +1069,7 @@ STD_TEST_SUITE(A11yEvents) {
 
                 if (rng.coin()) {
                     u8 title[8];
-                    tree.page.setTitle(randomWord(rng, title, static_cast<u32>(sizeof(title))));
+                    tree.page.setTitle(tree.pool.mutPtr()->intern(randomWord(rng, title, static_cast<u32>(sizeof(title)))));
                 }
 
                 tree.page.arrange(cx::Rect{0.0f, 0.0f, 320.0f, 240.0f});

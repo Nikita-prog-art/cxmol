@@ -567,9 +567,15 @@ STD_TEST(GlAtlasStaysBoundedWhenGlyphIdsKeepGrowing) {
     // More unique glyph ids than the 4096-entry table and than the 1024 square
     // can hold: the cache reclaims itself instead of growing, and still draws.
     cx::DrawList list;
+    // DrawList records borrowed StringViews, so the command bytes must outlive
+    // the list until fixture.draw() has consumed it.
+    u8 texts[4500u * 3u];
 
     for (u32 i = 0; i < 4500u; ++i) {
-        const u8 text[3] = {u8'#', static_cast<u8>(i & 0xFFu), static_cast<u8>((i >> 8) & 0xFFu)};
+        u8* text = texts + static_cast<size_t>(i) * 3u;
+        text[0] = u8'#';
+        text[1] = static_cast<u8>(i & 0xFFu);
+        text[2] = static_cast<u8>((i >> 8) & 0xFFu);
         list.text(cx::Point{4.0f, 20.0f}, stl::StringView{text, 3}, cx::rgb(255, 255, 255));
     }
     fixture.draw(list);

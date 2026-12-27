@@ -1146,8 +1146,11 @@ namespace cx {
 
         impl_ = new (pool_->allocate(sizeof(Impl))) Impl();
 
-        // A failed init keeps the Impl: valid() is false and every query is inert.
+        // A failed init keeps the backend inert, but the impl was still
+        // constructed: run its destructor so any FreeType state acquired
+        // before the failure is released.
         if (!impl_->init(fontPath, blob, pixelSize, dpi)) {
+            stl::destruct(impl_);
             impl_ = nullptr;
         }
     }
