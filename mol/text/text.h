@@ -285,9 +285,11 @@ namespace cx {
         bool truncated;
     };
 
-    // Whole-pixel extent of the A8 coverage mask for `shaped`:
-    // ceil(width) x (ascent + descent). The values are integral, so they can be
-    // cast to i32 for TextBackend::rasterize.
+    // Whole-pixel extent of the A8/RGB coverage mask for `shaped`:
+    // ceil(width) x ceil(ascent + descent). Both dimensions are integral, so
+    // they can be cast to i32 for TextBackend::rasterize(); rounding the height
+    // up matters at fractional DPI scales, where flooring the line box cuts the
+    // bottom row of a descender.
     inline Size coverageSize(const ShapedText& shaped) noexcept {
         f32 width = static_cast<f32>(static_cast<i32>(shaped.width));
 
@@ -295,7 +297,13 @@ namespace cx {
             width += 1.0f;
         }
 
-        return Size{width, shaped.ascent + shaped.descent};
+        f32 height = static_cast<f32>(static_cast<i32>(shaped.ascent + shaped.descent));
+
+        if (height < shaped.ascent + shaped.descent) {
+            height += 1.0f;
+        }
+
+        return Size{width, height};
     }
 
     // A text backend: font matching, shaping, rasterization and metrics.
