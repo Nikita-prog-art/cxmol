@@ -123,6 +123,7 @@ namespace cx {
         void toggleMaximizeWindow() noexcept override;
         void closeWindow() noexcept override;
         bool windowMaximized() const noexcept override;
+        void setWindowIcon(u32 width, u32 height, u8 const* rgba) noexcept override;
 
     private:
         struct Impl;

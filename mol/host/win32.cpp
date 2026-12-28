@@ -475,9 +475,71 @@ namespace cx {
         }
     }
 
+    namespace {
+        HICON createWindowIcon(u32 width, u32 height, u8 const* rgba) noexcept {
+            if (rgba == nullptr || width == 0u || height == 0u) {
+                return nullptr;
+            }
+
+            BITMAPV5HEADER header{};
+            header.bV5Size = sizeof(header);
+            header.bV5Width = static_cast<LONG>(width);
+            header.bV5Height = -static_cast<LONG>(height);
+            header.bV5Planes = 1;
+            header.bV5BitCount = 32;
+            header.bV5Compression = BI_BITFIELDS;
+            header.bV5RedMask = 0x00FF0000u;
+            header.bV5GreenMask = 0x0000FF00u;
+            header.bV5BlueMask = 0x000000FFu;
+            header.bV5AlphaMask = 0xFF000000u;
+
+            HDC dc = CreateCompatibleDC(nullptr);
+            if (dc == nullptr) {
+                return nullptr;
+            }
+
+            void* bits = nullptr;
+            HBITMAP color = CreateDIBSection(dc, reinterpret_cast<BITMAPINFO*>(&header), DIB_RGB_COLORS, &bits, nullptr, 0);
+            DeleteDC(dc);
+            if (color == nullptr || bits == nullptr) {
+                if (color != nullptr) {
+                    DeleteObject(color);
+                }
+                return nullptr;
+            }
+
+            const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+            auto* dst = static_cast<u8*>(bits);
+
+            for (size_t i = 0u; i < pixels; ++i) {
+                const u8 r = rgba[i * 4u];
+                const u8 g = rgba[i * 4u + 1u];
+                const u8 b = rgba[i * 4u + 2u];
+                const u8 a = rgba[i * 4u + 3u];
+                dst[i * 4u] = b;
+                dst[i * 4u + 1u] = g;
+                dst[i * 4u + 2u] = r;
+                dst[i * 4u + 3u] = a;
+            }
+
+            HBITMAP mask = CreateBitmap(static_cast<int>(width), static_cast<int>(height), 1, 1, nullptr);
+            ICONINFO info{};
+            info.fIcon = TRUE;
+            info.hbmColor = color;
+            info.hbmMask = mask;
+            HICON icon = CreateIconIndirect(&info);
+            DeleteObject(color);
+            if (mask != nullptr) {
+                DeleteObject(mask);
+            }
+            return icon;
+        }
+    }
+
     struct Win32Host::Impl {
         // Window state.
         HWND hwnd = nullptr;
+        HICON windowIcon = nullptr;
         Clipboard* clipboardSeam = nullptr;
         // Cursor the view tree asked for, the shape last pushed to the window,
         // and how many SetCursor calls the two paths made.
@@ -1703,6 +1765,11 @@ namespace cx {
             impl_->hwnd = nullptr;
         }
 
+        if (impl_->windowIcon != nullptr) {
+            DestroyIcon(impl_->windowIcon);
+            impl_->windowIcon = nullptr;
+        }
+
         impl_->deleteDib();
 
         // impl_ belongs to the pool; everything the platform handed out is
@@ -1738,6 +1805,24 @@ namespace cx {
 
     void* Win32Host::windowHandle() const noexcept {
         return impl_ ? impl_->hwnd : nullptr;
+    }
+
+    void Win32Host::setWindowIcon(u32 width, u32 height, u8 const* rgba) noexcept {
+        if (!impl_ || impl_->hwnd == nullptr || rgba == nullptr || width == 0u || height == 0u) {
+            return;
+        }
+
+        HICON icon = createWindowIcon(width, height, rgba);
+        if (icon == nullptr) {
+            return;
+        }
+
+        if (impl_->windowIcon != nullptr) {
+            DestroyIcon(impl_->windowIcon);
+        }
+        impl_->windowIcon = icon;
+        SendMessageW(impl_->hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+        SendMessageW(impl_->hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
     }
 
     Size Win32Host::size() const noexcept {

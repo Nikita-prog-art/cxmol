@@ -90,6 +90,9 @@ namespace cx {
         // the window could not be created.
         void* windowHandle() const noexcept;
 
+        // Sets the window/taskbar icon from a top-down RGBA8 image.
+        void setWindowIcon(u32 width, u32 height, u8 const* rgba) noexcept override;
+
         // Client area in physical pixels.
         Size pixelSize() const noexcept override;
 

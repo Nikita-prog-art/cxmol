@@ -420,6 +420,34 @@ namespace cx {
     }
 #endif
 
+    void SDL3Host::setWindowIcon(u32 width, u32 height, u8 const* rgba) noexcept {
+#if CX_HOST_HAS_SDL3
+        if (!impl_ || impl_->window == nullptr || rgba == nullptr || width == 0u || height == 0u) {
+            return;
+        }
+
+        SDL_Surface* surface = SDL_CreateSurface(static_cast<int>(width), static_cast<int>(height), SDL_PIXELFORMAT_RGBA32);
+
+        if (surface == nullptr) {
+            return;
+        }
+
+        const size_t rowBytes = static_cast<size_t>(width) * 4u;
+        auto* dst = static_cast<u8*>(surface->pixels);
+
+        for (u32 y = 0u; y < height; ++y) {
+            memcpy(dst + static_cast<size_t>(y) * static_cast<size_t>(surface->pitch), rgba + static_cast<size_t>(y) * rowBytes, rowBytes);
+        }
+
+        SDL_SetWindowIcon(impl_->window, surface);
+        SDL_DestroySurface(surface);
+#else
+        (void)width;
+        (void)height;
+        (void)rgba;
+#endif
+    }
+
     void SDL3Host::setCursor(Cursor cursor) {
         if (!impl_) {
             return;

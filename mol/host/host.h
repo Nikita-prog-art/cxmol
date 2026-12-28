@@ -409,6 +409,15 @@ namespace cx {
             return false;
         }
 
+        // Sets the window/taskbar icon from a top-down RGBA8 image. The host
+        // copies the pixels before returning; an empty or invalid image is
+        // ignored. The default is inert (headless/embedded hosts).
+        virtual void setWindowIcon(u32 width, u32 height, u8 const* rgba) noexcept {
+            (void)width;
+            (void)height;
+            (void)rgba;
+        }
+
     protected:
         Host() noexcept = default;
 
