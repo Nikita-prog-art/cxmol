@@ -1,51 +1,27 @@
 #include <mol/host/clipboard.h>
 
-#include <mol/text/text.h>
-
 namespace cx {
-    namespace {
-        // Largest editing-cluster boundary at or before `limit`, so the stored
-        // copy never ends inside a code point or between a base and its marks.
-        u32 clusterFloor(stl::StringView text, u32 limit) noexcept {
-            if (limit >= text.length()) {
-                return static_cast<u32>(text.length());
-            }
-
-            u32 boundary = 0;
-
-            for (u32 next = cx::nextClusterBoundary(text, 0); next != 0 && next <= limit; next = cx::nextClusterBoundary(text, next)) {
-                boundary = next;
-
-                if (next == limit) {
-                    break;
-                }
-            }
-
-            return boundary;
-        }
-    }
-
     void Clipboard::set(stl::StringView text) {
-        const u32 stored = clusterFloor(text, capacity);
+        stl::Buffer next;
 
-        for (u32 i = 0; i < stored; ++i) {
-            data_[i] = text[i];
+        if (!text.empty()) {
+            next.append(text.data(), text.length());
         }
+        data_.xchg(next);
 
-        length_ = stored;
         ++sets_;
 
-        if (write_ != nullptr && write_(user_, stl::StringView(data_, length_))) {
+        if (write_ != nullptr && write_(user_, this->text())) {
             ++systemWrites_;
         }
     }
 
     stl::StringView Clipboard::text() const noexcept {
-        return stl::StringView(data_, length_);
+        return stl::StringView(static_cast<const u8*>(data_.data()), data_.length());
     }
 
     bool Clipboard::empty() const noexcept {
-        return length_ == 0;
+        return data_.empty();
     }
 
     bool Clipboard::refresh() {
@@ -67,18 +43,13 @@ namespace cx {
 
         ++systemReads_;
 
-        if (text == stl::StringView(data_, length_)) {
+        if (text == this->text()) {
             return false;
         }
 
-        const u32 stored = clusterFloor(text, capacity);
-
-        for (u32 i = 0; i < stored; ++i) {
-            data_[i] = text[i];
-        }
-
-        length_ = stored;
-
+        stl::Buffer next;
+        next.append(text.data(), text.length());
+        data_.xchg(next);
         return true;
     }
 

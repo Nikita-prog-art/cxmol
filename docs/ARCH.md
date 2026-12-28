@@ -163,9 +163,9 @@ and empty lists are no-ops.
   arrow collapses it, Ctrl+A/C/X/V go through the view context's clipboard, and typing,
   pasting or an IME commit replaces it. The highlight is one translucent `Rect`
   behind the text (`Theme::selection`), again no new draw command kind.
-- Each `ViewRoot` owns its `Clipboard` (`mol/host/clipboard.h`): a fixed
-  in-process copy that always works, plus an optional system backend a host
-  installs (`SDL3Host` → `SDL_SetClipboardText`, `Win32Host` →
+- Each `ViewRoot` owns its `Clipboard` (`mol/host/clipboard.h`): a dynamically
+  sized in-process copy that always works (large selections are kept whole),
+  plus an optional system backend a host installs (`SDL3Host` → `SDL_SetClipboardText`, `Win32Host` →
   `CF_UNICODETEXT`). `set()` writes through, `refresh()` pulls the system copy in
   before a paste; a failure keeps the in-process copy.
 - The `Composition*` events are always queued by the host, never raised by the
@@ -308,8 +308,8 @@ Rules that hold across backends:
   code point, so `Value()` is valid UTF-8 whenever its input prefix is.
 - Selection is an anchor plus the caret, drawn as one translucent `Rect` behind
   the text (`Theme::selection`, no new draw command); `Ctrl+A/C/X/V` go through
-  the root-owned `mol/host/clipboard.h` seam (4096 bytes, system backend when
-  the host has one) and typing, paste or an IME commit replace the selection.
+  the root-owned `mol/host/clipboard.h` seam (dynamically sized, system backend
+  when the host has one) and typing, paste or an IME commit replace the selection.
 - The cursor shape the view asks for is applied by the host (`Host::setCursor`,
   a no-op default; SDL3 caches `SDL_Cursor`, Win32 re-applies on `WM_SETCURSOR`).
 - No text backend keeps caret/selection state: it is view-level, which is why

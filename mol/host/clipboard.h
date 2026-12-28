@@ -5,9 +5,10 @@
 #include <std/sys/types.h>
 
 namespace cx {
-    // A fixed-size in-process clipboard owned by a ViewRoot/app arena. It
-    // always works — headless tests, an offline host — and never allocates on a
-    // pasting frame. Views reach it through their presentation context.
+    // An in-process clipboard owned by a ViewRoot/app arena. It always works
+    // — headless tests, an offline host — and grows to hold the whole copy so
+    // large selections are never truncated. Views reach it through their
+    // presentation context.
     //
     // A host that owns a system clipboard installs a backend on construction and
     // uninstalls it on destruction: `set()` writes through to the system copy
@@ -16,9 +17,8 @@ namespace cx {
     // never lose the in-process copy: the seam stays usable when the OS refuses
     // (no clipboard owner under WSL, for example).
     //
-    // The stored bytes are clamped to `capacity` on an editing-cluster boundary,
-    // exactly like String's value buffer, so a paste can never insert half a
-    // code point.
+    // Kept for source compatibility with callers that size their own scratch
+    // buffers; the stored copy itself is no longer capped at this length.
     class Clipboard {
     public:
         static constexpr u32 capacity = 4096;
@@ -57,8 +57,7 @@ namespace cx {
         u64 systemWrites() const noexcept;
 
     private:
-        u8 data_[capacity]{};
-        u32 length_ = 0;
+        stl::Buffer data_;
         ReadFn read_ = nullptr;
         WriteFn write_ = nullptr;
         void* user_ = nullptr;

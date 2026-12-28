@@ -11,6 +11,10 @@
 using namespace stl;
 
 namespace {
+    StringView viewOf(Buffer const& buffer) noexcept {
+        return StringView(static_cast<const u8*>(buffer.data()), buffer.length());
+    }
+
     // Fake system clipboard. One instance per process, like the real one.
     Buffer systemText;
     u32 systemWriteCount = 0;
@@ -83,34 +87,42 @@ STD_TEST_SUITE(HostClipboard) {
         STD_INSIST(testClipboard().systemReads() == readsBase);
     }
 
-    STD_TEST(CopyTruncatesOnAClusterBoundary) {
+    STD_TEST(LargeCopyIsNotTruncated) {
         resetClipboard();
 
-        // 4095 ASCII bytes + a two-byte cluster crosses the 4096-byte limit on
-        // the lead byte; the stored copy stops before it.
-        static const u32 capacity = cx::Clipboard::capacity;
-        u8 text[capacity + 1];
+        // Copies larger than the legacy 4 KiB inline size must survive whole,
+        // including multi-byte UTF-8 at the end of the buffer.
+        static const u32 base = cx::Clipboard::capacity;
+        Buffer large;
 
-        for (u32 i = 0; i < capacity - 1; ++i) {
-            text[i] = u8'a';
+        while (large.used() < static_cast<size_t>(base) * 32u) {
+            large.append(u8"0123456789abcdef", 16);
         }
-        text[capacity - 1] = static_cast<u8>(0xC3);
-        text[capacity] = static_cast<u8>(0xA9);
+        large.append(u8"caf\u00E9", 5);
 
-        testClipboard().set(stl::StringView(text, sizeof(text)));
+        testClipboard().set(viewOf(large));
+        STD_INSIST(testClipboard().text().length() == large.used());
+        STD_INSIST(testClipboard().text() == viewOf(large));
+        STD_INSIST(!testClipboard().empty());
 
-        STD_INSIST(testClipboard().text().length() == capacity - 1);
-        STD_INSIST(testClipboard().text().back() == u8'a');
+        testClipboard().install(&readThrough, &writeThrough, &owner);
+        const u64 writesBase = testClipboard().systemWrites();
+        testClipboard().set(viewOf(large));
+        STD_INSIST(testClipboard().systemWrites() == writesBase + 1);
+        STD_INSIST(systemText.used() == large.used());
+        STD_INSIST(viewOf(systemText) == viewOf(large));
 
-        // ASCII beyond the capacity is simply cut to the capacity.
-        u8 ascii[capacity + 16];
+        // A large system copy is pulled in whole as well.
+        large.append(u8"tail", 4);
+        systemText.reset();
+        systemText.append(viewOf(large).data(), large.used());
+        const u64 readsBase = testClipboard().systemReads();
+        STD_INSIST(testClipboard().refresh());
+        STD_INSIST(testClipboard().systemReads() == readsBase + 1);
+        STD_INSIST(testClipboard().text() == viewOf(large));
+        STD_INSIST(testClipboard().text().length() == large.used());
 
-        for (u32 i = 0; i < sizeof(ascii); ++i) {
-            ascii[i] = u8'b';
-        }
-
-        testClipboard().set(stl::StringView(ascii, sizeof(ascii)));
-        STD_INSIST(testClipboard().text().length() == capacity);
+        testClipboard().uninstall(&owner);
     }
 
     STD_TEST(SystemBackendWritesThroughAndRefreshes) {
