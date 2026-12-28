@@ -84,7 +84,7 @@ namespace cx {
 
         // True when the window exists. A host whose window creation failed is
         // inert: poll/wait return false, present does nothing.
-        bool available() const noexcept;
+        bool available() const noexcept override;
 
         // Native HWND as void*; the header never includes windows.h. Null when
         // the window could not be created.
@@ -118,7 +118,7 @@ namespace cx {
         // Shows the window normally (SW_SHOWNORMAL) for the interactive path.
         // The host itself never shows the window on construction, so apps own
         // visibility; a destroyed/absent window makes this a no-op.
-        void show() noexcept;
+        void show() noexcept override;
 
         // Shows the window without activating it (SW_SHOWNOACTIVATE): visible
         // to the compositor and to GDI screenshots, but no focus steal. Only the

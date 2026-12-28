@@ -77,7 +77,7 @@ namespace cx {
 
         // The TTF was readable and DirectWrite accepted it as a face. An invalid
         // backend is inert but safe to call.
-        bool valid() const noexcept;
+        bool valid() const noexcept override;
 
         // Claims the default family (empty string), the committed face's name
         // and the generic sans aliases; never claims an unrelated family.
@@ -118,7 +118,7 @@ namespace cx {
         // Diagnostics for tests: the last failing step and its HRESULT (a Win32
         // file error is stored as the negative HRESULT-style code). Empty and 0
         // after successful calls.
-        stl::StringView lastErrorStep() const noexcept;
+        stl::StringView lastErrorStep() const noexcept override;
         i32 lastErrorHr() const noexcept;
 
     private:

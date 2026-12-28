@@ -59,14 +59,6 @@ namespace cx {
         // Small helpers (same policies as the SDL_ttf backend).
         // ------------------------------------------------------------------
 
-        i32 roundToI32(f32 value) noexcept {
-            if (value >= 0.0f) {
-                return static_cast<i32>(value + 0.5f);
-            }
-
-            return static_cast<i32>(value - 0.5f);
-        }
-
         char lowerAscii(char value) noexcept {
             if (value >= 'A' && value <= 'Z') {
                 return static_cast<char>(value + 32);
