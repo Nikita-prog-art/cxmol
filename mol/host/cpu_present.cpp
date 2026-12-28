@@ -40,6 +40,10 @@ namespace cx {
                 return inner->rasterize(shaped, origin, mask, width, height, stride);
             }
 
+            bool rasterizeSubpixel(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept override {
+                return inner->rasterizeSubpixel(shaped, origin, mask, width, height, stride);
+            }
+
             bool covers(u32 codepoint) const noexcept override {
                 return inner->covers(codepoint);
             }

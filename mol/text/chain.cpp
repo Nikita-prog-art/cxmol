@@ -43,6 +43,7 @@ namespace {
 
     struct ChainScratch {
         stl::Buffer mask;
+        stl::Buffer subpixel;
         stl::Buffer rgba;
         stl::Vector<cx::Glyph> glyphs;
     };
@@ -83,6 +84,30 @@ namespace {
 
                 if (value > dstRow[x]) {
                     dstRow[x] = value;
+                }
+            }
+        }
+    }
+
+    // The same max merge for RGB subpixel coverage: three bytes per pixel.
+    void blitMaxSubpixel(u8* dst, i32 dstWidth, i32 dstHeight, i32 dstStride, const u8* src, i32 srcWidth, i32 srcHeight, i32 atX, i32 atY) noexcept {
+        const i32 left = atX < 0 ? 0 : atX;
+        const i32 top = atY < 0 ? 0 : atY;
+        const i32 right = atX + srcWidth > dstWidth ? dstWidth : atX + srcWidth;
+        const i32 bottom = atY + srcHeight > dstHeight ? dstHeight : atY + srcHeight;
+
+        for (i32 y = top; y < bottom; ++y) {
+            const u8* srcRow = src + (static_cast<size_t>(y - atY) * static_cast<size_t>(srcWidth) + static_cast<size_t>(0)) * 3u;
+            u8* dstRow = dst + static_cast<size_t>(y) * static_cast<size_t>(dstStride);
+
+            for (i32 x = left; x < right; ++x) {
+                const u8* srcPixel = srcRow + static_cast<size_t>(x - atX) * 3u;
+                u8* dstPixel = dstRow + static_cast<size_t>(x) * 3u;
+
+                for (i32 channel = 0; channel < 3; ++channel) {
+                    if (srcPixel[channel] > dstPixel[channel]) {
+                        dstPixel[channel] = srcPixel[channel];
+                    }
                 }
             }
         }
@@ -593,6 +618,69 @@ bool cx::FontChain::rasterize(const ShapedText& shaped, Point origin, u8* mask, 
         }
 
         blitMax(mask, width, height, stride, target, groupWidth, height, left, 0);
+    }
+
+    return true;
+}
+
+bool cx::FontChain::rasterizeSubpixel(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept {
+    if (mask == nullptr || width <= 0 || height <= 0 || stride < width * 3 || shaped.glyphs == nullptr || shaped.count == 0) {
+        return false;
+    }
+
+    if (count_ == 0) {
+        return false;
+    }
+
+    if (lastFace_ != nullptr) {
+        return lastFace_->rasterizeSubpixel(shaped, origin, mask, width, height, stride);
+    }
+
+    if (groupCount_ == 0) {
+        return false;
+    }
+
+    for (i32 y = 0; y < height; ++y) {
+        u8* row = mask + static_cast<size_t>(y) * static_cast<size_t>(stride);
+
+        for (i32 x = 0; x < width * 3; ++x) {
+            row[x] = 0;
+        }
+    }
+
+    ChainScratch& scratch = chainScratch();
+
+    for (size_t i = 0; i < groupCount_; ++i) {
+        const Group& group = groups_[i];
+        const i32 left = floorToI32(group.minX);
+        const i32 right = ceilToI32(group.maxX);
+        const i32 groupWidth = right - left;
+
+        if (groupWidth <= 0) {
+            continue;
+        }
+
+        const size_t bytes = static_cast<size_t>(groupWidth) * static_cast<size_t>(height) * 3u;
+
+        if (bytes > maxScratchBytes) {
+            return false;
+        }
+
+        scratch.subpixel.grow(bytes);
+
+        u8* target = static_cast<u8*>(scratch.subpixel.mutData());
+
+        if (target == nullptr) {
+            return false;
+        }
+
+        const ShapedText part{shaped.glyphs + group.first, group.count, group.maxX - group.minX, shaped.ascent, shaped.descent, group.count, false, 0};
+
+        if (!group.face->rasterizeSubpixel(part, Point{static_cast<f32>(-left), 0.0f}, target, groupWidth, height, groupWidth * 3)) {
+            return false;
+        }
+
+        blitMaxSubpixel(mask, width, height, stride, target, groupWidth, height, left, 0);
     }
 
     return true;

@@ -1235,6 +1235,53 @@ namespace cx {
             }
         }
 
+        // Copies one glyph's RGB ClearType texture into a three-bytes-per-pixel
+        // mask, clipped and merged with max() per channel.
+        void blitMaskSubpixel(const u8* pixels, i32 textureWidth, i32 textureHeight, i32 targetX, i32 targetY, u8* mask, i32 width, i32 height, i32 stride) noexcept {
+            if (pixels == nullptr || textureWidth <= 0 || textureHeight <= 0) {
+                return;
+            }
+
+            i32 startX = 0;
+            i32 endX = textureWidth;
+
+            if (targetX < 0) {
+                startX = -targetX;
+            }
+            if (targetX + textureWidth > width) {
+                endX = width - targetX;
+            }
+            if (startX >= endX) {
+                return;
+            }
+
+            i32 startY = 0;
+            i32 endY = textureHeight;
+
+            if (targetY < 0) {
+                startY = -targetY;
+            }
+            if (targetY + textureHeight > height) {
+                endY = height - targetY;
+            }
+            if (startY >= endY) {
+                return;
+            }
+
+            const i32 span = endX - startX;
+
+            for (i32 y = startY; y < endY; ++y) {
+                const u8* source = pixels + (static_cast<size_t>(y) * static_cast<size_t>(textureWidth) + static_cast<size_t>(startX)) * 3u;
+                u8* target = mask + static_cast<size_t>(targetY + y) * static_cast<size_t>(stride) + static_cast<size_t>(targetX + startX) * 3u;
+
+                for (i32 i = 0; i < span * 3; ++i) {
+                    if (source[i] > target[i]) {
+                        target[i] = source[i];
+                    }
+                }
+            }
+        }
+
         // A ClearType texture stores three subpixel coverage bytes per pixel;
         // averaging them recovers one grayscale coverage byte. The conversion is
         // in place: a write at index i always lands before the next unread
@@ -1780,6 +1827,146 @@ namespace cx {
             // rasterizes each face into its own mask) would otherwise be
             // shifted by the origin and land outside the mask.
             blitMask(impl.texture, textureWidth, textureHeight, static_cast<i32>(bounds.left), static_cast<i32>(bounds.top), mask, width, height, stride);
+            analysis->Release();
+            inked = true;
+        }
+
+        if (inked) {
+            impl.clearError();
+        }
+
+        return inked;
+    }
+
+    bool DirectWriteTextBackend::rasterizeSubpixel(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept {
+        if (mask == nullptr || width <= 0 || height <= 0 || stride < width * 3 || shaped.glyphs == nullptr || shaped.count == 0) {
+            return false;
+        }
+        if (impl_ == nullptr || !impl_->ready) {
+            return false;
+        }
+
+        Impl& impl = *impl_;
+        const f32 size = impl.stamped ? impl.stampSize : impl.baseSize;
+
+        if (!impl.selectSize(size)) {
+            return false;
+        }
+
+        for (i32 y = 0; y < height; ++y) {
+            u8* row = mask + static_cast<size_t>(y) * static_cast<size_t>(stride);
+
+            for (i32 x = 0; x < width * 3; ++x) {
+                row[x] = 0;
+            }
+        }
+
+        const f32 baselineY = origin.y + shaped.ascent;
+        bool inked = false;
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            const Glyph& glyph = shaped.glyphs[i];
+            UINT32 codepoint = glyph.codepoint;
+            UINT16 glyphIndex = 0;
+
+            if (glyph.glyph != noGlyphId) {
+                glyphIndex = static_cast<UINT16>(glyph.glyph);
+            } else {
+                const HRESULT indexed = impl.face->GetGlyphIndices(&codepoint, 1, &glyphIndex);
+
+                if (FAILED(indexed)) {
+                    impl.fail("GetGlyphIndices", indexed);
+                    return false;
+                }
+            }
+
+            FLOAT advance = glyph.advance > 0.0f ? glyph.advance : 0.0f;
+            DWRITE_GLYPH_OFFSET offset{0.0f, 0.0f};
+            DWRITE_GLYPH_RUN run{};
+            run.fontFace = impl.face;
+            run.fontEmSize = size;
+            run.glyphCount = 1;
+            run.glyphIndices = &glyphIndex;
+            run.glyphAdvances = &advance;
+            run.glyphOffsets = &offset;
+            run.isSideways = FALSE;
+            run.bidiLevel = 0;
+
+            IDWriteGlyphRunAnalysis* analysis = nullptr;
+            const f32 penX = origin.x + glyph.x;
+            HRESULT created = E_FAIL;
+
+#if CX_DWRITE_HAS_FACTORY2
+            if (impl.factory2 != nullptr) {
+                created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, penX, baselineY, &analysis);
+
+                if (FAILED(created) || analysis == nullptr) {
+                    if (analysis != nullptr) {
+                        analysis->Release();
+                        analysis = nullptr;
+                    }
+
+                    created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, penX, baselineY, &analysis);
+                }
+
+                if (FAILED(created) && analysis != nullptr) {
+                    analysis->Release();
+                    analysis = nullptr;
+                }
+            }
+#endif
+
+#if CX_DWRITE_HAS_ANTIALIAS_MODE
+            if (FAILED(created) || analysis == nullptr) {
+                created = impl.factory->CreateGlyphRunAnalysis(&run, 1.0f, nullptr, DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL, penX, baselineY, &analysis);
+            }
+#endif
+
+            if (FAILED(created) || analysis == nullptr) {
+                impl.fail("CreateGlyphRunAnalysis", created);
+                if (analysis != nullptr) {
+                    analysis->Release();
+                }
+                return false;
+            }
+
+            RECT bounds{};
+
+            const HRESULT bounded = analysis->GetAlphaTextureBounds(DWRITE_TEXTURE_CLEARTYPE_3x1, &bounds);
+
+            if (FAILED(bounded)) {
+                impl.fail("GetAlphaTextureBounds", bounded);
+                analysis->Release();
+                return false;
+            }
+
+            const i32 textureWidth = static_cast<i32>(bounds.right - bounds.left);
+            const i32 textureHeight = static_cast<i32>(bounds.bottom - bounds.top);
+
+            if (textureWidth <= 0 || textureHeight <= 0) {
+                analysis->Release();
+                inked = true;
+                continue;
+            }
+
+            const size_t pixels = static_cast<size_t>(textureWidth) * static_cast<size_t>(textureHeight);
+            const size_t bytes = pixels * 3u;
+
+            if (bytes > 0xFFFFFFFFull || !impl.ensureTexture(bytes)) {
+                impl.fail("glyph texture allocation", E_OUTOFMEMORY);
+                analysis->Release();
+                return false;
+            }
+
+            const HRESULT textured = analysis->CreateAlphaTexture(DWRITE_TEXTURE_CLEARTYPE_3x1, &bounds, reinterpret_cast<BYTE*>(impl.texture), static_cast<UINT32>(bytes));
+
+            if (FAILED(textured)) {
+                impl.fail("CreateAlphaTexture", textured);
+                analysis->Release();
+                return false;
+            }
+
+            blitMaskSubpixel(impl.texture, textureWidth, textureHeight, static_cast<i32>(bounds.left), static_cast<i32>(bounds.top), mask, width, height, stride);
             analysis->Release();
             inked = true;
         }

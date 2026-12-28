@@ -53,8 +53,12 @@ namespace cx {
     //   display-list dump still records them.
     // - `text` commands are drawn only by the three-argument overload with a
     //   non-null backend. The DrawList records the text origin as the
-    //   baseline-left point. The rasterizer asks the backend for an A8 mask of
-    //   the run's `coverageSize()` at mask-local origin (0, 0), then places mask
+    //   baseline-left point. The rasterizer first asks the backend for an RGB
+    //   subpixel mask via rasterizeSubpixel(); if the backend declines (the
+    //   default), it asks for an A8 grayscale mask via rasterize(). Either mask
+    //   has the run's `coverageSize()` extent and mask-local origin (0, 0); the
+    //   rasterizer blends RGB channel coverage per channel (ClearType-style
+    //   saturation) or one grayscale coverage byte, then places mask
     //   pixel (i, j) at canvas pixel `(floor(origin.x) + i, floor(origin.y -
     //   shaped.ascent) + j)`: the baseline stays at origin.y and the run starts
     //   at origin.x. The mask coverage scales the command color's alpha exactly

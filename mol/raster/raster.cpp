@@ -235,6 +235,34 @@ namespace cx {
             pixel[3] = static_cast<u8>(outAlpha);
         }
 
+        // Per-channel source-over for a ClearType-style RGB coverage mask. The
+        // opaque-canvas/opaque-text path keeps the same integer rounding as
+        // blendPixel(); other alpha combinations fall back to the grayscale
+        // average so transparent overlays stay correct.
+        void blendPixelSubpixel(u8* pixel, Color color, u32 red, u32 green, u32 blue) {
+            if (color.a == 255 && pixel[3] == 255) {
+                constexpr u32 denominator = 255u * 255u;
+                constexpr u32 half = denominator / 2;
+                const auto channel = [&](u8 destination, u8 source, u32 coverage) noexcept -> u8 {
+                    if (coverage == 0) {
+                        return destination;
+                    }
+                    if (coverage >= 255) {
+                        return source;
+                    }
+                    const u32 sourceWeight = coverage * 255u;
+                    const u32 destWeight = (255u - coverage) * 255u;
+                    return static_cast<u8>((static_cast<u32>(source) * sourceWeight + static_cast<u32>(destination) * destWeight + half) / denominator);
+                };
+                pixel[0] = channel(pixel[0], color.r, red);
+                pixel[1] = channel(pixel[1], color.g, green);
+                pixel[2] = channel(pixel[2], color.b, blue);
+                pixel[3] = static_cast<u8>(255);
+                return;
+            }
+            blendPixel(pixel, color, (red + green + blue + 1u) / 3u);
+        }
+
         // Source-over for a premultiplied RGBA8 source (a color glyph run: the
         // palette/bitmap bytes, or a monochrome mask already tinted and
         // premultiplied). The canvas stores straight RGBA, so the general case
@@ -710,6 +738,7 @@ namespace cx {
 
         struct TextScratch {
             stl::Buffer mask;          // A8 coverage, reused between commands and calls
+            stl::Buffer subpixel;      // RGB subpixel coverage (ClearType-style runs)
             stl::Buffer rgba;          // premultiplied color coverage (color glyph runs)
             stl::Vector<Glyph> glyphs; // shaped glyphs, reused the same way
         };
@@ -843,6 +872,16 @@ namespace cx {
             // premultiplied RGBA path instead: the backend supplies the palette
             // or bitmap colors, and the blend below is a plain source-over.
             u8* rgba = nullptr;
+            u8* subpixel = nullptr;
+
+            if (!colorRun && maskBytes <= maxTextMaskBytes / 3u) {
+                scratch.subpixel.grow(maskBytes * 3u);
+                subpixel = static_cast<u8*>(scratch.subpixel.mutData());
+
+                if (subpixel == nullptr || !backend.rasterizeSubpixel(shaped, Point{0.0f, 0.0f}, subpixel, maskWidth, maskHeight, maskWidth * 3)) {
+                    subpixel = nullptr;
+                }
+            }
 
             if (colorRun) {
                 const size_t rgbaBytes = maskBytes * 4u;
@@ -860,7 +899,7 @@ namespace cx {
                 if (!backend.rasterizeColor(shaped, Point{0.0f, 0.0f}, command.color, rgba, maskWidth, maskHeight, maskWidth * 4)) {
                     return;
                 }
-            } else if (!backend.rasterize(shaped, Point{0.0f, 0.0f}, mask, maskWidth, maskHeight, maskWidth)) {
+            } else if (subpixel == nullptr && !backend.rasterize(shaped, Point{0.0f, 0.0f}, mask, maskWidth, maskHeight, maskWidth)) {
                 return;
             }
 
@@ -902,7 +941,8 @@ namespace cx {
                 // below stays inside the pixel area and stride padding is never
                 // touched.
                 for (i32 y = static_cast<i32>(top); y < static_cast<i32>(bottom); ++y) {
-                    const u8* maskRow = mask + static_cast<size_t>(y - baseY) * static_cast<size_t>(maskWidth);
+                    const u8* maskRow = subpixel == nullptr ? mask + static_cast<size_t>(y - baseY) * static_cast<size_t>(maskWidth) : nullptr;
+                    const u8* subpixelRow = subpixel != nullptr ? subpixel + static_cast<size_t>(y - baseY) * static_cast<size_t>(maskWidth) * 3u : nullptr;
                     u8* row = canvas.row(y);
 
                     const u8* rgbaRow = colorRun ? rgba + static_cast<size_t>(y - baseY) * static_cast<size_t>(maskWidth) * 4u : nullptr;
@@ -913,6 +953,16 @@ namespace cx {
 
                             if (source[3] != 0) {
                                 blendPremultiplied(row + static_cast<size_t>(x) * 4, source);
+                            }
+
+                            continue;
+                        }
+
+                        if (subpixelRow != nullptr) {
+                            const u8* cover = subpixelRow + static_cast<size_t>(x - baseX) * 3u;
+
+                            if ((cover[0] | cover[1] | cover[2]) != 0) {
+                                blendPixelSubpixel(row + static_cast<size_t>(x) * 4, command.color, cover[0], cover[1], cover[2]);
                             }
 
                             continue;

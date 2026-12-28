@@ -357,6 +357,20 @@ namespace cx {
         // non-positive, stride < width, or the run has no glyphs.
         virtual bool rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept = 0;
 
+        // Optional RGB subpixel coverage mask: three bytes per pixel (red,
+        // green, blue channel coverage, each 0..255) with `stride` bytes per
+        // row. `stride` may exceed width * 3 and padding bytes are never
+        // written. The raster module prefers this over rasterize() when the
+        // backend returns true, so a platform with ClearType-style rendering
+        // keeps the color fringes that make the same palette look as saturated
+        // as native editors. The default returns false and writes nothing, so
+        // grayscale backends need no change.
+        //
+        // Returns false and writes nothing when the mask is null, the extent is
+        // non-positive, stride < width * 3, the run has no glyphs, or the
+        // backend has no subpixel renderer.
+        virtual bool rasterizeSubpixel(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept;
+
         // Fixed metrics for a style. The stub returns stubTextMetrics for every
         // style.
         virtual TextMetrics metrics(TextStyle style) const noexcept = 0;

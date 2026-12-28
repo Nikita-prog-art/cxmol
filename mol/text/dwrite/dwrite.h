@@ -28,12 +28,14 @@ namespace cx {
 
     // The Windows text backend: shaping through IDWriteTextAnalyzer
     // (AnalyzeScript + GetGlyphs + GetGlyphPlacements, advances in DIPs), line
-    // metrics from a cached IDWriteTextLayout (DWRITE_LINE_METRICS), and A8
-    // masks with grayscale antialiasing from IDWriteGlyphRunAnalysis
-    // (IDWriteFactory2 GRAYSCALE antialias + DWRITE_TEXTURE_ALIASED_1x1). On a
-    // DirectWrite without that interface the ClearType 3x1 texture is averaged
-    // to one coverage byte; the historical 1-bit ALIASED texture remains only as
-    // the last-resort fallback, so old hosts degrade instead of failing.
+    // metrics from a cached IDWriteTextLayout (DWRITE_LINE_METRICS), A8 masks
+    // with grayscale antialiasing from IDWriteGlyphRunAnalysis (IDWriteFactory2
+    // GRAYSCALE antialias + DWRITE_TEXTURE_ALIASED_1x1), and native ClearType
+    // 3x1 RGB masks via rasterizeSubpixel() (IDWriteFactory2 CLEARTYPE antialias).
+    // On a DirectWrite without that interface the ClearType 3x1 texture is
+    // averaged to one coverage byte for rasterize(); the historical 1-bit
+    // ALIASED texture remains only as the last-resort fallback, so old hosts
+    // degrade instead of failing.
     //
     // The font is the committed DejaVuSans.ttf next to the SDL_ttf backend.
     // Windows has no DejaVu family, so the backend reads the TTF itself and
@@ -105,6 +107,12 @@ namespace cx {
         // antialiasing), never just 0/255 on a curved glyph. Uses the size
         // stamped by the last shape().
         bool rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept override;
+
+        // ClearType 3x1 coverage: three bytes per pixel (R, G, B channel
+        // coverage), `stride` bytes per row. This is the native Windows text
+        // look; rasterize() remains the grayscale A8 path for callers that ask
+        // for it directly.
+        bool rasterizeSubpixel(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept override;
 
         // Premultiplied RGBA8 for a run with color glyphs: each COLR/CPAL layer
         // in its palette color, a monochrome glyph of the same face in textColor.

@@ -1170,6 +1170,10 @@ bool TextBackend::covers(u32) const noexcept {
         return false;
     }
 
+    bool TextBackend::rasterizeSubpixel(const ShapedText&, Point, u8*, i32, i32, i32) const noexcept {
+        return false;
+    }
+
     f32 TextBackend::lineAdvance(stl::StringView text, TextStyle style) const noexcept {
     // One nominal advance per code point. Exact for the stub (8 px per code
     // point at every size); a proportional backend overrides this.
