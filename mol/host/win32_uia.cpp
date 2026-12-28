@@ -1381,8 +1381,8 @@ namespace cx {
     };
 
     Win32UiaProvider::Win32UiaProvider(stl::ObjPool* pool, void* hwnd, View const& root, f32 dpiScale) noexcept
-        : pool_(pool)
-        , hwnd_(hwnd) {
+        : hwnd_(hwnd)
+        , pool_(pool) {
         publish(root, dpiScale);
     }
 

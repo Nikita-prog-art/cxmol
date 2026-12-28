@@ -92,6 +92,7 @@ namespace cx {
 
         // Sets the window/taskbar icon from a top-down RGBA8 image.
         void setWindowIcon(u32 width, u32 height, u8 const* rgba) noexcept override;
+        void setWindowTitle(stl::StringView title) noexcept override;
 
         // Client area in physical pixels.
         Size pixelSize() const noexcept override;

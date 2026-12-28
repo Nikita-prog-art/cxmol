@@ -124,6 +124,7 @@ namespace cx {
         void closeWindow() noexcept override;
         bool windowMaximized() const noexcept override;
         void setWindowIcon(u32 width, u32 height, u8 const* rgba) noexcept override;
+        void setWindowTitle(stl::StringView title) noexcept override;
 
     private:
         struct Impl;

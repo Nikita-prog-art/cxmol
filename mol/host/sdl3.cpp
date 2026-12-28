@@ -420,6 +420,20 @@ namespace cx {
     }
 #endif
 
+    void SDL3Host::setWindowTitle(stl::StringView title) noexcept {
+#if CX_HOST_HAS_SDL3
+        if (!impl_ || impl_->window == nullptr) {
+            return;
+        }
+
+        stl::Buffer nativeTitle(title);
+
+        SDL_SetWindowTitle(impl_->window, nativeTitle.cStr());
+#else
+        (void)title;
+#endif
+    }
+
     void SDL3Host::setWindowIcon(u32 width, u32 height, u8 const* rgba) noexcept {
 #if CX_HOST_HAS_SDL3
         if (!impl_ || impl_->window == nullptr || rgba == nullptr || width == 0u || height == 0u) {

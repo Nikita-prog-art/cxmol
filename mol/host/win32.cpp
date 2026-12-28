@@ -1063,7 +1063,8 @@ namespace cx {
 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)create->lpCreateParams);
 
-            return TRUE;
+            // Let DefWindowProc initialize the native window text/caption.
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
         }
 
         auto self = (Impl*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -1816,6 +1817,17 @@ namespace cx {
 
     void* Win32Host::windowHandle() const noexcept {
         return impl_ ? impl_->hwnd : nullptr;
+    }
+
+    void Win32Host::setWindowTitle(stl::StringView title) noexcept {
+        if (!impl_ || impl_->hwnd == nullptr || !IsWindow(impl_->hwnd)) {
+            return;
+        }
+
+        wchar_t wide[256];
+
+        wideTitle(title, wide);
+        SetWindowTextW(impl_->hwnd, wide);
     }
 
     void Win32Host::setWindowIcon(u32 width, u32 height, u8 const* rgba) noexcept {

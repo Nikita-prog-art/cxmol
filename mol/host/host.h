@@ -418,6 +418,14 @@ namespace cx {
             (void)rgba;
         }
 
+        // Changes the native window title used by the OS taskbar, Alt+Tab and
+        // window switchers. Custom-chrome apps draw their own caption; the
+        // native title still feeds the shell hover/tooltip. The default is
+        // inert (headless/embedded hosts).
+        virtual void setWindowTitle(stl::StringView title) noexcept {
+            (void)title;
+        }
+
     protected:
         Host() noexcept = default;
 
