@@ -59,7 +59,9 @@ namespace cx::vk {
                 destroy(device);
                 Api& table = api();
 
-                VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+                VkBufferCreateInfo bufferInfo{};
+
+                bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
                 bufferInfo.size = bytes;
                 bufferInfo.usage = usage;
                 bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -72,7 +74,8 @@ namespace cx::vk {
                 if (type == VK_MAX_MEMORY_TYPES) {
                     return fail("vk: no HOST_VISIBLE|HOST_COHERENT memory type for a stream buffer");
                 }
-                VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+                VkMemoryAllocateInfo allocation{};
+                allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
                 allocation.allocationSize = requirements.size;
                 allocation.memoryTypeIndex = type;
                 if (!succeed(table.AllocateMemory(device.device, &allocation, nullptr, &memory), "vkAllocateMemory(stream)")) {
@@ -122,7 +125,7 @@ namespace cx::vk {
         // descriptor set that never changes.
         bool pushDescriptors = false;
         VkDescriptorImageInfo atlasDescriptor{};
-        VkWriteDescriptorSet descriptorWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        VkWriteDescriptorSet descriptorWrite{};
 
         VkImage atlas = VK_NULL_HANDLE;
         VkDeviceMemory atlasMemory = VK_NULL_HANDLE;
@@ -261,13 +264,16 @@ namespace cx::vk {
         // to the ordinary set below.
         impl_->pushDescriptors = impl_->path == route::Path::Dynamic && shared->caps.pushDescriptors && table.supports(route::Path::Dynamic, true);
 
-        VkShaderModuleCreateInfo vertexInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        VkShaderModuleCreateInfo vertexInfo{};
+
+        vertexInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         vertexInfo.codeSize = static_cast<size_t>(spv::sceneVertexWordCount) * sizeof(u32);
         vertexInfo.pCode = spv::sceneVertex;
         if (!succeed(table.CreateShaderModule(device, &vertexInfo, nullptr, &impl_->vertexModule), "vkCreateShaderModule(vertex)")) {
             return fail(unavailableReason());
         }
-        VkShaderModuleCreateInfo fragmentInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        VkShaderModuleCreateInfo fragmentInfo{};
+        fragmentInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         fragmentInfo.codeSize = static_cast<size_t>(spv::sceneFragmentWordCount) * sizeof(u32);
         fragmentInfo.pCode = spv::sceneFragment;
         if (!succeed(table.CreateShaderModule(device, &fragmentInfo, nullptr, &impl_->fragmentModule), "vkCreateShaderModule(fragment)")) {
@@ -276,7 +282,8 @@ namespace cx::vk {
 
         // The atlas: R8_UNORM, the same 1024x1024 the GL renderer allocates and the
         // scene builder packs into, sampled with a linear filter and clamped edges.
-        VkImageCreateInfo atlasInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        VkImageCreateInfo atlasInfo{};
+        atlasInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         atlasInfo.imageType = VK_IMAGE_TYPE_2D;
         atlasInfo.format = VK_FORMAT_R8_UNORM;
         atlasInfo.extent = VkExtent3D{impl_->scene.atlasSize(), impl_->scene.atlasSize(), 1};
@@ -296,7 +303,8 @@ namespace cx::vk {
         if (atlasType == VK_MAX_MEMORY_TYPES) {
             return fail("vk: no DEVICE_LOCAL memory type for the glyph atlas");
         }
-        VkMemoryAllocateInfo atlasAllocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        VkMemoryAllocateInfo atlasAllocation{};
+        atlasAllocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         atlasAllocation.allocationSize = atlasRequirements.size;
         atlasAllocation.memoryTypeIndex = atlasType;
         if (!succeed(table.AllocateMemory(device, &atlasAllocation, nullptr, &impl_->atlasMemory), "vkAllocateMemory(atlas)")) {
@@ -305,7 +313,8 @@ namespace cx::vk {
         if (!succeed(table.BindImageMemory(device, impl_->atlas, impl_->atlasMemory, 0), "vkBindImageMemory(atlas)")) {
             return fail(unavailableReason());
         }
-        VkImageViewCreateInfo atlasViewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        VkImageViewCreateInfo atlasViewInfo{};
+        atlasViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         atlasViewInfo.image = impl_->atlas;
         atlasViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
         atlasViewInfo.format = VK_FORMAT_R8_UNORM;
@@ -317,7 +326,9 @@ namespace cx::vk {
             return fail(unavailableReason());
         }
 
-        VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        VkSamplerCreateInfo samplerInfo{};
+
+        samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
         samplerInfo.magFilter = VK_FILTER_LINEAR;
         samplerInfo.minFilter = VK_FILTER_LINEAR;
         samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
@@ -338,7 +349,8 @@ namespace cx::vk {
         binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         binding.descriptorCount = 1;
         binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        VkDescriptorSetLayoutCreateInfo setLayoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        VkDescriptorSetLayoutCreateInfo setLayoutInfo{};
+        setLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         setLayoutInfo.bindingCount = 1;
         setLayoutInfo.pBindings = &binding;
         if (impl_->pushDescriptors) {
@@ -351,6 +363,7 @@ namespace cx::vk {
         impl_->atlasDescriptor.sampler = impl_->sampler;
         impl_->atlasDescriptor.imageView = impl_->atlasView;
         impl_->atlasDescriptor.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        impl_->descriptorWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         impl_->descriptorWrite.dstSet = VK_NULL_HANDLE;
         impl_->descriptorWrite.dstBinding = 0;
         impl_->descriptorWrite.descriptorCount = 1;
@@ -361,14 +374,16 @@ namespace cx::vk {
             VkDescriptorPoolSize poolSize{};
             poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             poolSize.descriptorCount = 1;
-            VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            VkDescriptorPoolCreateInfo poolInfo{};
+            poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             poolInfo.maxSets = 1;
             poolInfo.poolSizeCount = 1;
             poolInfo.pPoolSizes = &poolSize;
             if (!succeed(table.CreateDescriptorPool(device, &poolInfo, nullptr, &impl_->descriptorPool), "vkCreateDescriptorPool")) {
                 return fail(unavailableReason());
             }
-            VkDescriptorSetAllocateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            VkDescriptorSetAllocateInfo setInfo{};
+            setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
             setInfo.descriptorPool = impl_->descriptorPool;
             setInfo.descriptorSetCount = 1;
             setInfo.pSetLayouts = &impl_->setLayout;
@@ -385,7 +400,8 @@ namespace cx::vk {
         pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
         pushRange.offset = 0;
         pushRange.size = 8;
-        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        VkPipelineLayoutCreateInfo layoutInfo{};
+        layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         layoutInfo.setLayoutCount = 1;
         layoutInfo.pSetLayouts = &impl_->setLayout;
         layoutInfo.pushConstantRangeCount = 1;
@@ -417,26 +433,36 @@ namespace cx::vk {
         attributes[3] = VkVertexInputAttributeDescription{3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, static_cast<u32>(offsetof(cx::render::Vertex, rectX))};
         attributes[4] = VkVertexInputAttributeDescription{4, 0, VK_FORMAT_R32G32_SFLOAT, static_cast<u32>(offsetof(cx::render::Vertex, radius))};
 
-        VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineVertexInputStateCreateInfo vertexInput{};
+
+        vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
         vertexInput.vertexBindingDescriptionCount = 1;
         vertexInput.pVertexBindingDescriptions = &vertexBinding;
         vertexInput.vertexAttributeDescriptionCount = 5;
         vertexInput.pVertexAttributeDescriptions = attributes;
 
-        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo assembly{};
+
+        assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
         assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 
-        VkPipelineViewportStateCreateInfo viewportState{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        VkPipelineViewportStateCreateInfo viewportState{};
+
+        viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
         viewportState.viewportCount = 1;
         viewportState.scissorCount = 1;
 
-        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        VkPipelineRasterizationStateCreateInfo raster{};
+
+        raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
         raster.polygonMode = VK_POLYGON_MODE_FILL;
         raster.cullMode = VK_CULL_MODE_NONE;
         raster.frontFace = VK_FRONT_FACE_CLOCKWISE;
         raster.lineWidth = 1.0f;
 
-        VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        VkPipelineMultisampleStateCreateInfo multisample{};
+
+        multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
         multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
         // GL's BlendFunc(SrcAlpha, OneMinusSrcAlpha) applies to colour and alpha
@@ -450,18 +476,22 @@ namespace cx::vk {
         blendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         blendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
         blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        VkPipelineColorBlendStateCreateInfo blend{};
+        blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
         blend.attachmentCount = 1;
         blend.pAttachments = &blendAttachment;
 
         // Viewport and scissor are per-frame (damage rects) and per-density, so
         // they are dynamic state like the GL path's Viewport/Scissor calls.
         const VkDynamicState dynamicStates[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        VkPipelineDynamicStateCreateInfo dynamic{};
+        dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
         dynamic.dynamicStateCount = 2;
         dynamic.pDynamicStates = dynamicStates;
 
-        VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        VkGraphicsPipelineCreateInfo pipelineInfo{};
+
+        pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
         pipelineInfo.stageCount = 2;
         pipelineInfo.pStages = stages;
         pipelineInfo.pVertexInputState = &vertexInput;
@@ -475,7 +505,8 @@ namespace cx::vk {
         // A render pass pipeline against a render pass; on the modern path the
         // same pipeline declares the attachment format instead, and the
         // renderPass member stays null.
-        VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, nullptr};
+        VkPipelineRenderingCreateInfo rendering{};
+        rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
         // The format has to outlive the create call: pColorAttachmentFormats is
         // read by the driver, not copied by this scope.
         const VkFormat colorFormat = target.colorFormat();
@@ -532,7 +563,6 @@ namespace cx::vk {
             return;
         }
         Api& table = api();
-        const VkDevice device = shared->device;
 
         impl_->uploads.clear();
         if (impl_->stagingBytes.length() > 0u) {
@@ -570,7 +600,9 @@ namespace cx::vk {
             }
             std::memcpy(impl_->staging.mapped, impl_->stagingBytes.data(), impl_->stagingBytes.length());
 
-            VkBufferMemoryBarrier hostBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            VkBufferMemoryBarrier hostBarrier{};
+
+            hostBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
             hostBarrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
             hostBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
             hostBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -579,7 +611,9 @@ namespace cx::vk {
             hostBarrier.offset = 0;
             hostBarrier.size = VK_WHOLE_SIZE;
 
-            VkImageMemoryBarrier toDestination{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            VkImageMemoryBarrier toDestination{};
+
+            toDestination.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
             toDestination.oldLayout = impl_->atlasLayout;
             toDestination.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
             toDestination.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -619,7 +653,9 @@ namespace cx::vk {
                 table.CmdCopyBufferToImage(commands, impl_->staging.buffer, impl_->atlas, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
             }
 
-            VkImageMemoryBarrier toShader{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            VkImageMemoryBarrier toShader{};
+
+            toShader.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
             toShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
             toShader.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             toShader.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -635,7 +671,8 @@ namespace cx::vk {
         } else if (impl_->atlasLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
             // A frame with no text still samples nothing, but the layout has to be
             // legal before the descriptor is dereferenced.
-            VkImageMemoryBarrier toShader{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            VkImageMemoryBarrier toShader{};
+            toShader.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
             toShader.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             toShader.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             toShader.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;

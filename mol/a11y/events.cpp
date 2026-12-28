@@ -49,20 +49,6 @@ namespace cx {
             return count;
         }
 
-        // Byte offset of character `index`; clamped to the text length.
-        u32 byteOfChar(stl::StringView text, u32 index) noexcept {
-            const u8* bytes = text.data();
-            u32 at = 0;
-            u32 seen = 0;
-
-            while (at < text.length() && seen < index) {
-                at += sequenceLength(bytes, static_cast<u32>(text.length()), at);
-                ++seen;
-            }
-
-            return at;
-        }
-
         // Character offset of byte offset `byte`; a byte inside a sequence is
         // pulled back to the character that starts at or before it.
         u32 charOfByte(stl::StringView text, u32 byte) noexcept {

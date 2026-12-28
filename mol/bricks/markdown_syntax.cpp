@@ -214,7 +214,7 @@ bool isIdentContinue(u8 c) noexcept {
   return isIdentStart(c) || isAsciiDigit(c);
 }
 
-bool hasSlashLineComment(Family family) noexcept {
+[[maybe_unused]] bool hasSlashLineComment(Family family) noexcept {
   switch (family) {
   case Family::Cpp:
   case Family::Rust:
@@ -234,7 +234,7 @@ bool hasSlashLineComment(Family family) noexcept {
   }
 }
 
-bool hasSlashBlockComment(Family family) noexcept {
+[[maybe_unused]] bool hasSlashBlockComment(Family family) noexcept {
   switch (family) {
   case Family::Cpp:
   case Family::Rust:

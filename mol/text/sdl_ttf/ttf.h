@@ -160,7 +160,7 @@ namespace cx {
         // explicit path) opened in both SDL_ttf and FreeType and FreeType created
         // a scalable face. A backend that reports false is inert (empty shapes,
         // zero metrics, rasterize returns false) but still safe to call.
-        bool valid() const noexcept;
+        bool valid() const noexcept override;
 
         // Claims the default family (empty string), the committed face's names
         // and the generic sans aliases; never claims an unrelated family.

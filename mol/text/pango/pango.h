@@ -28,7 +28,7 @@ namespace cx {
         PangoTextBackend(const PangoTextBackend&) = delete;
         PangoTextBackend& operator=(const PangoTextBackend&) = delete;
 
-        bool valid() const noexcept;
+        bool valid() const noexcept override;
         bool available() const noexcept;
 
         bool match(stl::StringView family) const noexcept override;

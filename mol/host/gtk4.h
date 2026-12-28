@@ -380,7 +380,7 @@ namespace cx {
             return CX_HOST_HAS_GTK4 != 0;
         }
 
-        bool available() const noexcept;
+        bool available() const noexcept override;
 
         Size size() const noexcept override;
         f32 dpiScale() const noexcept override;

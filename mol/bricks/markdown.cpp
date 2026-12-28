@@ -825,11 +825,9 @@ void parse(stl::StringView markdown, Document &out,
     }
 
     size_t indent = 0;
-    u32 indentSpaces = 0;
 
     while (indent < line.length() &&
            (line[indent] == u8' ' || line[indent] == u8'\t')) {
-      indentSpaces += line[indent] == u8'\t' ? 4u : 1u;
       ++indent;
     }
 

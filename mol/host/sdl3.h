@@ -40,7 +40,7 @@ namespace cx {
         }
 
         // True when SDL3 is compiled in and a window exists.
-        bool available() const noexcept;
+        bool available() const noexcept override;
 
         // Pure SDL3-keycode mapping used by poll(). SDL3 keycodes for printable
         // characters are their ASCII code points (SDLK_SEMICOLON == u8';'), so
@@ -64,13 +64,13 @@ namespace cx {
         // A real display requires HostConfig::gl: SDL only lets a window created
         // with SDL_WINDOW_OPENGL take a GL context (the offscreen driver accepts
         // any window, which is why the headless gates never saw this).
-        bool enableGl() noexcept;
-        gl::GlSurface* glSurface() noexcept;
-        bool glReady() const noexcept;
+        bool enableGl() noexcept override;
+        gl::GlSurface* glSurface() noexcept override;
+        bool glReady() const noexcept override;
 
         // Shows the window normally. Created visible by default; kept as a
         // symmetry point with Win32Host::show() for interactive apps.
-        void show() noexcept;
+        void show() noexcept override;
 
         // Client area in physical pixels (SDL_GetWindowSizeInPixels). `size()`
         // stays the logical window size; the two differ on a HiDPI display.

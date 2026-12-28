@@ -1504,8 +1504,6 @@ namespace cx {
                 continue;
             }
 
-            const i32 left = originX + roundToI32(glyph.x) + slot->bitmap_left;
-            const i32 top = baseline - slot->bitmap_top;
             const u8* pixels = reinterpret_cast<const u8*>(bitmap.buffer);
 
             const f32 scale = impl.bitmapScale;

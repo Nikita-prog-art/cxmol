@@ -153,13 +153,17 @@ namespace cx::vk {
 #endif
             const u32 apiVersion = loaderVersion < maxApiVersion ? loaderVersion : maxApiVersion;
 
-            VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+            VkApplicationInfo application{};
+
+            application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
             application.pApplicationName = "cxmol";
             application.applicationVersion = 1;
             application.pEngineName = "mol";
             application.apiVersion = apiVersion;
 
-            VkInstanceCreateInfo instanceInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+            VkInstanceCreateInfo instanceInfo{};
+
+            instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
             instanceInfo.pApplicationInfo = &application;
             // No layers, no extensions: an offscreen target needs neither a
             // surface nor a debug messenger, which is what keeps the gate
@@ -240,14 +244,17 @@ namespace cx::vk {
                 pushExtension = hasExtension(physicals[i], VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
     #endif
                 if (caps.apiVersion >= VK_API_VERSION_1_3) {
-                    VkPhysicalDeviceVulkan13Features supported13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+                    VkPhysicalDeviceVulkan13Features supported13{};
+                    supported13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     #if defined(VK_VERSION_1_4)
-                    VkPhysicalDeviceVulkan14Features supported14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
+                    VkPhysicalDeviceVulkan14Features supported14{};
+                    supported14.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES;
                     if (caps.apiVersion >= VK_API_VERSION_1_4) {
                         supported13.pNext = &supported14;
                     }
     #endif
-                    VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+                    VkPhysicalDeviceFeatures2 query{};
+                    query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
                     query.pNext = &supported13;
                     table.GetPhysicalDeviceFeatures2(physicals[i], &query);
                     caps.coreDynamicRendering = supported13.dynamicRendering == VK_TRUE;
@@ -258,13 +265,16 @@ namespace cx::vk {
                 } else {
     #ifdef VK_KHR_dynamic_rendering
                     const bool khrDynamic = hasExtension(physicals[i], VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
-                    VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
+                    VkPhysicalDeviceDynamicRenderingFeaturesKHR dynamicFeatures{};
+                    dynamicFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR;
     #endif
     #ifdef VK_KHR_synchronization2
                     const bool khrSync = hasExtension(physicals[i], VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
-                    VkPhysicalDeviceSynchronization2FeaturesKHR syncFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
+                    VkPhysicalDeviceSynchronization2FeaturesKHR syncFeatures{};
+                    syncFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR;
     #endif
-                    VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+                    VkPhysicalDeviceFeatures2 query{};
+                    query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     #ifdef VK_KHR_dynamic_rendering
                     if (khrDynamic) {
                         dynamicFeatures.pNext = query.pNext;
@@ -293,15 +303,19 @@ namespace cx::vk {
                 const char* enabledExtensions[4] = {};
                 u32 enabledCount = 0;
                 void* featureChain = nullptr;
-                VkPhysicalDeviceVulkan13Features enable13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+                VkPhysicalDeviceVulkan13Features enable13{};
+                enable13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     #if defined(VK_VERSION_1_4)
-                VkPhysicalDeviceVulkan14Features enable14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
+                VkPhysicalDeviceVulkan14Features enable14{};
+                enable14.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES;
     #endif
     #ifdef VK_KHR_dynamic_rendering
-                VkPhysicalDeviceDynamicRenderingFeaturesKHR enableDynamic{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
+                VkPhysicalDeviceDynamicRenderingFeaturesKHR enableDynamic{};
+                enableDynamic.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR;
     #endif
     #ifdef VK_KHR_synchronization2
-                VkPhysicalDeviceSynchronization2FeaturesKHR enableSync{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
+                VkPhysicalDeviceSynchronization2FeaturesKHR enableSync{};
+                enableSync.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR;
     #endif
                 if (caps.apiVersion >= VK_API_VERSION_1_3) {
                     // A 1.3 device takes the versioned struct; its false
@@ -340,12 +354,15 @@ namespace cx::vk {
     #endif
 
                 const float priority = 1.0f;
-                VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+                VkDeviceQueueCreateInfo queueInfo{};
+                queueInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
                 queueInfo.queueFamilyIndex = chosen;
                 queueInfo.queueCount = 1;
                 queueInfo.pQueuePriorities = &priority;
 
-                VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+                VkDeviceCreateInfo deviceInfo{};
+
+                deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
                 deviceInfo.queueCreateInfoCount = 1;
                 deviceInfo.pQueueCreateInfos = &queueInfo;
                 deviceInfo.pNext = featureChain;
@@ -379,7 +396,9 @@ namespace cx::vk {
 
                 table.GetDeviceQueue(logical, chosen, 0, &sharedDevice.queue);
 
-                VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+                VkCommandPoolCreateInfo poolInfo{};
+
+                poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
                 poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
                 poolInfo.queueFamilyIndex = chosen;
                 if (!succeed(table.CreateCommandPool(logical, &poolInfo, nullptr, &sharedDevice.commandPool), "vkCreateCommandPool")) {

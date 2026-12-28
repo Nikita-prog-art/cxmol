@@ -4,12 +4,14 @@
 #include <std/dbg/panic.h>
 
 #include <cstddef>
+#include <cstdlib>
 
 using namespace stl;
 
 namespace cx {
     void memDeadNode(const u8* what, u32 line, const u8* file) noexcept {
         stl::panic(what, line, file);
+        std::abort();
     }
 
     // Dead pool arenas are quarantined instead of being freed: a Mem handle
@@ -117,6 +119,7 @@ namespace cx {
         // nobody handled is a bug in the graph, and continuing would hand out a
         // value nobody can trust.
         panic(what.data(), u32(__LINE__), u8"mol/mem/mem.cpp");
+        std::abort();
     }
 
     void Pool::finalize() {

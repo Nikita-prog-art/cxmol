@@ -56,6 +56,14 @@ namespace cx {
                 return u8"resize";
             case EventType::Quit:
                 return u8"quit";
+            case EventType::CompositionStart:
+                return u8"compositionStart";
+            case EventType::CompositionUpdate:
+                return u8"compositionUpdate";
+            case EventType::CompositionCommit:
+                return u8"compositionCommit";
+            case EventType::CompositionCancel:
+                return u8"compositionCancel";
         }
 
         return u8"invalid";

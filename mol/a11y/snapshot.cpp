@@ -27,33 +27,6 @@ namespace cx {
             return (byte & 0xC0u) == 0x80u;
         }
 
-        // Length of the UTF-8 sequence starting at `index`, clamped to `length`.
-        // Malformed bytes count as one byte, like the text backends.
-        u32 sequenceLength(u8 const* bytes, u32 length, u32 index) noexcept {
-            if (index >= length) {
-                return 0u;
-            }
-
-            const u8 lead = bytes[index];
-            u32 want = 1u;
-
-            if ((lead & 0xE0u) == 0xC0u) {
-                want = 2u;
-            } else if ((lead & 0xF0u) == 0xE0u) {
-                want = 3u;
-            } else if ((lead & 0xF8u) == 0xF0u) {
-                want = 4u;
-            }
-
-            for (u32 i = 1u; i < want; ++i) {
-                if (index + i >= length || !isContinuationByte(bytes[index + i])) {
-                    return 1u;
-                }
-            }
-
-            return want;
-        }
-
         // Copies `text` into the snapshot's text arena, truncating on a code
         // point boundary when the arena is full. Returns true when it fit.
         bool appendText(A11ySnapshot& out, stl::StringView text, bool value) noexcept {

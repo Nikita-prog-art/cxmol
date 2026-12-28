@@ -37,23 +37,6 @@ namespace cx::vk {
             return range;
         }
 
-        VkImageMemoryBarrier imageBarrier(VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess, VkAccessFlags dstAccess) noexcept {
-            VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-            barrier.oldLayout = from;
-            barrier.newLayout = to;
-            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barrier.image = image;
-            barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            barrier.subresourceRange.baseMipLevel = 0;
-            barrier.subresourceRange.levelCount = 1;
-            barrier.subresourceRange.baseArrayLayer = 0;
-            barrier.subresourceRange.layerCount = 1;
-            barrier.srcAccessMask = srcAccess;
-            barrier.dstAccessMask = dstAccess;
-
-            return barrier;
-        }
     }
 
     struct OffscreenTarget::Impl {
@@ -137,7 +120,9 @@ namespace cx::vk {
             dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
             dependencies[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 
-            VkRenderPassCreateInfo passInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+            VkRenderPassCreateInfo passInfo{};
+
+            passInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
             passInfo.attachmentCount = 1;
             passInfo.pAttachments = &attachment;
             passInfo.subpassCount = 1;
@@ -184,7 +169,9 @@ namespace cx::vk {
             Api& table = api();
             const VkDevice device = shared->device;
 
-            VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            VkImageCreateInfo imageInfo{};
+
+            imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
             imageInfo.imageType = VK_IMAGE_TYPE_2D;
             imageInfo.format = targetFormat;
             imageInfo.extent = VkExtent3D{static_cast<u32>(newWidth), static_cast<u32>(newHeight), 1};
@@ -206,7 +193,9 @@ namespace cx::vk {
                 return fail("vk: no DEVICE_LOCAL memory type for the colour image");
             }
 
-            VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            VkMemoryAllocateInfo allocation{};
+
+            allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
             allocation.allocationSize = requirements.size;
             allocation.memoryTypeIndex = type;
             if (!succeed(table.AllocateMemory(device, &allocation, nullptr, &imageMemory), "vkAllocateMemory(colour)")) {
@@ -216,7 +205,9 @@ namespace cx::vk {
                 return fail(unavailableReason());
             }
 
-            VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            VkImageViewCreateInfo viewInfo{};
+
+            viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
             viewInfo.image = image;
             viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
             viewInfo.format = targetFormat;
@@ -232,7 +223,8 @@ namespace cx::vk {
             // The readback buffer is mapped once and read after every frame, so the
             // host side of a comparison is a plain pointer: no copy, no swizzle.
             readbackBytes = static_cast<VkDeviceSize>(newWidth) * static_cast<VkDeviceSize>(newHeight) * 4u;
-            VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            VkBufferCreateInfo bufferInfo{};
+            bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
             bufferInfo.size = readbackBytes;
             bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
             bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -246,7 +238,8 @@ namespace cx::vk {
             if (bufferType == VK_MAX_MEMORY_TYPES) {
                 return fail("vk: no HOST_VISIBLE|HOST_COHERENT memory type for the readback buffer");
             }
-            VkMemoryAllocateInfo bufferAllocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            VkMemoryAllocateInfo bufferAllocation{};
+            bufferAllocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
             bufferAllocation.allocationSize = bufferRequirements.size;
             bufferAllocation.memoryTypeIndex = bufferType;
             if (!succeed(table.AllocateMemory(device, &bufferAllocation, nullptr, &readbackMemory), "vkAllocateMemory(readback)")) {
@@ -268,7 +261,9 @@ namespace cx::vk {
                 return true;
             }
 
-            VkFramebufferCreateInfo framebufferInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+            VkFramebufferCreateInfo framebufferInfo{};
+
+            framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
             framebufferInfo.renderPass = renderPass;
             framebufferInfo.attachmentCount = 1;
             framebufferInfo.pAttachments = &view;
@@ -385,7 +380,9 @@ namespace cx::vk {
         impl_->path = selected;
         const VkDevice deviceHandle = impl_->shared->device;
 
-        VkCommandBufferAllocateInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        VkCommandBufferAllocateInfo commandInfo{};
+
+        commandInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
         commandInfo.commandPool = impl_->shared->commandPool;
         commandInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         commandInfo.commandBufferCount = 1;
@@ -393,7 +390,9 @@ namespace cx::vk {
             return fail(unavailableReason());
         }
 
-        VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkFenceCreateInfo fenceInfo{};
+
+        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         if (!succeed(table.CreateFence(deviceHandle, &fenceInfo, nullptr, &impl_->fence), "vkCreateFence")) {
             return fail(unavailableReason());
         }
@@ -463,7 +462,9 @@ namespace cx::vk {
         Api& table = api();
         table.ResetCommandBuffer(impl_->commands, 0);
 
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VkCommandBufferBeginInfo begin{};
+
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         if (!succeed(table.BeginCommandBuffer(impl_->commands, &begin), "vkBeginCommandBuffer")) {
             return VK_NULL_HANDLE;
@@ -487,7 +488,8 @@ namespace cx::vk {
             // Dynamic rendering performs no implicit transitions: the colour
             // image is brought to ATTACHMENT_OPTIMAL explicitly, and the clear
             // is the attachment's loadOp (there is no render pass to carry it).
-            VkImageMemoryBarrier2 toAttachment{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, nullptr};
+            VkImageMemoryBarrier2 toAttachment{};
+            toAttachment.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
             toAttachment.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
             toAttachment.srcAccessMask = VK_ACCESS_2_NONE;
             toAttachment.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -498,12 +500,15 @@ namespace cx::vk {
             toAttachment.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             toAttachment.image = impl_->image;
             toAttachment.subresourceRange = imageSubresource();
-            VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr};
+            VkDependencyInfo dependency{};
+            dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
             dependency.imageMemoryBarrierCount = 1;
             dependency.pImageMemoryBarriers = &toAttachment;
             api().CmdPipelineBarrier2(impl_->commands, &dependency);
 
-            VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, nullptr};
+            VkRenderingAttachmentInfo color{};
+
+            color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
             color.imageView = impl_->view;
             color.imageLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
             color.resolveMode = VK_RESOLVE_MODE_NONE;
@@ -511,7 +516,9 @@ namespace cx::vk {
             color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             color.clearValue = clear;
 
-            VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO, nullptr};
+            VkRenderingInfo rendering{};
+
+            rendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
             rendering.renderArea.offset = VkOffset2D{0, 0};
             rendering.renderArea.extent = VkExtent2D{static_cast<u32>(impl_->width), static_cast<u32>(impl_->height)};
             rendering.layerCount = 1;
@@ -523,7 +530,9 @@ namespace cx::vk {
             return;
         }
 
-        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        VkRenderPassBeginInfo begin{};
+
+        begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         begin.renderPass = impl_->renderPass;
         begin.framebuffer = impl_->framebuffer;
         begin.renderArea.offset = VkOffset2D{0, 0};
@@ -553,7 +562,8 @@ namespace cx::vk {
             // Without a render pass nothing moves the image to
             // TRANSFER_SRC_OPTIMAL: the modern path states the transition (and
             // the write-visibility dependency) itself.
-            VkImageMemoryBarrier2 toTransfer{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, nullptr};
+            VkImageMemoryBarrier2 toTransfer{};
+            toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
             toTransfer.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
             toTransfer.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
             toTransfer.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
@@ -564,7 +574,8 @@ namespace cx::vk {
             toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             toTransfer.image = impl_->image;
             toTransfer.subresourceRange = imageSubresource();
-            VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr};
+            VkDependencyInfo dependency{};
+            dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
             dependency.imageMemoryBarrierCount = 1;
             dependency.pImageMemoryBarriers = &toTransfer;
             table.CmdPipelineBarrier2(impl_->commands, &dependency);
@@ -587,7 +598,8 @@ namespace cx::vk {
 
         // Make the copy visible to the host before the fence signals.
         if (modern) {
-            VkBufferMemoryBarrier2 hostBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2, nullptr};
+            VkBufferMemoryBarrier2 hostBarrier{};
+            hostBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
             hostBarrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
             hostBarrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
             hostBarrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
@@ -597,12 +609,14 @@ namespace cx::vk {
             hostBarrier.buffer = impl_->readback;
             hostBarrier.offset = 0;
             hostBarrier.size = VK_WHOLE_SIZE;
-            VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO, nullptr};
+            VkDependencyInfo dependency{};
+            dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
             dependency.bufferMemoryBarrierCount = 1;
             dependency.pBufferMemoryBarriers = &hostBarrier;
             table.CmdPipelineBarrier2(impl_->commands, &dependency);
         } else {
-            VkBufferMemoryBarrier bufferBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            VkBufferMemoryBarrier bufferBarrier{};
+            bufferBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
             bufferBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             bufferBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
             bufferBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -629,16 +643,19 @@ namespace cx::vk {
 
         table.ResetFences(impl_->shared->device, 1, &impl_->fence);
         if (modern) {
-            VkCommandBufferSubmitInfo bufferInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, nullptr};
+            VkCommandBufferSubmitInfo bufferInfo{};
+            bufferInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
             bufferInfo.commandBuffer = impl_->commands;
-            VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2, nullptr};
+            VkSubmitInfo2 submit{};
+            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
             submit.commandBufferInfoCount = 1;
             submit.pCommandBufferInfos = &bufferInfo;
             if (!succeed(table.QueueSubmit2(impl_->shared->queue, 1, &submit, impl_->fence), "vkQueueSubmit2")) {
                 return;
             }
         } else {
-            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            VkSubmitInfo submit{};
+            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
             submit.commandBufferCount = 1;
             submit.pCommandBuffers = &impl_->commands;
             if (!succeed(table.QueueSubmit(impl_->shared->queue, 1, &submit, impl_->fence), "vkQueueSubmit")) {

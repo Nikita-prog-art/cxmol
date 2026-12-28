@@ -59,7 +59,7 @@ namespace cx {
 
         size_t size() const noexcept { return count_; }
 
-        bool valid() const noexcept { return count_ != 0; }
+        bool valid() const noexcept override { return count_ != 0; }
 
         // Any face matches the family; empty means the default.
         bool match(stl::StringView family) const noexcept override;
