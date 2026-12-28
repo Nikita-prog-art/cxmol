@@ -1758,6 +1758,17 @@ namespace cx {
             impl_->windowDc = nullptr;
         }
 
+        if (impl_->hwnd && impl_->windowIcon != nullptr && IsWindow(impl_->hwnd)) {
+            // The window class is shared for the process lifetime. Do not leave
+            // the class pointing at an icon that is destroyed with this host.
+            if (GetClassLongPtrW(impl_->hwnd, GCLP_HICON) == reinterpret_cast<ULONG_PTR>(impl_->windowIcon)) {
+                SetClassLongPtrW(impl_->hwnd, GCLP_HICON, 0);
+            }
+            if (GetClassLongPtrW(impl_->hwnd, GCLP_HICONSM) == reinterpret_cast<ULONG_PTR>(impl_->windowIcon)) {
+                SetClassLongPtrW(impl_->hwnd, GCLP_HICONSM, 0);
+            }
+        }
+
         if (impl_->hwnd) {
             if (IsWindow(impl_->hwnd)) {
                 DestroyWindow(impl_->hwnd);
@@ -1817,12 +1828,18 @@ namespace cx {
             return;
         }
 
-        if (impl_->windowIcon != nullptr) {
+        // The Windows 11 shell can ask for the window class icon rather than
+        // the per-window WM_SETICON icon, and then falls back to the generic
+        // blank-document glyph when the class has none. Publish both the
+        // per-window and class icons, keeping the handles alive for the host.
+        SetClassLongPtrW(impl_->hwnd, GCLP_HICON, reinterpret_cast<LONG_PTR>(icon));
+        SetClassLongPtrW(impl_->hwnd, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(icon));
+        SendMessageW(impl_->hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+        SendMessageW(impl_->hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+        if (impl_->windowIcon != nullptr && impl_->windowIcon != icon) {
             DestroyIcon(impl_->windowIcon);
         }
         impl_->windowIcon = icon;
-        SendMessageW(impl_->hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
-        SendMessageW(impl_->hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
     }
 
     Size Win32Host::size() const noexcept {
