@@ -10,6 +10,7 @@
     #include <SDL3_ttf/SDL_ttf.h>
     #include <ft2build.h>
     #include FT_FREETYPE_H
+    #include <freetype/ftlcdfil.h>
     #include <new>
 #endif
 
@@ -218,6 +219,55 @@ namespace cx {
 
                     if (value > target[i]) {
                         target[i] = value;
+                    }
+                }
+            }
+        }
+
+        // Copies one glyph's RGB LCD coverage into a three-bytes-per-pixel
+        // mask, clipped to the mask and combined with max() per channel.
+        // `pixels` is tightly stored RGB with `sourcePitch` bytes per row;
+        // `pixelWidth` is the logical pixel width (bitmap.width / 3).
+        void blitSubpixelGlyph(const u8* pixels, i32 pixelWidth, i32 pixelHeight, i32 sourcePitch, i32 targetX, i32 targetY, u8* mask, i32 width, i32 height, i32 stride) noexcept {
+            if (pixels == nullptr || pixelWidth <= 0 || pixelHeight <= 0 || sourcePitch < pixelWidth * 3) {
+                return;
+            }
+
+            i32 startX = 0;
+            i32 endX = pixelWidth;
+
+            if (targetX < 0) {
+                startX = -targetX;
+            }
+            if (targetX + pixelWidth > width) {
+                endX = width - targetX;
+            }
+            if (startX >= endX) {
+                return;
+            }
+
+            i32 startY = 0;
+            i32 endY = pixelHeight;
+
+            if (targetY < 0) {
+                startY = -targetY;
+            }
+            if (targetY + pixelHeight > height) {
+                endY = height - targetY;
+            }
+            if (startY >= endY) {
+                return;
+            }
+
+            const i32 spanBytes = (endX - startX) * 3;
+
+            for (i32 y = startY; y < endY; ++y) {
+                const u8* source = pixels + static_cast<size_t>(y) * static_cast<size_t>(sourcePitch) + static_cast<size_t>(startX) * 3u;
+                u8* target = mask + static_cast<size_t>(targetY + y) * static_cast<size_t>(stride) + static_cast<size_t>(targetX + startX) * 3u;
+
+                for (i32 i = 0; i < spanBytes; ++i) {
+                    if (source[i] > target[i]) {
+                        target[i] = source[i];
                     }
                 }
             }
@@ -730,6 +780,7 @@ namespace cx {
         // cannot double-close it and the stream outlives the font exactly.
         SDL_IOStream* stream = nullptr;
         GlyphAtlas atlas;
+        GlyphAtlas subpixelAtlas;
         char path[maxPathBytes] = {};
         u32 fontId = 0;
         i32 dpi = 72;
@@ -916,6 +967,11 @@ namespace cx {
                 library = nullptr;
                 return false;
             }
+
+            // ClearType-style five-tap LCD filter; the default FreeType filter
+            // is the same weight set, set explicitly so a host library built
+            // with another default still renders comparable subpixel fringes.
+            FT_Library_SetLcdFilter(library, FT_LCD_FILTER_DEFAULT);
 
             if (fromFile) {
                 if (FT_New_Face(library, path, 0, &face) != 0) {
@@ -1434,6 +1490,94 @@ namespace cx {
                 } else {
                     blitGlyphScaled(directMask, scale, targetX + roundToI32(static_cast<f32>(bearingX) * scale), baseline - roundToI32(static_cast<f32>(bearingY) * scale), mask, width, height, stride);
                 }
+            }
+        }
+
+        return true;
+    }
+
+    bool SdlTtfBackend::rasterizeSubpixel(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept {
+        if (mask == nullptr || width <= 0 || height <= 0 || stride < width * 3 || shaped.glyphs == nullptr || shaped.count == 0) {
+            return false;
+        }
+
+        for (i32 y = 0; y < height; ++y) {
+            u8* row = mask + static_cast<size_t>(y) * static_cast<size_t>(stride);
+
+            for (i32 x = 0; x < width * 3; ++x) {
+                row[x] = static_cast<u8>(0);
+            }
+        }
+
+        if (impl_ == nullptr || !impl_->ready) {
+            return false;
+        }
+
+        Impl& impl = *impl_;
+        const i32 size26 = impl.stamped ? impl.stampSize26 : impl.baseSize26;
+
+        if (!setFaceSize(impl.face, impl.currentSize26, impl.currentDpi, size26, impl.dpi, impl.bitmapScale)) {
+            return false;
+        }
+        if (impl.bitmapScale != 1.0f) {
+            return false;
+        }
+
+        const i32 baseline = roundToI32(origin.y + shaped.ascent);
+        const i32 originX = roundToI32(origin.x);
+
+        for (size_t i = 0; i < shaped.count; ++i) {
+            const Glyph& glyph = shaped.glyphs[i];
+            const FT_UInt index = glyph.glyph != noGlyphId ? static_cast<FT_UInt>(glyph.glyph) : FT_Get_Char_Index(impl.face, glyph.codepoint);
+            const GlyphAtlas::Key key{impl.fontId, static_cast<u32>(size26), static_cast<u32>(impl.dpi), static_cast<u32>(index)};
+            const i32 targetX = originX + roundToI32(glyph.x);
+            GlyphAtlas::Glyph cached{};
+
+            if (impl.subpixelAtlas.find(key, cached)) {
+                const i32 pixelWidth = cached.width / 3;
+
+                if (pixelWidth > 0) {
+                    blitSubpixelGlyph(impl.subpixelAtlas.pixels() + cached.offset, pixelWidth, cached.height, cached.width, targetX + cached.bearingX, baseline - cached.bearingY, mask, width, height, stride);
+                }
+                continue;
+            }
+
+            if (FT_Load_Glyph(impl.face, index, FT_LOAD_TARGET_LCD | FT_LOAD_RENDER) != 0) {
+                continue;
+            }
+
+            const FT_GlyphSlot slot = impl.face->glyph;
+            const FT_Bitmap& bitmap = slot->bitmap;
+
+            if (bitmap.rows == 0 || bitmap.width == 0) {
+                continue;
+            }
+            if (bitmap.pixel_mode != FT_PIXEL_MODE_LCD || bitmap.pitch < 0 || bitmap.buffer == nullptr) {
+                return false;
+            }
+
+            const i32 byteWidth = static_cast<i32>(bitmap.width);
+
+            if (byteWidth <= 0 || byteWidth % 3 != 0 || bitmap.pitch < byteWidth) {
+                return false;
+            }
+
+            const i32 glyphHeight = static_cast<i32>(bitmap.rows);
+            const i32 bearingX = slot->bitmap_left;
+            const i32 bearingY = slot->bitmap_top;
+            const f32 advance = static_cast<f32>(slot->advance.x) / 64.0f;
+            const u8* pixels = reinterpret_cast<const u8*>(bitmap.buffer);
+
+            const GlyphAtlas::Glyph* added = impl.subpixelAtlas.add(key, byteWidth, glyphHeight, bearingX, bearingY, advance, pixels, bitmap.pitch);
+
+            if (added != nullptr) {
+                const i32 pixelWidth = added->width / 3;
+
+                if (pixelWidth > 0) {
+                    blitSubpixelGlyph(impl.subpixelAtlas.pixels() + added->offset, pixelWidth, added->height, added->width, targetX + added->bearingX, baseline - added->bearingY, mask, width, height, stride);
+                }
+            } else {
+                blitSubpixelGlyph(pixels, byteWidth / 3, glyphHeight, bitmap.pitch, targetX + bearingX, baseline - bearingY, mask, width, height, stride);
             }
         }
 

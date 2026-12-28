@@ -187,6 +187,12 @@ namespace cx {
         // bytes are not). Uses the size/DPI stamped by the last shape().
         bool rasterize(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept override;
 
+        // RGB subpixel coverage from FreeType's LCD renderer: three bytes per
+        // pixel (R, G, B channel coverage), `stride` bytes per row. Returns
+        // false for faces or glyphs that cannot render in LCD mode (bitmap
+        // strikes, color glyphs), so the rasterizer falls back to rasterize().
+        bool rasterizeSubpixel(const ShapedText& shaped, Point origin, u8* mask, i32 width, i32 height, i32 stride) const noexcept override;
+
         // Premultiplied RGBA8 for a run with color glyphs: FreeType's BGRA
         // bitmap for a color glyph, the text color for a monochrome one.
         bool rasterizeColor(const ShapedText& shaped, Point origin, Color textColor, u8* rgba, i32 width, i32 height, i32 stride) const noexcept override;
