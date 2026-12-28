@@ -9,6 +9,16 @@
 namespace cx {
     constexpr u32 terminalColorDefault = 0xFFFFFFFFu;
 
+    // ANSI palette entries are stored as an index rather than a fixed RGB
+    // value, so the frontend can resolve them through the active color theme's
+    // terminal.ansi* tokens. The high bit is free in the 24-bit RGB payload and
+    // distinguishes an indexed color from a truecolor RGB value.
+    constexpr u32 terminalColorIndexedFlag = 0x80000000u;
+
+    constexpr u32 terminalIndexedColor(u32 index) noexcept {
+        return terminalColorIndexedFlag | (index & 0xFFu);
+    }
+
     enum TerminalCellFlag : u8 {
         TerminalCellBold = 1u << 0,
         TerminalCellDim = 1u << 1,

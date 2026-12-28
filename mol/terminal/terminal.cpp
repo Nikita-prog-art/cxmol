@@ -38,13 +38,7 @@ namespace cx {
         }
 
         u32 ansiColor(u32 index) noexcept {
-            static u32 const palette[16] = {
-                0x000000u, 0xCD3131u, 0x0DBC79u, 0xE5E510u,
-                0x2472C8u, 0xBC3FBCu, 0x11A8CDu, 0xE5E5E5u,
-                0x666666u, 0xF14C4Cu, 0x23D18Bu, 0xF5F543u,
-                0x3B8EEAu, 0xD670D6u, 0x29B8DBu, 0xFFFFFFu,
-            };
-            return palette[index & 15u];
+            return terminalIndexedColor(index & 15u);
         }
 
         u32 indexedColor(i32 index) noexcept {

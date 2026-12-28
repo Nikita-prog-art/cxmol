@@ -55,6 +55,8 @@ STD_TEST_SUITE(MolTerminal) {
         const cx::TerminalCell* styledCells = static_cast<cx::TerminalCell const*>(styled.cells.data());
         STD_INSIST(styledCells[0].codepoint == static_cast<u32>('r'));
         STD_INSIST(styledCells[0].fg != cx::terminalColorDefault);
+        STD_INSIST((styledCells[0].fg & cx::terminalColorIndexedFlag) != 0u);
+        STD_INSIST((styledCells[0].fg & 0xFFu) == 1u);
         STD_INSIST((styledCells[0].flags & cx::TerminalCellBold) != 0u);
         STD_INSIST(styledCells[3].fg == cx::terminalColorDefault);
 
