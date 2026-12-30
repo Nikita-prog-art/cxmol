@@ -43,6 +43,11 @@ namespace cx {
         f32 weight = 400.0f;
         bool italic = false;
         FontFamily family = FontFamily::Default;
+        // Request an A8 grayscale coverage mask even when the backend can
+        // produce RGB subpixel coverage. Terminals use this because
+        // xterm.js/Chromium paints terminal glyphs with grayscale AA, unlike
+        // workbench/editor text which uses ClearType-style subpixel masks.
+        bool grayscale = false;
     };
 
     constexpr TextStyle defaultTextStyle() noexcept {

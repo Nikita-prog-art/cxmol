@@ -930,7 +930,7 @@ namespace cx {
             u8* rgba = nullptr;
             u8* subpixel = nullptr;
 
-            if (!colorRun && maskBytes <= maxTextMaskBytes / 3u) {
+            if (!colorRun && !style.grayscale && maskBytes <= maxTextMaskBytes / 3u) {
                 scratch.subpixel.grow(maskBytes * 3u);
                 subpixel = static_cast<u8*>(scratch.subpixel.mutData());
 
