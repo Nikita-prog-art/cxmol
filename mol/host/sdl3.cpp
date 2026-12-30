@@ -59,7 +59,7 @@ namespace cx {
         Cursor appliedCursor = Cursor::Arrow;
         u64 cursorApplies = 0;
 #if CX_HOST_HAS_SDL3
-        SDL_Cursor* cursors[3] = {};
+        SDL_Cursor* cursors[5] = {};
         SDL_Window* window = nullptr;
         SDL_Renderer* renderer = nullptr;
         SDL_Texture* texture = nullptr;
@@ -483,7 +483,7 @@ namespace cx {
 
         const auto index = static_cast<size_t>(cursor);
 
-        if (index < 3 && impl_->cursors[index] == nullptr) {
+        if (index < 5 && impl_->cursors[index] == nullptr) {
             SDL_SystemCursor shape = SDL_SYSTEM_CURSOR_DEFAULT;
 
             switch (cursor) {
@@ -493,6 +493,12 @@ namespace cx {
                 case Cursor::Hand:
                     shape = SDL_SYSTEM_CURSOR_POINTER;
                     break;
+                case Cursor::ResizeHorizontal:
+                    shape = SDL_SYSTEM_CURSOR_EW_RESIZE;
+                    break;
+                case Cursor::ResizeVertical:
+                    shape = SDL_SYSTEM_CURSOR_NS_RESIZE;
+                    break;
                 default:
                     break;
             }
@@ -500,7 +506,7 @@ namespace cx {
             impl_->cursors[index] = SDL_CreateSystemCursor(shape);
         }
 
-        if (index >= 3 || impl_->cursors[index] == nullptr) {
+        if (index >= 5 || impl_->cursors[index] == nullptr) {
             return;
         }
 

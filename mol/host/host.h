@@ -137,6 +137,10 @@ namespace cx {
         Arrow,
         Text,
         Hand,
+        // Splitter/sash resize affordances: left-right and up-down double
+        // arrows, matching col-resize and row-resize in VS Code.
+        ResizeHorizontal,
+        ResizeVertical,
     };
 
     enum class MouseButton : u8 {

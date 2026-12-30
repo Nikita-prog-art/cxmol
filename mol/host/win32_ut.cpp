@@ -234,6 +234,14 @@ STD_TEST_SUITE(HostWin32) {
         host.setCursor(Cursor::Hand);
         STD_INSIST(host.appliedCursor() == Cursor::Hand);
         STD_INSIST(host.cursorApplyCount() == 3);
+
+        host.setCursor(Cursor::ResizeHorizontal);
+        STD_INSIST(host.appliedCursor() == Cursor::ResizeHorizontal);
+        STD_INSIST(host.cursorApplyCount() == 4);
+
+        host.setCursor(Cursor::ResizeVertical);
+        STD_INSIST(host.appliedCursor() == Cursor::ResizeVertical);
+        STD_INSIST(host.cursorApplyCount() == 5);
     }
 
     // A hidden window with the requested logical size: the client rectangle is

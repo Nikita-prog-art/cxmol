@@ -76,9 +76,17 @@ STD_TEST_SUITE(HostCursor) {
         STD_INSIST(host.cursor() == cx::Cursor::Hand);
         STD_INSIST(host.cursorSetCount() == 2);
 
+        host.setCursor(cx::Cursor::ResizeHorizontal);
+        STD_INSIST(host.cursor() == cx::Cursor::ResizeHorizontal);
+        STD_INSIST(host.cursorSetCount() == 3);
+
+        host.setCursor(cx::Cursor::ResizeVertical);
+        STD_INSIST(host.cursor() == cx::Cursor::ResizeVertical);
+        STD_INSIST(host.cursorSetCount() == 4);
+
         host.setCursor(cx::Cursor::Arrow);
         STD_INSIST(host.cursor() == cx::Cursor::Arrow);
-        STD_INSIST(host.cursorSetCount() == 3);
+        STD_INSIST(host.cursorSetCount() == 5);
     }
 
     STD_TEST(HoverChainRequestReachesTheHost) {
@@ -145,6 +153,14 @@ STD_TEST_SUITE(HostCursor) {
             host.setCursor(cx::Cursor::Hand);
             STD_INSIST(host.appliedCursor() == cx::Cursor::Hand);
             STD_INSIST(host.cursorApplyCount() == 2);
+
+            host.setCursor(cx::Cursor::ResizeHorizontal);
+            STD_INSIST(host.appliedCursor() == cx::Cursor::ResizeHorizontal);
+            STD_INSIST(host.cursorApplyCount() == 3);
+
+            host.setCursor(cx::Cursor::ResizeVertical);
+            STD_INSIST(host.appliedCursor() == cx::Cursor::ResizeVertical);
+            STD_INSIST(host.cursorApplyCount() == 4);
         }
     }
 }

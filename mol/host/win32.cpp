@@ -653,6 +653,12 @@ namespace cx {
                 case Cursor::Hand:
                     shape = LoadCursorW(nullptr, (LPCWSTR)IDC_HAND);
                     break;
+                case Cursor::ResizeHorizontal:
+                    shape = LoadCursorW(nullptr, (LPCWSTR)IDC_SIZEWE);
+                    break;
+                case Cursor::ResizeVertical:
+                    shape = LoadCursorW(nullptr, (LPCWSTR)IDC_SIZENS);
+                    break;
                 default:
                     break;
             }
@@ -1246,11 +1252,11 @@ namespace cx {
                     switch (LOWORD(lParam)) {
                         case HTLEFT:
                         case HTRIGHT:
-                            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32644)));
+                            SetCursor(LoadCursorW(nullptr, (LPCWSTR)IDC_SIZEWE));
                             return TRUE;
                         case HTTOP:
                         case HTBOTTOM:
-                            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32645)));
+                            SetCursor(LoadCursorW(nullptr, (LPCWSTR)IDC_SIZENS));
                             return TRUE;
                         case HTTOPLEFT:
                         case HTBOTTOMRIGHT:
