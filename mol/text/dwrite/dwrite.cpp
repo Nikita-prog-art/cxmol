@@ -1292,7 +1292,8 @@ namespace cx {
                 const u32 green = pixels[i * 3 + 1];
                 const u32 blue = pixels[i * 3 + 2];
 
-                pixels[i] = static_cast<u8>((red + green + blue + 1) / 3);
+                // Skia's RGBToA8 uses integer division, not rounding.
+                pixels[i] = static_cast<u8>((red + green + blue) / 3);
             }
         }
     }
@@ -1720,43 +1721,30 @@ namespace cx {
             const f32 penX = origin.x + glyph.x;
             HRESULT created = E_FAIL;
 
-#if CX_DWRITE_HAS_FACTORY2
-            if (impl.factory2 != nullptr) {
-                // Native grayscale antialiasing (Windows 8.1+): one coverage
-                // byte per pixel, so no subpixel fringes have to be averaged.
-                // Symmetric rendering with grid fitting off matters for how the
-                // result looks: the default DWRITE_RENDERING_MODE_NATURAL snaps
-                // stems to the pixel grid, which at UI sizes reads as chunky
-                // next to the FreeType/Pango ink the other backends produce.
-                // Falls back to the hinted mode when a face rejects it.
-                created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, penX, baselineY, &analysis);
+#if CX_DWRITE_HAS_ANTIALIAS_MODE
+            // Chromium/Skia renders grayscale text on Windows by taking the
+            // hinted ClearType 3x1 texture and averaging its subpixels. Native
+            // DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE is softer and lighter than
+            // that path, which is visible side-by-side in the terminal. Use the
+            // same analysis mode as Skia for the base ClearType path.
+            created = impl.factory->CreateGlyphRunAnalysis(&run, 1.0f, nullptr, DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL, penX, baselineY, &analysis);
 
-                if (FAILED(created) || analysis == nullptr) {
-                    if (analysis != nullptr) {
-                        analysis->Release();
-                        analysis = nullptr;
-                    }
-
-                    created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, penX, baselineY, &analysis);
-                }
-
-                if (FAILED(created) && analysis != nullptr) {
-                    analysis->Release();
-                    analysis = nullptr;
-                }
+            if (SUCCEEDED(created) && analysis != nullptr) {
+                textureType = DWRITE_TEXTURE_CLEARTYPE_3x1;
+                clearType = true;
+            } else if (analysis != nullptr) {
+                analysis->Release();
+                analysis = nullptr;
             }
 #endif
 
-#if CX_DWRITE_HAS_ANTIALIAS_MODE
+#if CX_DWRITE_HAS_FACTORY2
             if (FAILED(created) || analysis == nullptr) {
-                // Any DirectWrite renders ClearType: its 3x1 texture carries
-                // three subpixel coverage bytes per pixel, averaged below.
-                created = impl.factory->CreateGlyphRunAnalysis(&run, 1.0f, nullptr, DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL, penX, baselineY, &analysis);
+                // Windows 8.1+ fallback when the ClearType analysis is
+                // unavailable: ask DirectWrite for a native A8 texture.
+                created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, penX, baselineY, &analysis);
 
-                if (SUCCEEDED(created) && analysis != nullptr) {
-                    textureType = DWRITE_TEXTURE_CLEARTYPE_3x1;
-                    clearType = true;
-                } else if (analysis != nullptr) {
+                if (FAILED(created) && analysis != nullptr) {
                     analysis->Release();
                     analysis = nullptr;
                 }

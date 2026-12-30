@@ -959,7 +959,7 @@ namespace cx {
                 return;
             }
 
-            if (subpixel != nullptr && !scratch.maskGammaReady) {
+            if ((subpixel != nullptr || style.grayscale) && !scratch.maskGammaReady) {
                 buildMaskGamma(scratch);
             }
 
@@ -1034,9 +1034,16 @@ namespace cx {
                             continue;
                         }
 
-                        const u32 coverage = maskRow[x - baseX];
+                        u32 coverage = maskRow[x - baseX];
 
                         if (coverage != 0) {
+                            // Terminal/grayscale text follows Chromium's A8
+                            // mask pre-blend: Skia applies the foreground's
+                            // green-channel mask gamma table to coverage, so
+                            // light-on-dark stems keep their hinted weight.
+                            if (style.grayscale) {
+                                coverage = scratch.maskGamma[command.color.g][coverage];
+                            }
                             blendPixel(row + static_cast<size_t>(x) * 4, command.color, coverage);
                         }
                     }
