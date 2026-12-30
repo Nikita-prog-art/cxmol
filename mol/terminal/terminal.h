@@ -56,6 +56,10 @@ namespace cx {
 
         void feed(stl::StringView bytes) noexcept;
         void resize(u32 cols, u32 rows) noexcept;
+        // Discard the screen, scrollback and modes and start a fresh terminal
+        // at the requested geometry. Unlike resize(), shrinking during this
+        // reset does not move the old (blank) rows into scrollback.
+        void reset(u32 cols, u32 rows) noexcept;
 
         u32 cols() const noexcept;
         u32 rows() const noexcept;

@@ -89,4 +89,19 @@ STD_TEST_SUITE(MolTerminal) {
         STD_INSIST(utf8Cells[0].codepoint == 0x0444u);
     }
 
+    STD_TEST(TerminalEmulatorResetStartsCleanAtNewGeometry) {
+        cx::TerminalEmulator emulator;
+        emulator.feed(StringView(u8"first\r\nsecond"));
+        emulator.reset(20u, 4u);
+        STD_INSIST(emulator.cols() == 20u && emulator.rows() == 4u);
+        STD_INSIST(emulator.historyCount() == 0u);
+        STD_INSIST(emulator.lineCount() == 4u);
+        const cx::TerminalLine& line = emulator.lineAt(0u);
+        const cx::TerminalCell* cells = static_cast<cx::TerminalCell const*>(line.cells.data());
+        STD_INSIST(cells[0].codepoint == static_cast<u32>(' '));
+        emulator.feed(StringView(u8"fresh"));
+        const cx::TerminalLine& fresh = emulator.lineAt(0u);
+        const cx::TerminalCell* freshCells = static_cast<cx::TerminalCell const*>(fresh.cells.data());
+        STD_INSIST(freshCells[0].codepoint == static_cast<u32>('f'));
+    }
 }

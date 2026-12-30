@@ -303,6 +303,49 @@ namespace cx {
         }
     }
 
+    void TerminalEmulator::reset(u32 cols, u32 rows) noexcept {
+        if (cols < 1u) {
+            cols = 1u;
+        }
+        if (rows < 1u) {
+            rows = 1u;
+        }
+
+        cols_ = cols;
+        rows_ = rows;
+        activeScreen_ = 0u;
+        savedMainX_ = 0u;
+        savedMainY_ = 0u;
+
+        clearHistory();
+        resetScreen(screens_[0], rows_, cols_);
+        resetScreen(screens_[1], rows_, cols_);
+
+        cursorFg_ = terminalColorDefault;
+        cursorBg_ = terminalColorDefault;
+        cursorFlags_ = 0u;
+        cursorVisible_ = true;
+        bracketedPaste_ = false;
+        applicationCursorKeys_ = false;
+        autoWrap_ = true;
+        wrapPending_ = false;
+
+        parseState_ = ParseState::Ground;
+        paramCount_ = 0u;
+        currentParam_ = 0;
+        currentParamSet_ = false;
+        privateMarker_ = 0u;
+        intermediate_ = 0u;
+        osc_.reset();
+        responses_.reset();
+        title_.reset();
+        utf8Expected_ = 0u;
+        utf8Length_ = 0u;
+        for (u8 i = 0u; i < 4u; ++i) {
+            utf8Bytes_[i] = 0u;
+        }
+    }
+
     void TerminalEmulator::resize(u32 cols, u32 rows) noexcept {
         if (cols < 1u) {
             cols = 1u;
