@@ -1898,7 +1898,7 @@ namespace cx {
 
 #if CX_DWRITE_HAS_FACTORY2
             if (impl.factory2 != nullptr) {
-                created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, penX, baselineY, &analysis);
+                created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, penX, baselineY, &analysis);
 
                 if (FAILED(created) || analysis == nullptr) {
                     if (analysis != nullptr) {
@@ -1906,7 +1906,7 @@ namespace cx {
                         analysis = nullptr;
                     }
 
-                    created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, penX, baselineY, &analysis);
+                    created = impl.factory2->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, penX, baselineY, &analysis);
                 }
 
                 if (FAILED(created) && analysis != nullptr) {

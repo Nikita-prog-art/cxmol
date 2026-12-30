@@ -741,7 +741,63 @@ namespace cx {
             stl::Buffer subpixel;      // RGB subpixel coverage (ClearType-style runs)
             stl::Buffer rgba;          // premultiplied color coverage (color glyph runs)
             stl::Vector<Glyph> glyphs; // shaped glyphs, reused the same way
+            u8 maskGamma[256][256];    // Skia-style coverage -> gamma-corrected alpha table
+            bool maskGammaReady = false;
         };
+
+        // Skia's SkMaskGamma pre-blend: a gamma-incorrect sRGB alpha blend
+        // makes light text on a dark background look thinner than the same
+        // text in Chromium-based editors. The table maps a linear coverage
+        // byte through a source-channel-specific sRGB/contrast correction;
+        // built once because contrast (0.5) and the sRGB transfer are fixed.
+        void buildMaskGamma(TextScratch& scratch) noexcept {
+            constexpr f32 contrast = 0.5f;
+            constexpr f32 linearCutoff = 0.04045f;
+            constexpr f32 gammaCutoff = 0.0031308f;
+
+            const auto toLinear = [](f32 value) noexcept -> f32 {
+                return value <= linearCutoff
+                    ? value / 12.92f
+                    : __builtin_powf((value + 0.055f) / 1.055f, 2.4f);
+            };
+            const auto fromLinear = [](f32 value) noexcept -> f32 {
+                return value <= gammaCutoff
+                    ? value * 12.92f
+                    : 1.055f * __builtin_powf(value, 1.0f / 2.4f) - 0.055f;
+            };
+
+            for (u32 srcI = 0u; srcI < 256u; ++srcI) {
+                const f32 src = static_cast<f32>(srcI) / 255.0f;
+                const f32 linSrc = toLinear(src);
+                const f32 dst = 1.0f - src;
+                const f32 linDst = toLinear(dst);
+                const f32 adjustedContrast = contrast * linDst;
+                const bool nearNeutral = src - dst < (1.0f / 256.0f) && dst - src < (1.0f / 256.0f);
+
+                for (u32 i = 0u; i < 256u; ++i) {
+                    const f32 raw = static_cast<f32>(i) / 255.0f;
+                    const f32 srca = raw + (1.0f - raw) * adjustedContrast * raw;
+                    f32 result = srca;
+
+                    if (!nearNeutral) {
+                        const f32 dsta = 1.0f - srca;
+                        const f32 linOut = linSrc * srca + dsta * linDst;
+                        const f32 out = fromLinear(linOut);
+                        result = (out - dst) / (src - dst);
+                    }
+
+                    if (result < 0.0f) {
+                        result = 0.0f;
+                    } else if (result > 1.0f) {
+                        result = 1.0f;
+                    }
+
+                    scratch.maskGamma[srcI][i] = static_cast<u8>(static_cast<u32>(result * 255.0f + 0.5f));
+                }
+            }
+
+            scratch.maskGammaReady = true;
+        }
 
         TextScratch& textScratch() noexcept {
             static TextScratch scratch;
@@ -903,6 +959,10 @@ namespace cx {
                 return;
             }
 
+            if (subpixel != nullptr && !scratch.maskGammaReady) {
+                buildMaskGamma(scratch);
+            }
+
             PixelRect scissors[Damage::maxRects];
             const u32 scissorCount = clipScissors(command, canvasRect, canvas.width, canvas.height, damage, scissors);
 
@@ -962,7 +1022,13 @@ namespace cx {
                             const u8* cover = subpixelRow + static_cast<size_t>(x - baseX) * 3u;
 
                             if ((cover[0] | cover[1] | cover[2]) != 0) {
-                                blendPixelSubpixel(row + static_cast<size_t>(x) * 4, command.color, cover[0], cover[1], cover[2]);
+                                blendPixelSubpixel(
+                                    row + static_cast<size_t>(x) * 4,
+                                    command.color,
+                                    scratch.maskGamma[command.color.r][cover[0]],
+                                    scratch.maskGamma[command.color.g][cover[1]],
+                                    scratch.maskGamma[command.color.b][cover[2]]
+                                );
                             }
 
                             continue;
