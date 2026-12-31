@@ -29,13 +29,13 @@ namespace cx {
     // The Windows text backend: shaping through IDWriteTextAnalyzer
     // (AnalyzeScript + GetGlyphs + GetGlyphPlacements, advances in DIPs), line
     // metrics from a cached IDWriteTextLayout (DWRITE_LINE_METRICS), A8 masks
-    // with grayscale antialiasing from IDWriteGlyphRunAnalysis (IDWriteFactory2
-    // GRAYSCALE antialias + DWRITE_TEXTURE_ALIASED_1x1), and native ClearType
-    // 3x1 RGB masks via rasterizeSubpixel() (IDWriteFactory2 CLEARTYPE antialias).
-    // On a DirectWrite without that interface the ClearType 3x1 texture is
-    // averaged to one coverage byte for rasterize(); the historical 1-bit
-    // ALIASED texture remains only as the last-resort fallback, so old hosts
-    // degrade instead of failing.
+    // from the hinted ClearType 3x1 texture averaged to coverage the way
+    // Chromium/Skia paints grayscale terminal text, and native ClearType 3x1 RGB
+    // masks via rasterizeSubpixel(). Regular faces use NATURAL_SYMMETRIC
+    // smoothing; bold faces keep NATURAL smoothing so their stems do not get
+    // visibly thinner. A DirectWrite without the ClearType analysis falls back
+    // to IDWriteFactory2 GRAYSCALE + DWRITE_TEXTURE_ALIASED_1x1, and the
+    // historical 1-bit ALIASED texture remains the last resort.
     //
     // The font is the committed DejaVuSans.ttf next to the SDL_ttf backend.
     // Windows has no DejaVu family, so the backend reads the TTF itself and

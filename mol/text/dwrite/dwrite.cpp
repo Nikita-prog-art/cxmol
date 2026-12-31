@@ -18,11 +18,11 @@
     #define CX_DWRITE_HAS_FACTORY3 0
 #endif
 
-// Grayscale antialiasing: IDWriteFactory2 (Windows 8.1+) can analyze a glyph run
-// with DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE and returns one coverage byte per
-// pixel, which is the preferred path. Without dwrite_1.h/2.h the backend falls
-// back to the ClearType 3x1 texture of IDWriteFactory averaged to one coverage
-// byte, and only then to the historical 1-bit ALIASED texture.
+// Grayscale antialiasing: IDWriteFactory returns a hinted ClearType 3x1 texture
+// which rasterize() averages to one coverage byte, matching Chromium/Skia's
+// grayscale terminal path. If that analysis is unavailable, IDWriteFactory2
+// (Windows 8.1+) supplies native DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE coverage,
+// and the historical 1-bit ALIASED texture remains the last resort.
 #if __has_include(<dwrite_1.h>)
     #include <dwrite_1.h>
     #define CX_DWRITE_HAS_ANTIALIAS_MODE 1
@@ -58,6 +58,57 @@ namespace cx {
         // ------------------------------------------------------------------
         // Small helpers (same policies as the SDL_ttf backend).
         // ------------------------------------------------------------------
+
+        // OS/2 usWeightClass of the font file, or 400 when the table is not
+        // present (malformed file, bitmap-only face). Only the table directory
+        // is walked; the face itself stays owned by DirectWrite.
+        u16 fontSizeWeight(const u8* bytes, size_t size) noexcept {
+            if (bytes == nullptr || size < 12) {
+                return 400;
+            }
+
+            const auto be16 = [](const u8* at) noexcept {
+                return static_cast<u16>((static_cast<u16>(at[0]) << 8) | static_cast<u16>(at[1]));
+            };
+            const auto be32 = [](const u8* at) noexcept {
+                return (static_cast<u32>(at[0]) << 24) | (static_cast<u32>(at[1]) << 16) | (static_cast<u32>(at[2]) << 8) | static_cast<u32>(at[3]);
+            };
+
+            size_t base = 0;
+
+            // TrueType collection: the first face's table directory starts at
+            // the offset stored after the TTC header's version and count.
+            if (be32(bytes) == 0x74746366u && size >= 16) {
+                base = be32(bytes + 12);
+
+                if (base >= size || base + 12 > size) {
+                    return 400;
+                }
+            }
+
+            const u16 tableCount = be16(bytes + base + 4);
+
+            for (u16 index = 0; index < tableCount; ++index) {
+                const size_t record = base + 12 + static_cast<size_t>(index) * 16;
+
+                if (record + 16 > size) {
+                    return 400;
+                }
+                if (be32(bytes + record) != 0x4F532F32u) {
+                    continue;
+                }
+
+                const u32 offset = be32(bytes + record + 8);
+
+                if (static_cast<size_t>(offset) + 6 > size) {
+                    return 400;
+                }
+
+                return be16(bytes + offset + 4);
+            }
+
+            return 400;
+        }
 
         char lowerAscii(char value) noexcept {
             if (value >= 'A' && value <= 'Z') {
@@ -562,6 +613,10 @@ namespace cx {
         f32 stampSize = 16.0f;
         bool stamped = false;
         bool ready = false;
+        // OS/2 weight >= 600: the bold terminal face keeps natural smoothing;
+        // regular glyphs use symmetric smoothing to match Chromium's grayscale
+        // terminal coverage.
+        bool bold = false;
 
         const char* errorStep = nullptr;
         i32 errorHr = 0;
@@ -1109,6 +1164,8 @@ namespace cx {
                 factory2 = nullptr;
             }
 #endif
+
+            bold = fontSizeWeight(fontBytes, static_cast<size_t>(fontBytesSize)) >= 600;
 
             loader = pool->make<MemoryFontFileLoader>();
             loader->pool = pool;
@@ -1725,9 +1782,13 @@ namespace cx {
             // Chromium/Skia renders grayscale text on Windows by taking the
             // hinted ClearType 3x1 texture and averaging its subpixels. Native
             // DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE is softer and lighter than
-            // that path, which is visible side-by-side in the terminal. Use the
-            // same analysis mode as Skia for the base ClearType path.
-            created = impl.factory->CreateGlyphRunAnalysis(&run, 1.0f, nullptr, DWRITE_RENDERING_MODE_NATURAL, DWRITE_MEASURING_MODE_NATURAL, penX, baselineY, &analysis);
+            // that path, which is visible side-by-side in the terminal. The
+            // regular face uses Chromium's symmetric smoothing (the face's
+            // gasp table opts into it); the bold face is already heavy enough
+            // that natural smoothing matches the same renderer, while
+            // symmetric smoothing visibly thins its stems.
+            const DWRITE_RENDERING_MODE renderMode = impl.bold ? DWRITE_RENDERING_MODE_NATURAL : DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC;
+            created = impl.factory->CreateGlyphRunAnalysis(&run, 1.0f, nullptr, renderMode, DWRITE_MEASURING_MODE_NATURAL, penX, baselineY, &analysis);
 
             if (SUCCEEDED(created) && analysis != nullptr) {
                 textureType = DWRITE_TEXTURE_CLEARTYPE_3x1;
